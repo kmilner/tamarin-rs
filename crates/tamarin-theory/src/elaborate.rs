@@ -93,87 +93,18 @@ pub(crate) fn collect_names<V>(t: &VTerm<Name, V>, out: &mut Vec<Name>) {
 /// condition formula and into an `Msr` action's embedded `_restrict`
 /// formulas (all `Data` in HS), so those are harvested here too.
 pub(crate) fn collect_process_names(p: &crate::sapic::PlainProcess, out: &mut Vec<Name>) {
-    use crate::sapic::{Process, ProcessCombinator as PC, SapicAction as SA};
+    use crate::sapic::ProcessField;
     crate::sapic::for_each_process(p, &mut |node| {
-        let ann = match node {
-            Process::Null(a) => a,
-            Process::Action(_, a, _) => a,
-            Process::Comb(_, a, _, _) => a,
-        };
-        if let Some(loc) = &ann.location {
+        if let Some(loc) = &node.annotation().location {
             collect_names(loc, out);
         }
-        match node {
-            Process::Null(_) => {}
-            Process::Action(ac, _, _) => match ac {
-                SA::ChIn { chan, msg, .. } => {
-                    if let Some(c) = chan {
-                        collect_names(c, out);
-                    }
-                    collect_names(msg, out);
-                }
-                SA::ChOut { chan, msg } => {
-                    if let Some(c) = chan {
-                        collect_names(c, out);
-                    }
-                    collect_names(msg, out);
-                }
-                SA::Insert(a, b) => {
-                    collect_names(a, out);
-                    collect_names(b, out);
-                }
-                SA::Delete(a) | SA::Lock(a) | SA::Unlock(a) => collect_names(a, out),
-                SA::Event(fa) => {
-                    for t in fa.terms.iter() {
-                        collect_names(t, out);
-                    }
-                }
-                SA::ProcessCall(_, args) => {
-                    for t in args {
-                        collect_names(t, out);
-                    }
-                }
-                SA::Msr {
-                    prems,
-                    acts,
-                    concs,
-                    rest,
-                    ..
-                } => {
-                    for fa in prems.iter().chain(acts).chain(concs) {
-                        for t in fa.terms.iter() {
-                            collect_names(t, out);
-                        }
-                    }
-                    // An embedded `_restrict` formula is part of the source
-                    // subprocess the generated rule carries, so its `'c'`
-                    // literals are `Name` constants `universeBi` reaches.
-                    for f in rest {
-                        crate::formula::for_each_formula_term(f, &mut |t| collect_names(t, out));
-                    }
-                }
-                SA::Rep | SA::New(_) => {}
-            },
-            Process::Comb(c, _, _, _) => match c {
-                PC::CondEq(a, b) => {
-                    collect_names(a, out);
-                    collect_names(b, out);
-                }
-                PC::Lookup(t, _) => collect_names(t, out),
-                PC::Let { left, right, .. } => {
-                    collect_names(left, out);
-                    collect_names(right, out);
-                }
-                // A condition is a `SapicNFormula`, so its `'c'` literals are
-                // the same `Name` constants `universeBi` collects everywhere
-                // else; a declared nullary symbol is an `App` and contributes
-                // nothing.
-                PC::Cond(f) => {
-                    crate::formula::for_each_formula_term(f, &mut |t| collect_names(t, out))
-                }
-                PC::Parallel | PC::Ndc => {}
-            },
-        }
+        node.for_each_field(|field| match field {
+            ProcessField::Term(t) => collect_names(t, out),
+            ProcessField::Formula(f) => {
+                crate::formula::for_each_formula_term(f, &mut |t| collect_names(t, out));
+            }
+            ProcessField::Variable(_) | ProcessField::MatchVariables(_) => {}
+        });
     });
 }
 
@@ -533,7 +464,7 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
             // HS routes these into `_thyCache`, outside the printable item
             // stream; the close pass appends generated deduction rules later.
             p::TheoryItem::IntrRule(r) => {
-                let rule = crate::intruder_variants::intr_rule_from_ast(&out.signature, r)
+                let rule = crate::intruder_variants::ast_rule_to_intr_rule_ac(&out.signature, r)
                     .map_err(|message| ElabError { message })?;
                 if !out.intruder_rules.contains(&rule) {
                     out.intruder_rules.push(rule);
@@ -1441,7 +1372,7 @@ where
             // (Theory/Text/Parser/Term.hs) selects EMap only when the
             // bilinear-pairing symbol is present in the signature.
             // Classifying `em` as NoEq instead would declare the Maude
-            // operator as `op tamem : Msg Msg -> Msg [comm]` (`op_c` in
+            // operator as `op tamem : Msg Msg -> Msg [comm]` (`pp_theory` in
             // maude_print.rs) while rule terms carry the NoEq prefix
             // `tamXCem` (`pp_maude_no_eq_sym_into`); Maude then rejects the
             // unknown operator and `get variants` returns an empty
