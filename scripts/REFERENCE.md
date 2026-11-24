@@ -104,7 +104,7 @@ Manifest path fields use reversible hexadecimal bytes, keeping tabs, newlines,
 and non-UTF-8 Unix filenames out of the line-oriented protocol delimiters.
 
 `gate_common.sh` owns the shared plumbing: the OOM prologue, the three
-environment-line strip policies (`strip_env` deletes all four volatile lines,
+environment-line strip policies (`strip_env` removes volatile fields from the generated build stamp and run summary,
 `strip_env_lines` keeps `analyzed:` for the triage tools, `norm` blanks to
 placeholders for the sweeps), `flags_for`/parser-backed dependency hashing/
 `ckey`, `input_content_key`, `binary_sha256`/`hs_fingerprint`/
@@ -155,13 +155,13 @@ walks the RS test harness's ladder because its captures must use the maude
 - **`wf_gate.sh`** — fast (~45 s over the whole corpus on 24 cores)
   wellformedness gate: diffs only the theory-load warning block, no proving.
   Run on every build. Its reference is `.gate_cache/load/`'s `<key>.load.gz`
-  (the whole stripped load-time stdout), which its own PHASE 0 fills where
+  (the whole raw load-time stdout), which its own PHASE 0 fills where
   missing — one cheap no-prove oracle load per file, shared with
   `pretty_gate.sh`. The load gates fill only the missing load-time entries.
 - **`pretty_gate.sh`** — fast theory pretty-print gate (same ~45 s): diffs the
   load-time `theory … end` echo against the oracle. Run when touching parsing
   or printing. Its PHASE 0 fills the same `.load.gz` artifact and derives its
-  `.theory.gz` slice from it; `NO_HS_FILL=1` skips the fill for a warm cache,
+  versioned theory slice from it; `NO_HS_FILL=1` skips the fill for a warm cache,
   and turns a cold one into an all-`SKIP` (failing) run. Both gates need the
   oracle binary even cache-warm — its fingerprint is part of the cache key —
   and exit 2 without one, `NO_HS_FILL=1` included. `wf_gate.sh` caps its fill

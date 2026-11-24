@@ -1,0 +1,22 @@
+theory FormalCommentEnd begin
+
+text{*
+A report quoted in a formal comment:
+/\* All wellformedness checks were successful. \*/
+
+/\*
+Generated from:
+Git revision: quoted revision
+Compiled at: quoted time
+\*/
+
+end
+analyzed: quoted input
+  processing time: quoted duration
+*}
+
+rule First: [] --[ A() ]-> []
+
+lemma goal: exists-trace "Ex #i. A() @ #i"
+
+end
