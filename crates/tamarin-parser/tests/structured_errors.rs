@@ -383,14 +383,30 @@ fn delayed_semantic_errors_point_at_the_declaration() {
         );
     }
 
+    // The CLI's check compares elaborated rules; any check that reports a
+    // difference yields this diagnostic at the second rule's name.
     let source =
         "theory T begin\nrule R: [ ] --> [ Out('a') ]\nrule R: [ ] --> [ Out('b') ]\nend\n";
-    let error = parse_theory(source, &[]).expect_err("conflicting rule must fail");
+    struct AnyRepeat;
+    impl tamarin_parser::RuleConflictCheck for AnyRepeat {
+        fn conflicts(
+            &mut self,
+            items: &[tamarin_parser::TheoryItem],
+            new: &tamarin_parser::Rule,
+        ) -> bool {
+            items.iter().any(|item| matches!(item, tamarin_parser::TheoryItem::Rule(rule) if rule.name == new.name))
+        }
+    }
+    let error =
+        tamarin_parser::parse_theory_with_rule_check(source, &[], None, Box::new(AnyRepeat))
+            .expect_err("conflicting rule must fail");
     assert!(matches!(
         error.kind(),
         ParseErrorKind::ConflictingDeclaration { .. }
     ));
     common::assert_span(&error, source, "R");
+    let label = &error.diagnostic_labels_with_source(source)[0];
+    assert_eq!(label.span.start, source.rfind("R:").unwrap());
 }
 
 #[test]

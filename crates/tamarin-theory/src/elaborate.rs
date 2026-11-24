@@ -31,19 +31,15 @@
 //! Returned errors describe the surface offence (e.g. "duplicate process:
 //! P"), with no internal panics.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tamarin_parser::ast as p;
+use tamarin_term::apply::Apply;
 use tamarin_term::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
-use tamarin_term::lterm::LVar;
+use tamarin_term::lterm::{occurs_free, LVar};
 
 use tamarin_term::lterm::{Name, NameTag};
-use tamarin_term::maude_sig::{
-    asym_enc_dest_maude_sig, asym_enc_maude_sig, bp_maude_sig, dh_maude_sig, hash_maude_sig,
-    location_report_maude_sig, minimal_maude_sig, mset_maude_sig, nat_maude_sig,
-    pair_dest_maude_sig, reveal_signature_maude_sig, signature_dest_maude_sig, signature_maude_sig,
-    sym_enc_dest_maude_sig, sym_enc_maude_sig, xor_maude_sig, MaudeSig,
-};
+use tamarin_term::maude_sig::{minimal_maude_sig, MaudeSig};
 use tamarin_term::term::{f_app_no_eq, Term};
 use tamarin_term::vterm::{Lit, VTerm};
 
@@ -58,6 +54,7 @@ use crate::theory::{
     apply_macro_in_lemma, AccLemma, CaseTest, LNMacro, Lemma, OpenProtoRule, ProcessDef, ProofTree,
     SapicFunSym, Theory, TheoryItem, TranslationElement,
 };
+use crate::tools::equation_store::LNSubst;
 
 #[derive(Debug, Clone)]
 pub struct ElabError {
@@ -270,11 +267,10 @@ fn ndc_state_of(ndc: bool, ndc_diff: bool) -> NdcState {
     a.join(b)
 }
 
-/// The `SapicFunSym` a `functions:` declaration records as its
-/// `FunctionTypingInfo` item (HS `function`,
-/// Theory/Text/Parser/Signature.hs): the declared name, arity and
-/// attribute flags paired with the declared SAPIC argument and result types.
-pub(crate) fn function_decl_typing_info(d: &p::FunctionDecl) -> SapicFunSym {
+/// The symbol a `functions:` declaration adds to the signature (HS
+/// `function`, Theory/Text/Parser/Signature.hs): the declared name, arity
+/// and attribute flags.
+fn function_decl_sym(d: &p::FunctionDecl) -> tamarin_term::function_symbols::UserDefinedSym {
     use tamarin_term::function_symbols::UserDefinedSym;
     let privacy = if d.private {
         Privacy::Private
@@ -287,7 +283,7 @@ pub(crate) fn function_decl_typing_info(d: &p::FunctionDecl) -> SapicFunSym {
         Constructability::Constructor
     };
     let ndc = ndc_state_of(d.ndc, d.ndc_diff);
-    let sym = if d.ac {
+    if d.ac {
         UserDefinedSym::AcFctUser(AcFctSym::new(
             d.name.as_bytes().to_vec(),
             privacy,
@@ -304,35 +300,34 @@ pub(crate) fn function_decl_typing_info(d: &p::FunctionDecl) -> SapicFunSym {
             )
             .with_ndc(ndc),
         )
-    };
+    }
+}
+
+/// The `SapicFunSym` a `functions:` declaration records as its
+/// `FunctionTypingInfo` item (HS `function`,
+/// Theory/Text/Parser/Signature.hs): the declared symbol paired with the
+/// declared SAPIC argument and result types.
+pub(crate) fn function_decl_typing_info(d: &p::FunctionDecl) -> SapicFunSym {
     SapicFunSym {
-        sym,
+        sym: function_decl_sym(d),
         arg_types: d.arg_types.clone(),
         out_type: d.out_type.clone(),
     }
 }
 
-/// The signature and translation-option contribution of one theory item.
-/// `builtins:`, `functions:`, `equations:` and `macros:` declarations build
-/// `out.signature` and `out.options`; every other item kind leaves
-/// `out` untouched.
-///
-/// The returned macros are a `macros:` item's declarations elaborated against
-/// the signature as it stands at each one, which is why they are built here
-/// and not from the finished signature; `elaborate_items` pushes them as a
-/// `TheoryItem::Macros`. Every other item kind returns an empty list.
-///
-/// Signature-conflict rules (HS `extendSig` / `function`,
-/// Theory/Text/Parser/Signature.hs) are enforced at parse
-/// time (`Parser::enable_builtin` / `Parser::function_decl`) — the single
-/// point where theories are ingested — so the declarations reaching here are
-/// conflict-free and this step only BUILDS the signature.
-fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>, ElabError> {
+/// Apply the declarations that shape a rule at its source position. Macro
+/// bodies use the signature at their own declaration, so return them here
+/// for inclusion in the loaded theory.
+fn rule_declaration(
+    item: &p::TheoryItem,
+    sig: &mut MaudeSig,
+    preds: &mut Vec<crate::predicate::Predicate>,
+) -> Result<Vec<LNMacro>, ElabError> {
     match item {
         p::TheoryItem::Builtins(names) => {
-            let mut s = std::mem::take(&mut out.signature);
+            let mut s = std::mem::take(sig);
             for name in names {
-                if let Some(sig) = builtin_sig(name) {
+                if let Some(sig) = tamarin_parser::parser::builtin_maude_sig(name) {
                     s = s.merge(sig);
                 }
                 // NOTE: `diffie-hellman` already arrives with `enable_dh`
@@ -343,23 +338,10 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                 // needed here.  `diff` is a header/CLI flag handled via
                 // the base signature's diff bit, never a `builtins:` entry.
             }
-            out.signature = s;
+            *sig = s;
         }
         p::TheoryItem::Functions(decls) => {
-            use tamarin_term::function_symbols::UserDefinedSym;
             for d in decls {
-                let arity = d.arg_types.len();
-                let priv_ = if d.private {
-                    Privacy::Private
-                } else {
-                    Privacy::Public
-                };
-                let constr = if d.destructor {
-                    Constructability::Destructor
-                } else {
-                    Constructability::Constructor
-                };
-                let ndc = ndc_state_of(d.ndc, d.ndc_diff);
                 // HS `function`'s fst/snd short-circuit (Theory/Text/
                 // Parser/Signature.hs, name-only by design — it tests
                 // neither arity nor privacy): a re-declared fst/snd
@@ -368,33 +350,14 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                 // alone must NOT flip the signature to the destructor
                 // variant (only `builtins: dest-pairing` does that).
                 if (d.name == "fst" || d.name == "snd")
-                    && out
-                        .signature
-                        .st_fun_syms
-                        .iter()
-                        .any(|s| s.name == d.name.as_bytes())
+                    && sig.st_fun_syms.iter().any(|s| s.name == d.name.as_bytes())
                 {
                     continue;
                 }
-                let user_sym = if d.ac {
-                    UserDefinedSym::AcFctUser(AcFctSym::new(
-                        d.name.as_bytes().to_vec(),
-                        priv_,
-                        constr,
-                        ndc,
-                    ))
-                } else {
-                    UserDefinedSym::NoEqUser(
-                        NoEqSym::new(d.name.as_bytes().to_vec(), arity, priv_, constr)
-                            .with_ndc(ndc),
-                    )
-                };
-                // `add_fun_sym` consumes `self` by value; move the
-                // current sig out via `take` to avoid a per-declaration
-                // deep clone of the whole MaudeSig.  Output order and
-                // dedup are unchanged (same `add_fun_sym` path).
-                let cur = std::mem::take(&mut out.signature);
-                out.signature = cur.add_fun_sym(user_sym);
+                // `add_fun_sym` consumes `self`; move the signature out
+                // rather than clone it per declaration.
+                let cur = std::mem::take(sig);
+                *sig = cur.add_fun_sym(function_decl_sym(d));
             }
         }
         p::TheoryItem::Equations { eqs, convergent } => {
@@ -403,7 +366,7 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
             // `rrule_to_ctxt_st_rule` and install it on the MaudeSig
             // so Maude sees the rewrite rule in its `fmod MSG ...`
             // module.  Convergent flag is stored as informational.
-            let mut s = std::mem::take(&mut out.signature);
+            let mut s = std::mem::take(sig);
             s.eq_convergent = *convergent;
             for eq in eqs {
                 // Haskell's `equation` parser hard-fails with
@@ -427,7 +390,7 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                     }
                 }
             }
-            out.signature = s;
+            *sig = s;
         }
         p::TheoryItem::Macros(macros) => {
             let mut ms = Vec::new();
@@ -443,7 +406,7 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                 // the `LNMacro` push and the fun-sym registration.
                 // `term_to_lnterm` returns None only on `PatMatch`, which
                 // the surface macro parser never places in a body.
-                let body = match term_to_lnterm(&m.body, &out.signature) {
+                let body = match term_to_lnterm(&m.body, sig) {
                     Some(t) => t,
                     None => {
                         return Err(ElabError {
@@ -469,11 +432,19 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                 // Move the sig out via `take` (add_macro_sym consumes
                 // `self`) to avoid a per-macro deep clone; behaviour and
                 // ordering are identical.
-                let cur = std::mem::take(&mut out.signature);
-                out.signature = cur.add_macro_sym(sym);
+                let cur = std::mem::take(sig);
+                *sig = cur.add_macro_sym(sym);
                 ms.push(LNMacro::new(m.name.as_bytes().to_vec(), args, body));
             }
             return Ok(ms);
+        }
+        p::TheoryItem::Predicates(predicates) => {
+            // HS `preddeclaration` folds `liftedAddPredicate` over the
+            // block (Theory/Text/Parser/Signature.hs), which
+            // appends a `PredicateItem` per declaration.
+            for pd in predicates {
+                preds.push(crate::predicate::from_parser(pd, sig)?);
+            }
         }
         _ => {}
     }
@@ -502,7 +473,7 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
     for item in items.iter() {
         match item {
             p::TheoryItem::Builtins(names) => {
-                maude_sig_step(item, out)?;
+                rule_declaration(item, &mut out.signature, &mut preds)?;
                 for name in names {
                     out.items.push(TheoryItem::Translation(
                         TranslationElement::SignatureBuiltin(name.clone()),
@@ -510,7 +481,7 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
                 }
             }
             p::TheoryItem::Functions(decls) => {
-                maude_sig_step(item, out)?;
+                rule_declaration(item, &mut out.signature, &mut preds)?;
                 // HS folds `addFunctionTypingInfo` over the block's
                 // declarations (Theory/Text/Parser.hs,
                 // TheoryObject.hs): one `FunctionTypingInfo` item per
@@ -522,24 +493,20 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
                 }
             }
             p::TheoryItem::Equations { .. } => {
-                maude_sig_step(item, out)?;
+                rule_declaration(item, &mut out.signature, &mut preds)?;
             }
             p::TheoryItem::Macros(_) => {
-                let ms = maude_sig_step(item, out)?;
+                let ms = rule_declaration(item, &mut out.signature, &mut preds)?;
                 if !ms.is_empty() {
                     out.items.push(TheoryItem::Macros(ms));
                     macros = out.macros().cloned().collect();
                 }
             }
-            p::TheoryItem::Predicates(predicates) => {
-                // HS `preddeclaration` folds `liftedAddPredicate` over the
-                // block (Theory/Text/Parser/Signature.hs), which
-                // appends a `PredicateItem` per declaration.
-                for pd in predicates {
-                    let pred = crate::predicate::from_parser(pd, &out.signature)?;
-                    preds.push(pred.clone());
-                    out.items.push(TheoryItem::Predicate(pred));
-                }
+            p::TheoryItem::Predicates(_) => {
+                let start = preds.len();
+                rule_declaration(item, &mut out.signature, &mut preds)?;
+                out.items
+                    .extend(preds[start..].iter().cloned().map(TheoryItem::Predicate));
             }
             p::TheoryItem::Options(opts) => {
                 for n in opts {
@@ -573,34 +540,8 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
                 }
             }
             p::TheoryItem::Rule(r) => {
-                let mut e = rule_to_proto_rule_e(r, &out.signature)?;
-                // HS `liftedAddProtoRule` (Theory/Text/Parser.hs) adds
-                // one restriction per `_restrict` formula BEFORE the rule and
-                // appends the actions that reach them to the rule.
-                for restr in crate::rule_restriction::lift_rule_restrictions(&mut e, &preds)? {
-                    out.items
-                        .push(TheoryItem::Restriction(apply_macro_in_restriction(
-                            &macros, restr,
-                        )));
-                }
-                // `closeProtoRule` narrows `applyMacroInRule macros ruE` into
-                // the AC half and keeps `ruE` itself as the `cprRuleE` half
-                // (lib/theory/src/Rule.hs).  A theory that declares no
-                // macro, or a rule whose body calls none, leaves the two
-                // identical.
-                let mut opr =
-                    OpenProtoRule::new(crate::rule::apply_macro_in_rule(&macros, e.clone()));
-                if opr.rule != e {
-                    opr.rule_e = Some(Box::new(e));
-                }
-                // `protoRule`'s `variants` block
-                // (Theory/Text/Parser/Rule.hs).
-                opr.rule_ac = r
-                    .variants
-                    .iter()
-                    .map(|v| rule_to_proto_rule_e(v, &out.signature))
-                    .collect::<Result<Vec<_>, _>>()?;
-                out.items.push(TheoryItem::Rule(opr));
+                let rule = LiftedRule::from_parser(r, &out.signature, &preds)?;
+                rule.add_to(out, &macros, !out.signature.enable_diff)?;
             }
             p::TheoryItem::Lemma(l) => {
                 let msig = &out.signature;
@@ -727,6 +668,201 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
     Ok(())
 }
 
+/// HS `liftedAddProtoRule` (Theory/Text/Parser.hs): add one restriction per
+/// `_restrict` formula BEFORE the rule, append the actions that reach them to
+/// the rule, then add the rule through `addOpenProtoRule`'s guard
+/// (OpenTheory.hs): a name already bound to a different open rule is a
+/// `duplicate rule`, while an identical one is appended again.  The SAPIC
+/// translation uses this entry point for its generated rules. A parse
+/// through [`parse_theory_checked`] has already run the guard on the parsed
+/// rules, with a position; `guard_duplicates` runs it again here, for the
+/// generated rules and for theories parsed without the check.
+///
+/// `closeProtoRule` narrows `applyMacroInRule macros ruE` into the AC half and
+/// keeps `ruE` itself as the `cprRuleE` half (lib/theory/src/Rule.hs); a rule
+/// whose body calls no macro leaves the two identical.
+pub fn lifted_add_proto_rule(
+    thy: &mut Theory,
+    rule: ProtoRuleE,
+    rule_ac: Vec<ProtoRuleE>,
+    predicates: &[crate::predicate::Predicate],
+    macros: &[LNMacro],
+    guard_duplicates: bool,
+) -> Result<(), ElabError> {
+    LiftedRule::new(rule, rule_ac, predicates)?.add_to(thy, macros, guard_duplicates)
+}
+
+struct LiftedRule {
+    rule: ProtoRuleE,
+    variants: Vec<ProtoRuleE>,
+    restrictions: Vec<Restriction>,
+}
+
+impl LiftedRule {
+    fn from_parser(
+        r: &p::Rule,
+        sig: &MaudeSig,
+        preds: &[crate::predicate::Predicate],
+    ) -> Result<Self, ElabError> {
+        let rule = rule_to_proto_rule_e(r, sig)?;
+        let variants = r
+            .variants
+            .iter()
+            .map(|v| rule_to_proto_rule_e(v, sig))
+            .collect::<Result<_, _>>()?;
+        Self::new(rule, variants, preds)
+    }
+
+    fn new(
+        mut rule: ProtoRuleE,
+        variants: Vec<ProtoRuleE>,
+        preds: &[crate::predicate::Predicate],
+    ) -> Result<Self, ElabError> {
+        let restrictions = crate::rule_restriction::lift_rule_restrictions(&mut rule, preds)?;
+        Ok(Self {
+            rule,
+            variants,
+            restrictions,
+        })
+    }
+
+    fn differs_from(&self, rule: &ProtoRuleE, variants: &[ProtoRuleE]) -> bool {
+        &self.rule != rule || self.variants != variants
+    }
+
+    fn add_to(
+        self,
+        thy: &mut Theory,
+        macros: &[LNMacro],
+        guard_duplicates: bool,
+    ) -> Result<(), ElabError> {
+        let mut opr =
+            OpenProtoRule::new(crate::rule::apply_macro_in_rule(macros, self.rule.clone()));
+        let name = opr.name();
+        if guard_duplicates
+            && thy
+                .rules()
+                .find(|prev| prev.name() == name)
+                .is_some_and(|prev| self.differs_from(prev.rule_e(), &prev.rule_ac))
+        {
+            return Err(ElabError {
+                message: format!("duplicate rule: {name}"),
+            });
+        }
+        for restr in self.restrictions {
+            thy.items
+                .push(TheoryItem::Restriction(apply_macro_in_restriction(
+                    macros, restr,
+                )));
+        }
+        if opr.rule != self.rule {
+            opr.rule_e = Some(Box::new(self.rule));
+        }
+        opr.rule_ac = self.variants;
+        thy.items.push(TheoryItem::Rule(opr));
+        Ok(())
+    }
+}
+
+/// A repeated rule name needs a positioned parse diagnostic, even in input-manifest
+/// mode. Unique names need no elaboration. On a repeat, advance through the parser's
+/// item stream, retaining the first comparable rule of each name under the
+/// declarations in scope at its site.
+pub struct RuleConflicts {
+    rules: BTreeMap<String, Option<Box<LiftedRule>>>,
+    signature: MaudeSig,
+    preds: Vec<crate::predicate::Predicate>,
+    next_item: usize,
+}
+
+impl Default for RuleConflicts {
+    fn default() -> Self {
+        Self {
+            rules: BTreeMap::new(),
+            signature: minimal_maude_sig(false),
+            preds: Vec::new(),
+            next_item: 0,
+        }
+    }
+}
+
+impl RuleConflicts {
+    fn advance(&mut self, items: &[p::TheoryItem]) -> Result<(), ElabError> {
+        for item in items {
+            if let p::TheoryItem::Rule(rule) = item {
+                let first = self
+                    .rules
+                    .get_mut(&rule.name)
+                    .expect("preceding rule was registered");
+                if first.is_none() {
+                    // The loader diagnoses an invalid rule. It contributes no
+                    // reference for comparisons and cannot affect other names.
+                    *first = LiftedRule::from_parser(rule, &self.signature, &self.preds)
+                        .ok()
+                        .map(Box::new);
+                }
+            } else {
+                rule_declaration(item, &mut self.signature, &mut self.preds)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl tamarin_parser::RuleConflictCheck for RuleConflicts {
+    fn conflicts(&mut self, items: &[p::TheoryItem], new: &p::Rule) -> Result<bool, String> {
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.rules.entry(new.name.clone())
+        {
+            slot.insert(None);
+            return Ok(false);
+        }
+        with_empty_ac_as_constant(|| {
+            self.advance(&items[self.next_item..])
+                .map_err(|e| e.message)?;
+            self.next_item = items.len();
+            let Some(earlier) = &self.rules[&new.name] else {
+                return Ok(false);
+            };
+            Ok(LiftedRule::from_parser(new, &self.signature, &self.preds)
+                .is_ok_and(|new| new.differs_from(&earlier.rule, &earlier.variants)))
+        })
+    }
+}
+
+thread_local! {
+    static EMPTY_AC_AS_CONSTANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Comparing rules during parsing can inspect a term before the loader would
+/// force it. Use an unspellable constant for an empty surface AC application
+/// for the duration of that comparison.
+fn with_empty_ac_as_constant<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            EMPTY_AC_AS_CONSTANT.with(|cell| cell.set(self.0));
+        }
+    }
+    let _reset = Reset(EMPTY_AC_AS_CONSTANT.with(|cell| cell.replace(true)));
+    f()
+}
+
+/// [`tamarin_parser::parse_theory_with_rule_check`] with
+/// [`RuleConflicts`]: HS's parse-time `duplicate rule` guard, as a
+/// positioned diagnostic at the second rule's name.
+pub fn parse_theory_checked(
+    src: &str,
+    flags: &[&str],
+    base_dir: Option<std::path::PathBuf>,
+) -> Result<p::Theory, tamarin_parser::ParseError> {
+    tamarin_parser::parse_theory_with_rule_check(
+        src,
+        flags,
+        base_dir,
+        Box::new(RuleConflicts::default()),
+    )
+}
+
 /// The formula HS's `liftedAddLemma` / `liftedAddRestriction` store: the
 /// surface formula closed by [`crate::formula::from_parser`] and stripped of
 /// its predicate sugar by `expandLemma` / `expandRestriction`
@@ -802,35 +938,80 @@ fn rule_attributes_from_parser(attrs: &[p::RuleAttr]) -> RuleAttributes {
     out
 }
 
-fn rule_to_proto_rule_e(r: &p::Rule, sig: &MaudeSig) -> Result<ProtoRuleE, ElabError> {
-    // HS `modify preRestriction (++ rs) ri` (Theory/Text/Parser/Rule.hs): the rule carries its `_restrict` formulas as parsed — predicate
-    // atoms unexpanded, since `liftedAddProtoRule` expands only the copies it
-    // lifts (Theory/Text/Parser.hs).
-    let restrictions = r
+pub(crate) fn rule_to_proto_rule_e(r: &p::Rule, sig: &MaudeSig) -> Result<ProtoRuleE, ElabError> {
+    let facts = |fs: &[p::Fact]| {
+        fs.iter()
+            .map(|f| fact_to_lnfact(f, sig))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let mut prems = facts(&r.premises)?;
+    let mut acts = facts(&r.actions)?;
+    let mut concs = facts(&r.conclusions)?;
+    // HS `modify preRestriction (++ rs) ri` (Theory/Text/Parser/Rule.hs): the
+    // rule carries its `_restrict` formulas as parsed — predicate atoms
+    // unexpanded, since `liftedAddProtoRule` expands only the copies it lifts
+    // (Theory/Text/Parser.hs).
+    let mut restrictions = r
         .embedded_restrictions
         .iter()
         .map(|f| crate::formula::from_parser(f, sig))
         .collect::<Result<Vec<_>, _>>()?;
+    // HS `apply subst (ps0,as0,cs0,rs0)` with `letBlock`'s
+    // `foldr1 compose . map (substFromList . return)`
+    // (Theory/Text/Parser/Rule.hs, Theory/Text/Parser/Let.hs).  Applying
+    // `s1 `compose` ... `compose` sn` is applying sn, then ..., then s1, which
+    // costs the rule's size per binding; building the composite rewrites
+    // every image so far per binding, cubic in a chain of bindings.  The
+    // formulas are locally nameless, so no binder can capture an image.
+    // Applying the substitution to a fact inspects each term. In a restriction
+    // only a free variable looks up the substitution (SubstVFree.hs).
+    if !r.lets.is_empty()
+        && (prems
+            .iter()
+            .chain(&acts)
+            .chain(&concs)
+            .any(|f| f.arity() != 0)
+            || restrictions
+                .iter()
+                .any(|f| !crate::formula::formula_frees_list(f).is_empty()))
+    {
+        for (v, t) in r.lets.iter().rev() {
+            let var = varspec_to_lvar(v);
+            let used = occurs_free(&var, &prems)
+                || occurs_free(&var, &acts)
+                || occurs_free(&var, &concs)
+                || restrictions
+                    .iter()
+                    .any(|f| crate::formula::formula_frees_list(f).contains(&var));
+            // HS evaluates an unused binding's image only as far as its outermost
+            // symbol, where `substFromList` compares it with the variable once the
+            // rule's terms are substituted (Term/Substitution/SubstVFree.hs).  So
+            // of an unused image only an `[AC]` symbol applied to nothing raises,
+            // and nothing else in it is checked.
+            if !used && !matches!(t, p::Term::App(_, args) if args.is_empty()) {
+                continue;
+            }
+            let t = term_to_lnterm(t, sig).ok_or_else(|| ElabError {
+                message: format!("could not elaborate the let binding of `{}`", v.name),
+            })?;
+            if !used {
+                continue;
+            }
+            let subst = LNSubst::from_list([(var, t)]);
+            prems = prems.apply(&subst);
+            acts = acts.apply(&subst);
+            concs = concs.apply(&subst);
+            restrictions = restrictions
+                .into_iter()
+                .map(|f| crate::formula::apply_subst(&subst, f))
+                .collect();
+        }
+    }
     let info = ProtoRuleEInfo {
         name: ProtoRuleName::Stand(tamarin_term::intern::intern_str(&r.name)),
         attributes: rule_attributes_from_parser(&r.attributes),
         restrictions,
     };
-    let prems = r
-        .premises
-        .iter()
-        .map(|f| fact_to_lnfact(f, sig))
-        .collect::<Result<Vec<_>, _>>()?;
-    let acts = r
-        .actions
-        .iter()
-        .map(|f| fact_to_lnfact(f, sig))
-        .collect::<Result<Vec<_>, _>>()?;
-    let concs = r
-        .conclusions
-        .iter()
-        .map(|f| fact_to_lnfact(f, sig))
-        .collect::<Result<Vec<_>, _>>()?;
     // HS `newVariables ps $ cs ++ as` (Theory/Text/Parser/Rule.hs).
     let new_vars = crate::fact::new_variables(&prems, &[&concs[..], &acts[..]].concat());
 
@@ -1258,6 +1439,15 @@ where
             // the spelling to that symbol instead ([`head_sym`]).  The infix
             // spelling is the `BinOp::AcFct` arm below.
             match head_sym(sig, name, new_args.len()) {
+                HeadSym::Ac(_) if new_args.is_empty() && EMPTY_AC_AS_CONSTANT.get() => {
+                    let empty = NoEqSym::new(
+                        "empty AC application",
+                        0,
+                        Privacy::Private,
+                        Constructability::Constructor,
+                    );
+                    Some(f_app_no_eq(empty, vec![]))
+                }
                 HeadSym::Ac(s) => Some(f_app_acfct(s, new_args)),
                 HeadSym::NoEq(s) => Some(f_app_no_eq(s, new_args)),
             }
@@ -1381,31 +1571,6 @@ pub fn fact_to_sapic_fact(
         })
         .collect();
     Ok(Fact::new(tag, terms?).with_annotations(copy_fact_annotations(f)))
-}
-
-// =============================================================================
-// Builtin → MaudeSig
-// =============================================================================
-
-fn builtin_sig(name: &str) -> Option<MaudeSig> {
-    match name {
-        "diffie-hellman" => Some(dh_maude_sig()),
-        "bilinear-pairing" => Some(bp_maude_sig()),
-        "multiset" => Some(mset_maude_sig()),
-        "natural-numbers" => Some(nat_maude_sig()),
-        "xor" => Some(xor_maude_sig()),
-        "symmetric-encryption" => Some(sym_enc_maude_sig()),
-        "asymmetric-encryption" => Some(asym_enc_maude_sig()),
-        "signing" => Some(signature_maude_sig()),
-        "revealing-signing" => Some(reveal_signature_maude_sig()),
-        "hashing" => Some(hash_maude_sig()),
-        "locations-report" => Some(location_report_maude_sig()),
-        "dest-symmetric-encryption" => Some(sym_enc_dest_maude_sig()),
-        "dest-asymmetric-encryption" => Some(asym_enc_dest_maude_sig()),
-        "dest-signing" => Some(signature_dest_maude_sig()),
-        "dest-pairing" => Some(pair_dest_maude_sig()), // pair-with-destructors
-        _ => None,
-    }
 }
 
 #[cfg(test)]
