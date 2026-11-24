@@ -1471,6 +1471,27 @@ fn first_rule_e(src: &str) -> ProtoRuleE {
     thy.rules().next().expect("one rule").rule_e().clone()
 }
 
+#[test]
+fn rejected_rule_insertion_preserves_the_theory() {
+    for (declarations, expected) in [
+        ("", "duplicate rule: R"),
+        (
+            "restriction Restr_R_2: \"T\"",
+            "duplicate restriction: Restr_R_2",
+        ),
+    ] {
+        let src = format!("theory T begin rule R: [] --> [] {declarations} end");
+        let mut thy = elaborate(&parse_theory(&src, &[]).unwrap()).unwrap();
+        let mut rule = thy.rules().next().unwrap().rule_e().clone();
+        rule.info.restrictions = vec![crate::formula::SyntacticLNFormula::Tf(true); 2];
+        let before = thy.clone();
+
+        let err = lifted_add_proto_rule(&mut thy, rule, vec![], &[], &[], true).unwrap_err();
+        assert_eq!(err.message, expected);
+        assert_eq!(thy, before);
+    }
+}
+
 /// HS applies the `let` substitution to `(ps, as, cs, rs)` (Theory/Text/
 /// Parser/Rule.hs), so a `let`-written rule elaborates to its expanded form.
 /// `letBlock` folds the singletons with `foldr1 compose`

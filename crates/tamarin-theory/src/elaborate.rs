@@ -668,15 +668,35 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
     Ok(())
 }
 
+/// HS `addRestriction` (TheoryObject.hs) as `liftedAddRestriction`
+/// (Theory/Text/Parser.hs) throws its failure: a restriction whose name the
+/// theory already declares is a `duplicate restriction`.
+pub fn add_restriction(thy: &mut Theory, restr: Restriction) -> Result<(), ElabError> {
+    check_restriction_name(thy, &restr.name)?;
+    thy.items.push(TheoryItem::Restriction(restr));
+    Ok(())
+}
+
+fn check_restriction_name(thy: &Theory, name: &str) -> Result<(), ElabError> {
+    if thy.lookup_restriction(name).is_some() {
+        return Err(ElabError {
+            message: format!("duplicate restriction: {name}"),
+        });
+    }
+    Ok(())
+}
+
 /// HS `liftedAddProtoRule` (Theory/Text/Parser.hs): add one restriction per
-/// `_restrict` formula BEFORE the rule, append the actions that reach them to
-/// the rule, then add the rule through `addOpenProtoRule`'s guard
+/// `_restrict` formula BEFORE the rule,
+/// append the actions that reach them to the rule, then add the rule through
+/// `addOpenProtoRule`'s guard
 /// (OpenTheory.hs): a name already bound to a different open rule is a
 /// `duplicate rule`, while an identical one is appended again.  The SAPIC
 /// translation uses this entry point for its generated rules. A parse
 /// through [`parse_theory_checked`] has already run the guard on the parsed
 /// rules, with a position; `guard_duplicates` runs it again here, for the
 /// generated rules and for theories parsed without the check.
+/// A rejected insertion leaves the theory unchanged.
 ///
 /// `closeProtoRule` narrows `applyMacroInRule macros ruE` into the AC half and
 /// keeps `ruE` itself as the `cprRuleE` half (lib/theory/src/Rule.hs); a rule
@@ -736,6 +756,11 @@ impl LiftedRule {
         macros: &[LNMacro],
         guard_duplicates: bool,
     ) -> Result<(), ElabError> {
+        // Lifting numbers these names within the rule. Only existing theory
+        // items can conflict, and a restriction conflict precedes a rule conflict.
+        for restr in &self.restrictions {
+            check_restriction_name(thy, &restr.name)?;
+        }
         let mut opr =
             OpenProtoRule::new(crate::rule::apply_macro_in_rule(macros, self.rule.clone()));
         let name = opr.name();
@@ -749,16 +774,16 @@ impl LiftedRule {
                 message: format!("duplicate rule: {name}"),
             });
         }
+        if opr.rule != self.rule {
+            opr.rule_e = Some(Box::new(self.rule));
+        }
+        opr.rule_ac = self.variants;
         for restr in self.restrictions {
             thy.items
                 .push(TheoryItem::Restriction(apply_macro_in_restriction(
                     macros, restr,
                 )));
         }
-        if opr.rule != self.rule {
-            opr.rule_e = Some(Box::new(self.rule));
-        }
-        opr.rule_ac = self.variants;
         thy.items.push(TheoryItem::Rule(opr));
         Ok(())
     }
