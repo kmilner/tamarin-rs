@@ -276,11 +276,12 @@ impl<'a> Lexer<'a> {
     /// keyword/symbol (HS `diffOp = symbol "diff" *> parens ...`,
     /// Parser/Term.hs).
     pub fn identifier(&mut self) -> Option<String> {
-        self.identifier_spanned().map(|(identifier, _)| identifier)
+        self.skip_ws();
+        self.identifier_here().map(|(identifier, _)| identifier)
     }
 
-    pub(crate) fn identifier_spanned(&mut self) -> Option<(String, Pos)> {
-        self.skip_ws();
+    /// Read an identifier at the cursor, including its trailing trivia.
+    pub(crate) fn identifier_here(&mut self) -> Option<(String, Pos)> {
         let save = self.pos;
         match self.peek() {
             Some(c) if c.is_alphanumeric() => {

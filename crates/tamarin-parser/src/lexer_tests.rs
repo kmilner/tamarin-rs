@@ -49,7 +49,8 @@ fn whitespace_fast_path_preserves_unicode_and_positions() {
 fn identifier_spans_preserve_unicode_and_reserved_word_backtracking() {
     let source = " \tλong_identifier_123é /* trailing */ next";
     let mut lexer = Lexer::new(source);
-    let (name, pos) = lexer.identifier_spanned().unwrap();
+    lexer.skip_ws();
+    let (name, pos) = lexer.identifier_here().unwrap();
     assert_eq!(name, "λong_identifier_123é");
     assert_eq!(
         pos,
