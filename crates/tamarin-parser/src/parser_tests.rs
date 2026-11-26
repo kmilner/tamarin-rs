@@ -1224,18 +1224,6 @@ fn reserved_names_have_their_own_kind_and_keyword_span() {
 }
 
 #[test]
-fn show_lit_string_escapes_like_haskell() {
-    assert_eq!(show_lit_string("ab"), "\"ab\"");
-    assert_eq!(
-        show_lit_string("\u{0B}\u{0C}\u{07}\u{08}"),
-        "\"\\v\\f\\a\\b\""
-    );
-    assert_eq!(show_lit_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
-    assert_eq!(show_lit_string("\u{100}"), "\"\\256\"");
-    assert_eq!(show_lit_string("\u{100}7"), "\"\\256\\&7\"");
-}
-
-#[test]
 fn expected_diagnostics_distinguish_eof_and_escape_controls() {
     let eof = parse_theory("theory T", &[]).unwrap_err();
     assert!(

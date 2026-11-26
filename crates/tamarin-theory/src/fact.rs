@@ -608,7 +608,7 @@ pub(crate) fn show_fact_annotation(a: FactAnnotation) -> &'static str {
 /// (Theory/Model/Fact.hs), which is a different string from
 /// [`show_fact_tag`].  For `ProtoFact m n a` this is
 /// `ProtoFact <show m> <show n> <a>`, the name through the `Show String`
-/// instance ([`tamarin_parser::parser::show_lit_string`]).  Also the string
+/// instance ([`tamarin_utils::prelude_ext::show_string`]).  Also the string
 /// the `isFactName` tactic compares an action goal's tag against.
 pub(crate) fn show_fact_tag_derived(t: &FactTag) -> String {
     match t {
@@ -619,7 +619,7 @@ pub(crate) fn show_fact_tag_derived(t: &FactTag) -> String {
             };
             format!(
                 "ProtoFact {mult} {} {arity}",
-                tamarin_parser::parser::show_lit_string(n)
+                tamarin_utils::prelude_ext::show_string(n)
             )
         }
         FactTag::Fresh => "FreshFact".to_string(),

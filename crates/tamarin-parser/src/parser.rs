@@ -31,49 +31,6 @@ use crate::parse_error::{
 };
 use crate::proof_tree::{parse_diff_proof_prefix, parse_proof_prefix};
 
-/// GHC's `show :: String -> String`: the string in double quotes, every
-/// character through [`show_lit_char`], and the `\&` separator GHC's
-/// `showLitString` puts between a numeric escape and a following decimal digit
-/// so the two do not read as one longer escape.
-pub fn show_lit_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        let numeric = show_lit_char(c, &mut out);
-        if numeric && chars.peek().is_some_and(|n| n.is_ascii_digit()) {
-            out.push_str("\\&");
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// Port of GHC's `showLitChar` for the characters that appear inside a
-/// double-quoted string literal.  Returns whether it wrote a decimal escape,
-/// which is what [`show_lit_string`] guards with `\&`.
-fn show_lit_char(c: char, out: &mut String) -> bool {
-    match c {
-        '"' => out.push_str("\\\""),
-        '\\' => out.push_str("\\\\"),
-        '\n' => out.push_str("\\n"),
-        '\t' => out.push_str("\\t"),
-        '\r' => out.push_str("\\r"),
-        '\u{0B}' => out.push_str("\\v"),
-        '\u{0C}' => out.push_str("\\f"),
-        '\u{07}' => out.push_str("\\a"),
-        '\u{08}' => out.push_str("\\b"),
-        c if (' '..='~').contains(&c) => out.push(c),
-        // Control / non-ASCII: GHC uses a decimal escape `\NNN`.
-        c => {
-            out.push('\\');
-            out.push_str(&(c as u32).to_string());
-            return true;
-        }
-    }
-    false
-}
-
 fn diagnostic_lexeme(text: &str) -> String {
     bounded_diagnostic_text(text, MAX_DIAGNOSTIC_NAME_CHARS)
 }
@@ -1679,7 +1636,7 @@ impl<'a> Parser<'a> {
         let mut presort = 's';
         if self.try_kw("presort") {
             self.require_punct(":")?;
-            let word = self.lx.ascii_alpha_run();
+            let word = self.lx.letter_run();
             if word.is_empty() {
                 return Err(self.err_expect("letter"));
             }
@@ -4006,7 +3963,7 @@ impl<'a> Parser<'a> {
         let persistent = self.try_punct("!");
         let name_start = self.save();
         let name = self.ident()?;
-        if !name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if !name.chars().next().is_some_and(char::is_uppercase) {
             self.skip_ws();
             let len = name.len();
             return Err(self.semantic_error(
@@ -4063,6 +4020,8 @@ impl<'a> Parser<'a> {
         // backtracks; in rule context this surfaces as a hard load error,
         // and in formula context the alternative (term atom) is tried.  We
         // mirror that by returning `Err` from `fact()`.
+        // HS compares `map toUpper` of the name with the special names.
+        let upper_name = name.to_uppercase();
         // (canonical name, persistent, keep-annotations)
         let canonical = [
             ("Out", false, false),
@@ -4073,7 +4032,7 @@ impl<'a> Parser<'a> {
             ("Fr", false, false),
         ]
         .into_iter()
-        .find(|(canonical, _, _)| name.eq_ignore_ascii_case(canonical));
+        .find(|(canonical, _, _)| upper_name == canonical.to_ascii_uppercase());
         if let Some((cname, cpersistent, keep_ann)) = canonical {
             // `!Fr(...)` is a parse error (Theory/Text/Parser/Fact.hs).
             if cname == "Fr" && persistent {
