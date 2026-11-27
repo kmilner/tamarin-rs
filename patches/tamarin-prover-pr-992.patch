@@ -1,0 +1,2782 @@
+diff --git a/case-studies-regression/csf26-ac/fast/CRxor_analyzed.spthy b/case-studies-regression/csf26-ac/fast/CRxor_analyzed.spthy
+index ffe4b7b6..9f2b80fc 100644
+--- a/case-studies-regression/csf26-ac/fast/CRxor_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/CRxor_analyzed.spthy
+@@ -5,7 +5,7 @@ begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -1327,8 +1327,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -1340,7 +1340,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/CRxor.spthy
+ 
+   output:          examples/csf26-ac/fast/CRxor.spthy.tmp
+-  processing time: 4.01s
++  processing time: 26.60s
+   
+   alive (all-traces): verified (364 steps)
+   recentalive_tag (all-traces): falsified - found trace (11 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
+index 96c8d90f..973f528b 100644
+--- a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
+@@ -4527,14 +4527,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -4546,7 +4557,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy
+ 
+   output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy.tmp
+-  processing time: 19.17s
++  processing time: 40.78s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
+   eCK_key_secrecy (all-traces): verified (809 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
+index 94829b4f..76f6727a 100644
+--- a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
+@@ -4482,14 +4482,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -4501,7 +4512,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy
+ 
+   output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy.tmp
+-  processing time: 16.21s
++  processing time: 30.06s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
+   eCK_key_secrecy (all-traces): verified (797 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy b/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
+index 92e34135..3128ce91 100644
+--- a/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
+@@ -1027,14 +1027,25 @@ solve( PState( $A, ($B add $C), ~ekA ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1046,7 +1057,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Joux_EphkRev.spthy
+ 
+   output:          examples/csf26-ac/fast/Joux_EphkRev.spthy.tmp
+-  processing time: 8.67s
++  processing time: 24.66s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (25 steps)
+   Session_Key_Secrecy_PFS (all-traces): falsified - found trace (16 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/Joux_analyzed.spthy b/case-studies-regression/csf26-ac/fast/Joux_analyzed.spthy
+index 4263f352..562244b4 100644
+--- a/case-studies-regression/csf26-ac/fast/Joux_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/Joux_analyzed.spthy
+@@ -1034,14 +1034,25 @@ solve( PState( $A, ($B add $C), ~ekA ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1053,7 +1064,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Joux.spthy
+ 
+   output:          examples/csf26-ac/fast/Joux.spthy.tmp
+-  processing time: 8.03s
++  processing time: 23.01s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (25 steps)
+   Session_Key_Secrecy_PFS (all-traces): verified (21 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/KCL07_analyzed.spthy b/case-studies-regression/csf26-ac/fast/KCL07_analyzed.spthy
+index 452de063..fe4e9470 100644
+--- a/case-studies-regression/csf26-ac/fast/KCL07_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/KCL07_analyzed.spthy
+@@ -5,7 +5,7 @@ begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -457,8 +457,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -470,7 +470,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/KCL07.spthy
+ 
+   output:          examples/csf26-ac/fast/KCL07.spthy.tmp
+-  processing time: 74.99s
++  processing time: 442.25s
+   
+   recentalive_tag (all-traces): verified (107 steps)
+   executable (exists-trace): verified (16 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/NSLPK3xor_analyzed.spthy b/case-studies-regression/csf26-ac/fast/NSLPK3xor_analyzed.spthy
+index 1fda8f3f..3e53934e 100644
+--- a/case-studies-regression/csf26-ac/fast/NSLPK3xor_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/NSLPK3xor_analyzed.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ functions: adec/2, aenc/2, fst/1, pair/2, pk/1, snd/1, zeroo/0,
+            xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+@@ -333,8 +333,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -346,7 +346,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/NSLPK3xor.spthy
+ 
+   output:          examples/csf26-ac/fast/NSLPK3xor.spthy.tmp
+-  processing time: 79.78s
++  processing time: 476.42s
+   
+   types (all-traces): falsified - found trace (12 steps)
+   nonce_secrecy (all-traces): falsified - found trace (11 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/TAK1_analyzed.spthy b/case-studies-regression/csf26-ac/fast/TAK1_analyzed.spthy
+index 870ee140..44d5eb46 100644
+--- a/case-studies-regression/csf26-ac/fast/TAK1_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/TAK1_analyzed.spthy
+@@ -2635,14 +2635,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -2654,7 +2665,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/TAK1.spthy
+ 
+   output:          examples/csf26-ac/fast/TAK1.spthy.tmp
+-  processing time: 11.22s
++  processing time: 40.81s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (17 steps)
+   Session_Key_Secrecy (all-traces): verified (718 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy b/case-studies-regression/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
+index 635c1b63..28b8e5ff 100644
+--- a/case-studies-regression/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
+@@ -547,14 +547,25 @@ solve( ((∃ #k spartner. (Origin( spartner, XC ) @ #k)) ∧
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -566,7 +577,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/TAK1_eCK_like.spthy
+ 
+   output:          examples/csf26-ac/fast/TAK1_eCK_like.spthy.tmp
+-  processing time: 14.79s
++  processing time: 51.12s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (17 steps)
+   Session_Key_Secrecy (all-traces): falsified - found trace (25 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy b/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
+index b9dc9771..1337560e 100644
+--- a/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
+@@ -21302,14 +21302,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -21321,7 +21332,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass.spthy.tmp
+-  processing time: 64.38s
++  processing time: 85.70s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): verified (1772 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy b/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
+index d4fee74c..ba91b373 100644
+--- a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
+@@ -848,14 +848,25 @@ solve( (∃ #l matchingComm.
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -867,7 +878,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass_combined.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass_combined.spthy.tmp
+-  processing time: 9.15s
++  processing time: 11.30s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): falsified - found trace (13 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy b/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
+index 1c073fbf..1c8aa0f8 100644
+--- a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
+@@ -5655,14 +5655,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -5674,7 +5685,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass_combined_fixed.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass_combined_fixed.spthy.tmp
+-  processing time: 13.68s
++  processing time: 17.26s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): verified (497 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy b/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
+index 8e02d9ae..58b242c1 100644
+--- a/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
+@@ -1506,14 +1506,25 @@ guarded formula characterizing all counter-examples:
+ */
+ by simplify
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1525,7 +1536,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Yubikey_multiset.spthy
+ 
+   output:          examples/csf26-ac/fast/Yubikey_multiset.spthy.tmp
+-  processing time: 4.88s
++  processing time: 7.10s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   transitivity (all-traces): verified (2 steps)
+   Login_reachable (exists-trace): verified (9 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy b/case-studies-regression/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
+index f00b23a3..3cde86a6 100644
+--- a/case-studies-regression/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
+@@ -12201,14 +12201,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -12220,7 +12231,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/alethea_votingphase_malS_abstain.spthy
+ 
+   output:          examples/csf26-ac/fast/alethea_votingphase_malS_abstain.spthy.tmp
+-  processing time: 26.00s
++  processing time: 53.69s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   functional (exists-trace): verified (59 steps)
+   indivVerif (all-traces): verified (58 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy b/case-studies-regression/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
+index 0d8ae1ef..264a9e98 100644
+--- a/case-studies-regression/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
+@@ -11,7 +11,8 @@ equations:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     unblind(blind(m, r), r) = m,
+-    unblind(sign(blind(m, r), k), r) = sign(m, k),
++    unblind(sign(blind(m, r), k), r) = sign(m, k)
++equations [convergent]:
+     (x xorr x) = zeroo,
+     (x xorr x xorr y) = y,
+     (x xorr zeroo) = x
+@@ -1286,8 +1287,8 @@ Subterm Convergence Warning
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -1299,7 +1300,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/chaum_offline_anonymity.spthy
+ 
+   output:          examples/csf26-ac/fast/chaum_offline_anonymity.spthy.tmp
+-  processing time: 85.92s
++  processing time: 487.93s
+   
+   WARNING: 1 wellformedness check failed!
+            The analysis results might be wrong!
+diff --git a/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy b/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
+index 5ca7bcbf..2dc362e7 100644
+--- a/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
+@@ -262,14 +262,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -281,7 +292,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/counter.spthy
+ 
+   output:          examples/csf26-ac/fast/counter.spthy.tmp
+-  processing time: 0.09s
++  processing time: 0.27s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   counters_linear_order (all-traces): verified (31 steps)
+   counter_start (all-traces): verified (7 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
+index 9d4f0d51..751c7ac1 100644
+--- a/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
++++ b/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC,NDC-diff]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -111,8 +111,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -124,7 +124,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/KCL07-UK2.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/KCL07-UK2.spthy.tmp
+-  processing time: 142.32s
++  processing time: 524.82s
+   
+   DiffLemma:  Observational_equivalence : falsified - found trace (15 steps)
+ 
+diff --git a/case-studies-regression/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
+index 17f582e1..8bf95e14 100644
+--- a/case-studies-regression/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
++++ b/case-studies-regression/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC,NDC-diff]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -291,8 +291,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -304,7 +304,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/OTYT06_UK2.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/OTYT06_UK2.spthy.tmp
+-  processing time: 147.16s
++  processing time: 554.37s
+   
+   RHS :  tag_start (all-traces): verified (30 steps)
+   LHS :  tag_start (all-traces): verified (30 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
+index dc0a0555..511d189b 100644
+--- a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
++++ b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
+@@ -3578,14 +3578,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -3597,7 +3608,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
+-  processing time: 2.89s
++  processing time: 6.18s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  functional (exists-trace): verified (20 steps)
+   LHS :  functional (exists-trace): verified (20 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/diff/traceable_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
+index d4b4bc54..3297cb59 100644
+--- a/case-studies-regression/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
++++ b/case-studies-regression/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
+@@ -122,14 +122,25 @@ rule-equivalence
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -141,7 +152,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/traceable.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/traceable.spthy.tmp
+-  processing time: 0.21s
++  processing time: 0.40s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  executable (exists-trace): verified (8 steps)
+   LHS :  executable (exists-trace): verified (8 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
+index 960120d7..331a78ea 100644
+--- a/case-studies-regression/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
++++ b/case-studies-regression/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
+@@ -958,14 +958,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -977,7 +988,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/untraceable.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/untraceable.spthy.tmp
+-  processing time: 0.47s
++  processing time: 1.31s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  executable (exists-trace): verified (11 steps)
+   LHS :  executable (exists-trace): verified (11 steps)
+diff --git a/case-studies-regression/csf26-ac/fast/minimal_multiset_analyzed.spthy b/case-studies-regression/csf26-ac/fast/minimal_multiset_analyzed.spthy
+index ecb299b0..69edcbfb 100644
+--- a/case-studies-regression/csf26-ac/fast/minimal_multiset_analyzed.spthy
++++ b/case-studies-regression/csf26-ac/fast/minimal_multiset_analyzed.spthy
+@@ -35,14 +35,25 @@ solve( S( ~x ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -54,7 +65,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/minimal_multiset.spthy
+ 
+   output:          examples/csf26-ac/fast/minimal_multiset.spthy.tmp
+-  processing time: 0.02s
++  processing time: 0.07s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   Reachable (exists-trace): verified (4 steps)
+ 
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/CRxor_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/CRxor_analyzed.spthy
+index 46c6e109..9f2b80fc 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/CRxor_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/CRxor_analyzed.spthy
+@@ -5,7 +5,7 @@ begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -1327,8 +1327,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -1340,7 +1340,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/CRxor.spthy
+ 
+   output:          examples/csf26-ac/fast/CRxor.spthy.tmp
+-  processing time: 4.14s
++  processing time: 26.60s
+   
+   alive (all-traces): verified (364 steps)
+   recentalive_tag (all-traces): falsified - found trace (11 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
+index 5719ba63..973f528b 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
+@@ -4527,14 +4527,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -4546,7 +4557,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy
+ 
+   output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy.tmp
+-  processing time: 18.73s
++  processing time: 40.78s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
+   eCK_key_secrecy (all-traces): verified (809 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
+index e24ba1e9..76f6727a 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
+@@ -4482,14 +4482,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -4501,7 +4512,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy
+ 
+   output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy.tmp
+-  processing time: 16.06s
++  processing time: 30.06s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
+   eCK_key_secrecy (all-traces): verified (797 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
+index a81c8f94..3128ce91 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
+@@ -1027,14 +1027,25 @@ solve( PState( $A, ($B add $C), ~ekA ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1046,7 +1057,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Joux_EphkRev.spthy
+ 
+   output:          examples/csf26-ac/fast/Joux_EphkRev.spthy.tmp
+-  processing time: 8.56s
++  processing time: 24.66s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (25 steps)
+   Session_Key_Secrecy_PFS (all-traces): falsified - found trace (16 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/Joux_analyzed.spthy
+index 481e3042..562244b4 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/Joux_analyzed.spthy
+@@ -1034,14 +1034,25 @@ solve( PState( $A, ($B add $C), ~ekA ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1053,7 +1064,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Joux.spthy
+ 
+   output:          examples/csf26-ac/fast/Joux.spthy.tmp
+-  processing time: 7.89s
++  processing time: 23.01s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (25 steps)
+   Session_Key_Secrecy_PFS (all-traces): verified (21 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/KCL07_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/KCL07_analyzed.spthy
+index 30147f4d..fe4e9470 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/KCL07_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/KCL07_analyzed.spthy
+@@ -5,7 +5,7 @@ begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -457,8 +457,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -470,7 +470,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/KCL07.spthy
+ 
+   output:          examples/csf26-ac/fast/KCL07.spthy.tmp
+-  processing time: 74.11s
++  processing time: 442.25s
+   
+   recentalive_tag (all-traces): verified (107 steps)
+   executable (exists-trace): verified (16 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/NSLPK3xor_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/NSLPK3xor_analyzed.spthy
+index c8318373..3e53934e 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/NSLPK3xor_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/NSLPK3xor_analyzed.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ functions: adec/2, aenc/2, fst/1, pair/2, pk/1, snd/1, zeroo/0,
+            xorr/2 [AC,NDC]
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+@@ -333,8 +333,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -346,7 +346,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/NSLPK3xor.spthy
+ 
+   output:          examples/csf26-ac/fast/NSLPK3xor.spthy.tmp
+-  processing time: 79.99s
++  processing time: 476.42s
+   
+   types (all-traces): falsified - found trace (12 steps)
+   nonce_secrecy (all-traces): falsified - found trace (11 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_analyzed.spthy
+index 745bbf95..44d5eb46 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_analyzed.spthy
+@@ -2635,14 +2635,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -2654,7 +2665,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/TAK1.spthy
+ 
+   output:          examples/csf26-ac/fast/TAK1.spthy.tmp
+-  processing time: 11.56s
++  processing time: 40.81s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (17 steps)
+   Session_Key_Secrecy (all-traces): verified (718 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
+index afce86f5..28b8e5ff 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/TAK1_eCK_like_analyzed.spthy
+@@ -547,14 +547,25 @@ solve( ((∃ #k spartner. (Origin( spartner, XC ) @ #k)) ∧
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -566,7 +577,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/TAK1_eCK_like.spthy
+ 
+   output:          examples/csf26-ac/fast/TAK1_eCK_like.spthy.tmp
+-  processing time: 16.31s
++  processing time: 51.12s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   session_key_establish (exists-trace): verified (17 steps)
+   Session_Key_Secrecy (all-traces): falsified - found trace (25 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
+index b9dc9771..1337560e 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
+@@ -21302,14 +21302,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -21321,7 +21332,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass.spthy.tmp
+-  processing time: 64.38s
++  processing time: 85.70s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): verified (1772 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
+index d4fee74c..ba91b373 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
+@@ -848,14 +848,25 @@ solve( (∃ #l matchingComm.
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -867,7 +878,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass_combined.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass_combined.spthy.tmp
+-  processing time: 9.15s
++  processing time: 11.30s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): falsified - found trace (13 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
+index 1c073fbf..1c8aa0f8 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_fixed_analyzed.spthy
+@@ -5655,14 +5655,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
+-Compiled at: 2026-08-18 09:13:37.448390675 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -5674,7 +5685,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/UM_three_pass_combined_fixed.spthy
+ 
+   output:          examples/csf26-ac/fast/UM_three_pass_combined_fixed.spthy.tmp
+-  processing time: 13.68s
++  processing time: 17.26s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   key_agreement_reachable (exists-trace): verified (14 steps)
+   CK_secure_UM3 (all-traces): verified (497 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
+index 48e9dc2f..58b242c1 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
+@@ -1506,14 +1506,25 @@ guarded formula characterizing all counter-examples:
+ */
+ by simplify
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -1525,7 +1536,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/Yubikey_multiset.spthy
+ 
+   output:          examples/csf26-ac/fast/Yubikey_multiset.spthy.tmp
+-  processing time: 4.98s
++  processing time: 7.10s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   transitivity (all-traces): verified (2 steps)
+   Login_reachable (exists-trace): verified (9 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
+index de3cc174..3cde86a6 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/alethea_votingphase_malS_abstain_analyzed.spthy
+@@ -12201,14 +12201,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -12220,7 +12231,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/alethea_votingphase_malS_abstain.spthy
+ 
+   output:          examples/csf26-ac/fast/alethea_votingphase_malS_abstain.spthy.tmp
+-  processing time: 26.18s
++  processing time: 53.69s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   functional (exists-trace): verified (59 steps)
+   indivVerif (all-traces): verified (58 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
+index c45de4db..264a9e98 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/chaum_offline_anonymity_analyzed.spthy
+@@ -11,7 +11,8 @@ equations:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     unblind(blind(m, r), r) = m,
+-    unblind(sign(blind(m, r), k), r) = sign(m, k),
++    unblind(sign(blind(m, r), k), r) = sign(m, k)
++equations [convergent]:
+     (x xorr x) = zeroo,
+     (x xorr x xorr y) = y,
+     (x xorr zeroo) = x
+@@ -1286,8 +1287,8 @@ Subterm Convergence Warning
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 0e533bd4c36ab0cf935acf05c5ca157c304dc996 (with uncommited changes), branch: check-coherence-minimal
++Compiled at: 2026-11-22 15:37:32.095660631 UTC
+ */
+ 
+ end
+@@ -1299,7 +1300,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/chaum_offline_anonymity.spthy
+ 
+   output:          examples/csf26-ac/fast/chaum_offline_anonymity.spthy.tmp
+-  processing time: 88.72s
++  processing time: 487.93s
+   
+   WARNING: 1 wellformedness check failed!
+            The analysis results might be wrong!
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
+index 762fe137..2dc362e7 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
+@@ -262,14 +262,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -281,7 +292,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/counter.spthy
+ 
+   output:          examples/csf26-ac/fast/counter.spthy.tmp
+-  processing time: 0.11s
++  processing time: 0.27s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   counters_linear_order (all-traces): verified (31 steps)
+   counter_start (all-traces): verified (7 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
+index 034f67ac..751c7ac1 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC,NDC-diff]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -111,8 +111,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -124,7 +124,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/KCL07-UK2.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/KCL07-UK2.spthy.tmp
+-  processing time: 142.77s
++  processing time: 524.82s
+   
+   DiffLemma:  Observational_equivalence : falsified - found trace (15 steps)
+ 
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
+index d3162a78..8bf95e14 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/OTYT06_UK2_analyzed-diff.spthy
+@@ -6,7 +6,7 @@ begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, zeroo/0, xorr/2 [AC,NDC,NDC-diff]
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     (x xorr x) = zeroo,
+@@ -291,8 +291,8 @@ qed
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -304,7 +304,7 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/OTYT06_UK2.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/OTYT06_UK2.spthy.tmp
+-  processing time: 147.00s
++  processing time: 554.37s
+   
+   RHS :  tag_start (all-traces): verified (30 steps)
+   LHS :  tag_start (all-traces): verified (30 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
+index 1926cdd1..511d189b 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
+@@ -3578,14 +3578,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -3597,7 +3608,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
+-  processing time: 2.71s
++  processing time: 6.18s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  functional (exists-trace): verified (20 steps)
+   LHS :  functional (exists-trace): verified (20 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/traceable_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
+index d4b4bc54..3297cb59 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/traceable_analyzed-diff.spthy
+@@ -122,14 +122,25 @@ rule-equivalence
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -141,7 +152,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/traceable.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/traceable.spthy.tmp
+-  processing time: 0.21s
++  processing time: 0.40s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  executable (exists-trace): verified (8 steps)
+   LHS :  executable (exists-trace): verified (8 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
+index 9451ce9f..331a78ea 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/untraceable_analyzed-diff.spthy
+@@ -958,14 +958,25 @@ next
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -977,7 +988,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/diff/untraceable.spthy
+ 
+   output:          examples/csf26-ac/fast/diff/untraceable.spthy.tmp
+-  processing time: 0.45s
++  processing time: 1.31s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   RHS :  executable (exists-trace): verified (11 steps)
+   LHS :  executable (exists-trace): verified (11 steps)
+diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/minimal_multiset_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/minimal_multiset_analyzed.spthy
+index ecb299b0..69edcbfb 100644
+--- a/case-studies-regression/fast-tests/csf26-ac/fast/minimal_multiset_analyzed.spthy
++++ b/case-studies-regression/fast-tests/csf26-ac/fast/minimal_multiset_analyzed.spthy
+@@ -35,14 +35,25 @@ solve( S( ~x ) ▶₀ #i )
+   qed
+ qed
+ 
+-/* All wellformedness checks were successful. */
++/*
++WARNING: the following wellformedness checks failed!
++
++Subterm Convergence Warning
++===========================
++
++  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue 
++
++    unionUD((x add y)) = x
++   
++ For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html 
++*/
+ 
+ /*
+ Generated from:
+ Tamarin version 1.13.0
+ Maude version 3.5.1
+-Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
+-Compiled at: 2026-07-27 16:11:34.947223 UTC
++Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
++Compiled at: 2026-11-25 11:27:59.462174074 UTC
+ */
+ 
+ end
+@@ -54,7 +65,10 @@ summary of summaries:
+ analyzed: examples/csf26-ac/fast/minimal_multiset.spthy
+ 
+   output:          examples/csf26-ac/fast/minimal_multiset.spthy.tmp
+-  processing time: 0.02s
++  processing time: 0.07s
++  
++  WARNING: 1 wellformedness check failed!
++           The analysis results might be wrong!
+   
+   Reachable (exists-trace): verified (4 steps)
+ 
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA.spthy
+index fc488318..1f10788b 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA.spthy
+@@ -6,7 +6,7 @@ builtins: multiset
+ functions: KDF/2, SHA256/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2,
+            f3/2, f4/2, f5/2, f5_star/2, fst/1, pair/2, pk/1, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA_fix.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA_fix.spthy
+index f9a8c130..f1d9dc3b 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA_fix.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-bindingChannel/5G_AKA_fix.spthy
+@@ -6,7 +6,7 @@ builtins: multiset
+ functions: KDF/2, SHA256/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2,
+            f3/2, f4/2, f5/2, f5_star/2, fst/1, pair/2, pk/1, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA.spthy
+index 96ad2ff0..51a14d4e 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA.spthy
+@@ -6,7 +6,7 @@ builtins: multiset
+ functions: KDF/2, SHA256/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2,
+            f3/2, f4/2, f5/2, f5_star/2, fst/1, pair/2, pk/1, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA_fix.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA_fix.spthy
+index 5fb4534f..7d438218 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA_fix.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-nonBindingChannel/5G_AKA_fix.spthy
+@@ -6,7 +6,7 @@ builtins: multiset
+ functions: KDF/2, SHA256/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2,
+            f3/2, f4/2, f5/2, f5_star/2, fst/1, pair/2, pk/1, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_passive_privacy_game.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_passive_privacy_game.spthy
+index c3ecb966..2f555dd2 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_passive_privacy_game.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_passive_privacy_game.spthy
+@@ -5,7 +5,7 @@ theory 5G_AKA_passive_privacy_game begin
+ builtins: multiset
+ functions: KDF/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2, f5/2,
+            f5_star/2, fst/1, pair/2, pk/1, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_priv.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_priv.spthy
+index e322fc08..bf2cf0e1 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_priv.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_priv.spthy
+@@ -6,7 +6,7 @@ builtins: multiset
+ functions: KDF/2, SHA256/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2,
+            f3/2, f4/2, f5/2, f5_star/2, fst/1, pair/2, pk/1, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_simplified_privacy_active.spthy b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_simplified_privacy_active.spthy
+index e832f320..b9ad3bc4 100644
+--- a/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_simplified_privacy_active.spthy
++++ b/examples/csf26-ac/ccs18-5G-xor-UD/5G-AKA-untraceability/5G_AKA_simplified_privacy_active.spthy
+@@ -5,7 +5,7 @@ theory 5G_AKA_simplified_privacy_active begin
+ builtins: multiset
+ functions: KDF/2, adec/2, aenc/2, f1/2, f1_star/2, f2/2, f5/2,
+            f5_star/2, fst/1, pair/2, pk/1, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/fast/CRxor.spthy b/examples/csf26-ac/fast/CRxor.spthy
+index 688fa22d..8f7f849c 100644
+--- a/examples/csf26-ac/fast/CRxor.spthy
++++ b/examples/csf26-ac/fast/CRxor.spthy
+@@ -3,7 +3,7 @@ theory CRXOR begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC,NDC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/fast/KCL07.spthy b/examples/csf26-ac/fast/KCL07.spthy
+index 16522e95..fbb5241c 100644
+--- a/examples/csf26-ac/fast/KCL07.spthy
++++ b/examples/csf26-ac/fast/KCL07.spthy
+@@ -3,7 +3,7 @@ theory KCL07 begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/fast/NSLPK3xor.spthy b/examples/csf26-ac/fast/NSLPK3xor.spthy
+index 29d65892..dbb34a81 100644
+--- a/examples/csf26-ac/fast/NSLPK3xor.spthy
++++ b/examples/csf26-ac/fast/NSLPK3xor.spthy
+@@ -4,7 +4,7 @@ theory NSLPK3XOR begin
+ 
+ functions: adec/2, aenc/2, fst/1, pair/2, pk/1, snd/1, xorr/2 [AC],
+            zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/fast/chaum_offline_anonymity.spthy b/examples/csf26-ac/fast/chaum_offline_anonymity.spthy
+index 25f0c7b2..32f8887b 100644
+--- a/examples/csf26-ac/fast/chaum_offline_anonymity.spthy
++++ b/examples/csf26-ac/fast/chaum_offline_anonymity.spthy
+@@ -9,7 +9,8 @@ equations:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     unblind(blind(m, r), r) = m,
+-    unblind(sign(blind(m, r), k), r) = sign(m, k),
++    unblind(sign(blind(m, r), k), r) = sign(m, k)
++equations [convergent]:
+     xorr(xorr(x, y), x) = y,
+     xorr(x, x) = zeroo,
+     xorr(x, zeroo) = x
+diff --git a/examples/csf26-ac/fast/diff/KCL07-UK2.spthy b/examples/csf26-ac/fast/diff/KCL07-UK2.spthy
+index 401de40a..538e3ad5 100644
+--- a/examples/csf26-ac/fast/diff/KCL07-UK2.spthy
++++ b/examples/csf26-ac/fast/diff/KCL07-UK2.spthy
+@@ -4,7 +4,7 @@ theory KCL07_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/fast/diff/OTYT06_UK2.spthy b/examples/csf26-ac/fast/diff/OTYT06_UK2.spthy
+index 1171daee..05fd0b00 100644
+--- a/examples/csf26-ac/fast/diff/OTYT06_UK2.spthy
++++ b/examples/csf26-ac/fast/diff/OTYT06_UK2.spthy
+@@ -4,7 +4,7 @@ theory OTYT06_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/CH07.spthy b/examples/csf26-ac/jcs19-xor-UD/CH07.spthy
+index da3f8814..03a857e1 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/CH07.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/CH07.spthy
+@@ -20,7 +20,7 @@ theory CH07 begin
+ 
+ builtins: hashing
+ functions: rot/2, lh/1, rh/1, xorr/2[AC], zeroo/0
+-equations: xorr(xorr(x,y),x) = y,
++equations [convergent]: xorr(xorr(x,y),x) = y,
+ 	   xorr(x,x) = zeroo,
+ 	   xorr(x,zeroo) = x
+ 
+diff --git a/examples/csf26-ac/jcs19-xor-UD/CH07_pair.spthy b/examples/csf26-ac/jcs19-xor-UD/CH07_pair.spthy
+index 2430dba6..83b5ae3a 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/CH07_pair.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/CH07_pair.spthy
+@@ -20,7 +20,7 @@ theory CH07 begin
+ 
+ builtins: hashing
+ functions: rot/2, lh/1, rh/1, xorr/2[AC], zeroo/0
+-equations: xorr(xorr(x,y),x) = y,
++equations [convergent]: xorr(xorr(x,y),x) = y,
+ 	   xorr(x,x) = zeroo,
+ 	   xorr(x,zeroo) = x
+ 
+diff --git a/examples/csf26-ac/jcs19-xor-UD/CRxor.spthy b/examples/csf26-ac/jcs19-xor-UD/CRxor.spthy
+index 748bcd81..3d35477e 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/CRxor.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/CRxor.spthy
+@@ -3,7 +3,7 @@ theory CRXOR begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/KCL07.spthy b/examples/csf26-ac/jcs19-xor-UD/KCL07.spthy
+index 16522e95..fbb5241c 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/KCL07.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/KCL07.spthy
+@@ -3,7 +3,7 @@ theory KCL07 begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/LAK06.spthy b/examples/csf26-ac/jcs19-xor-UD/LAK06.spthy
+index e27ac4fb..33f8206f 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/LAK06.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/LAK06.spthy
+@@ -3,7 +3,7 @@ theory LAK06 begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/LAK06_state.spthy b/examples/csf26-ac/jcs19-xor-UD/LAK06_state.spthy
+index 3c161553..169c2f1d 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/LAK06_state.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/LAK06_state.spthy
+@@ -3,7 +3,7 @@ theory LAK06_state begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/LD07.spthy b/examples/csf26-ac/jcs19-xor-UD/LD07.spthy
+index 44124da0..6d7e5d42 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/LD07.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/LD07.spthy
+@@ -3,7 +3,7 @@ theory LD07 begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/NSLPK3xor.spthy b/examples/csf26-ac/jcs19-xor-UD/NSLPK3xor.spthy
+index 29d65892..dbb34a81 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/NSLPK3xor.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/NSLPK3xor.spthy
+@@ -4,7 +4,7 @@ theory NSLPK3XOR begin
+ 
+ functions: adec/2, aenc/2, fst/1, pair/2, pk/1, snd/1, xorr/2 [AC],
+            zeroo/0
+-equations:
++equations [convergent]:
+     adec(aenc(x.1, pk(x.2)), x.2) = x.1,
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/OTYT06.spthy b/examples/csf26-ac/jcs19-xor-UD/OTYT06.spthy
+index 71e80854..13d87f4f 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/OTYT06.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/OTYT06.spthy
+@@ -3,7 +3,7 @@ theory OTYT06 begin
+ // Function signature and definition of the equational theory E
+ 
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/chaum_offline_anonymity.spthy b/examples/csf26-ac/jcs19-xor-UD/chaum_offline_anonymity.spthy
+index 25f0c7b2..32f8887b 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/chaum_offline_anonymity.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/chaum_offline_anonymity.spthy
+@@ -9,7 +9,8 @@ equations:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     unblind(blind(m, r), r) = m,
+-    unblind(sign(blind(m, r), k), r) = sign(m, k),
++    unblind(sign(blind(m, r), k), r) = sign(m, k)
++equations [convergent]:
+     xorr(xorr(x, y), x) = y,
+     xorr(x, x) = zeroo,
+     xorr(x, zeroo) = x
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK2.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK2.spthy
+index f424818e..d761dace 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK2.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK2.spthy
+@@ -5,7 +5,7 @@ theory CH07_UK2 begin
+ builtins: multiset
+ functions: fst/1, h/1, lh/1, pair/2, rh/1, rot/2, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK3.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK3.spthy
+index 0f20ade3..4c5044c1 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK3.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/CH07-UK3.spthy
+@@ -5,7 +5,7 @@ theory CH07_UK3 begin
+ builtins: multiset
+ functions: fst/1, h/1, lh/1, pair/2, rh/1, rot/2, snd/1,
+            xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK1.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK1.spthy
+index a65926dc..c0b5df25 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK1.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK1.spthy
+@@ -4,7 +4,7 @@ theory KCL07_UK1 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK2.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK2.spthy
+index 401de40a..538e3ad5 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK2.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK2.spthy
+@@ -4,7 +4,7 @@ theory KCL07_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK3.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK3.spthy
+index f167d8d9..bebeebfe 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK3.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/KCL07-UK3.spthy
+@@ -4,7 +4,7 @@ theory KCL07_UK3 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK1.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK1.spthy
+index 26744ce3..e66ef29f 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK1.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK1.spthy
+@@ -4,7 +4,7 @@ theory LAK06_UK1 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK2.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK2.spthy
+index 650172d5..318b6017 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK2.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK2.spthy
+@@ -4,7 +4,7 @@ theory LAK06_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK3.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK3.spthy
+index 84608e4b..00fb4bcb 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK3.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LAK06-UK3.spthy
+@@ -4,7 +4,7 @@ theory LAK06_UK3 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK1.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK1.spthy
+index 1cc1a25b..035f1fc0 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK1.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK1.spthy
+@@ -4,7 +4,7 @@ theory LD07_UK1 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK2.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK2.spthy
+index 13046884..225c1963 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK2.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK2.spthy
+@@ -4,7 +4,7 @@ theory LD07_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK3.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK3.spthy
+index 38d1fe95..21bd77c7 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK3.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/LD07_UK3.spthy
+@@ -4,7 +4,7 @@ theory LD07_UK3 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK1.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK1.spthy
+index 945dcfb4..205f278f 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK1.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK1.spthy
+@@ -4,7 +4,7 @@ theory OTYT06_UK1 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK2.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK2.spthy
+index 1171daee..05fd0b00 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK2.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK2.spthy
+@@ -4,7 +4,7 @@ theory OTYT06_UK2 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK3.spthy b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK3.spthy
+index 6caef71b..335d14e8 100644
+--- a/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK3.spthy
++++ b/examples/csf26-ac/jcs19-xor-UD/diff-models/OTYT06_UK3.spthy
+@@ -4,7 +4,7 @@ theory OTYT06_UK3 begin
+ 
+ builtins: multiset
+ functions: fst/1, h/1, pair/2, snd/1, xorr/2 [AC], zeroo/0
+-equations:
++equations [convergent]:
+     fst(<x.1, x.2>) = x.1,
+     snd(<x.1, x.2>) = x.2,
+     xorr(xorr(x, y), x) = y,
+diff --git a/examples/regression/negative/ac-coherence.spthy b/examples/regression/negative/ac-coherence.spthy
+new file mode 100644
+index 00000000..0dc70218
+--- /dev/null
++++ b/examples/regression/negative/ac-coherence.spthy
+@@ -0,0 +1,25 @@
++theory ACCoherence begin
++
++/* An equation at an AC operator must also apply inside a larger product.
++   Without the extension, Maude's variants miss x = merge(red(),blue()). */
++
++functions: merge/2 [AC], red/0, blue/0
++
++#ifdef BARE
++equations: merge(red(),red()) = red()
++#endif
++#ifdef EXTENDED
++equations [convergent]: merge(red(),red()) = red(),
++                        merge(red(),merge(red(),r)) = merge(red(),r)
++#endif
++#ifdef WRONG
++equations [convergent]: merge(red(),red()) = red(),
++                        merge(red(),merge(red(),r)) = merge(blue(),r)
++#endif
++
++rule Src: [ ] --> [ Box(merge(red(),blue())) ]
++rule Use: [ Box(x) ] --[ Seen(merge(red(),x),merge(red(),blue())) ]-> [ ]
++
++lemma reachable: exists-trace "Ex y #i. Seen(y,y) @ i"
++
++end
+diff --git a/examples/regression/negative/ac-coherence.spthy.test.json b/examples/regression/negative/ac-coherence.spthy.test.json
+new file mode 100644
+index 00000000..3e456922
+--- /dev/null
++++ b/examples/regression/negative/ac-coherence.spthy.test.json
+@@ -0,0 +1,51 @@
++{
++  "tests": [
++    {
++      "name": "missing-extension",
++      "args": [
++        "-DBARE",
++        "--quit-on-warning"
++      ],
++      "exit_code": 1,
++      "contains": [
++        "AC Coherence Warning",
++        "extension: (r merge red merge red) = (r merge red)"
++      ]
++    },
++    {
++      "name": "missing-extension-diff",
++      "args": [
++        "-DBARE",
++        "--diff",
++        "--quit-on-warning"
++      ],
++      "exit_code": 1,
++      "contains": [
++        "AC Coherence Warning"
++      ]
++    },
++    {
++      "name": "extension-present",
++      "args": [
++        "-DEXTENDED",
++        "--prove",
++        "--quit-on-warning"
++      ],
++      "contains": [
++        "reachable (exists-trace): verified"
++      ]
++    },
++    {
++      "name": "wrong-extension",
++      "args": [
++        "-DWRONG", "--no-ndc",
++        "--quit-on-warning"
++      ],
++      "exit_code": 1,
++      "contains": [
++        "AC Coherence Warning",
++        "extension: (r merge red merge red) = (r merge red)"
++      ]
++    }
++  ]
++}
+diff --git a/examples/regression/negative/convergent-per-block.spthy b/examples/regression/negative/convergent-per-block.spthy
+new file mode 100644
+index 00000000..0d0df4e2
+--- /dev/null
++++ b/examples/regression/negative/convergent-per-block.spthy
+@@ -0,0 +1,20 @@
++theory ConvergentPerBlock begin
++
++/* [convergent] only exempts the equations of its own block from the subterm
++   check, independently of the order of the blocks. */
++
++functions: h/1, k/1, g/1
++
++#ifdef MARKED_FIRST
++equations [convergent]: g(x) = k(x)
++#endif
++#ifdef UNMARKED
++equations: h(x) = k(x)
++#endif
++#ifdef MARKED_LAST
++equations [convergent]: g(x) = k(x)
++#endif
++
++rule A: [ In(x) ] --[ Seen(x) ]-> [ ]
++
++end
+diff --git a/examples/regression/negative/convergent-per-block.spthy.test.json b/examples/regression/negative/convergent-per-block.spthy.test.json
+new file mode 100644
+index 00000000..a456e7b6
+--- /dev/null
++++ b/examples/regression/negative/convergent-per-block.spthy.test.json
+@@ -0,0 +1,40 @@
++{
++  "tests": [
++    {
++      "name": "marked-only",
++      "args": [
++        "-DMARKED_LAST",
++        "--quit-on-warning"
++      ],
++      "contains": [
++        "All wellformedness checks were successful."
++      ]
++    },
++    {
++      "name": "unmarked-block-before",
++      "args": [
++        "-DUNMARKED",
++        "-DMARKED_LAST",
++        "--quit-on-warning"
++      ],
++      "exit_code": 1,
++      "contains": [
++        "Subterm Convergence Warning",
++        "h(x) = k(x)"
++      ]
++    },
++    {
++      "name": "unmarked-block-after",
++      "args": [
++        "-DUNMARKED",
++        "-DMARKED_FIRST",
++        "--quit-on-warning"
++      ],
++      "exit_code": 1,
++      "contains": [
++        "Subterm Convergence Warning",
++        "h(x) = k(x)"
++      ]
++    }
++  ]
++}
+diff --git a/lib/term/src/Term/Maude/Signature.hs b/lib/term/src/Term/Maude/Signature.hs
+index 11ac32c0..df2220d3 100644
+--- a/lib/term/src/Term/Maude/Signature.hs
++++ b/lib/term/src/Term/Maude/Signature.hs
+@@ -22,7 +22,7 @@ module Term.Maude.Signature (
+   , stACFunSyms
+   , stRules
+   , macroNames
+-  , eqConvergent
++  , stRulesConvergent
+   , funSyms
+   , irreducibleFunSyms
+   , reducibleFunSyms
+@@ -97,7 +97,7 @@ data MaudeSig = MaudeSig
+     , stFunSyms          :: S.Set NoEqSym     -- ^ function signature for subterm theory
+     , stACFunSyms        :: S.Set ACfctSym    -- ^ user-defined AC function signature
+     , stRules            :: S.Set CtxtStRule  -- ^ rewriting rules for subterm theory
+-    , eqConvergent       :: Bool              -- ^ convergence information for equations
++    , stRulesConvergent  :: S.Set CtxtStRule  -- ^ rules from @equations [convergent]@ blocks, exempt from the subterm check
+     , macroNames         :: S.Set NoEqSym     -- ^ macro function symbols associated with this signature
+     , funSyms            :: FunSig            -- ^ function signature including the
+                                               -- function symbols for DH, BP, and Multiset
+@@ -108,8 +108,8 @@ data MaudeSig = MaudeSig
+     deriving (Ord, Show, Eq, Generic, NFData, Binary)
+ 
+ maudeSig :: MaudeSig -> MaudeSig
+-maudeSig msig@MaudeSig{enableDH, enableBP, enableMSet, enableNat, enableXor, enableDiff = _, stFunSyms, stACFunSyms, stRules, macroNames, eqConvergent} =
+-  msig {enableDH=enableDH||enableBP, funSyms=allfuns, irreducibleFunSyms=irreduciblefuns, reducibleFunSyms=reducible, eqConvergent=eqConvergent}
++maudeSig msig@MaudeSig{enableDH, enableBP, enableMSet, enableNat, enableXor, enableDiff = _, stFunSyms, stACFunSyms, stRules, macroNames} =
++  msig {enableDH=enableDH||enableBP, funSyms=allfuns, irreducibleFunSyms=irreduciblefuns, reducibleFunSyms=reducible}
+   where
+     allfuns = S.map NoEq stFunSyms
+                 `S.union` (if enableDH || enableBP then dhFunSig   else S.empty)
+@@ -126,8 +126,8 @@ maudeSig msig@MaudeSig{enableDH, enableBP, enableMSet, enableNat, enableXor, ena
+ 
+ -- | A monoid instance to combine maude signatures.
+ instance Semigroup MaudeSig where
+-    MaudeSig dh1 bp1 mset1 nat1 xor1 diff1 stFunSyms1 stACFunSyms1 stRules1 _ macroNames1 _ _ _ <>
+-      MaudeSig dh2 bp2 mset2 nat2 xor2 diff2 stFunSyms2 stACFunSyms2 stRules2 _ macroNames2 _ _ _ =
++    MaudeSig dh1 bp1 mset1 nat1 xor1 diff1 stFunSyms1 stACFunSyms1 stRules1 conv1 macroNames1 _ _ _ <>
++      MaudeSig dh2 bp2 mset2 nat2 xor2 diff2 stFunSyms2 stACFunSyms2 stRules2 conv2 macroNames2 _ _ _ =
+           maudeSig (mempty {enableDH=dh1||dh2
+                            ,enableBP=bp1||bp2
+                            ,enableMSet=mset1||mset2
+@@ -137,6 +137,7 @@ instance Semigroup MaudeSig where
+                            ,stFunSyms=unionExceptPairSym stFunSyms1 stFunSyms2
+                            ,stACFunSyms=S.union stACFunSyms1 stACFunSyms2
+                            ,stRules=unionExceptPairRules stRules1 stRules2
++                           ,stRulesConvergent=S.union conv1 conv2
+                            ,macroNames=macroNames1 `S.union` macroNames2})
+           -- an exception to merging is the destructor variants for pair, which is exclusive
+           -- in general, it might make sense to not merge fun syms with same identifier
+@@ -150,7 +151,7 @@ instance Semigroup MaudeSig where
+                                          S.union st1 st2
+ 
+ instance Monoid MaudeSig where
+-  mempty = MaudeSig False False False False False False S.empty S.empty S.empty False S.empty S.empty S.empty S.empty
++  mempty = MaudeSig False False False False False False S.empty S.empty S.empty S.empty S.empty S.empty S.empty S.empty
+ 
+ -- | Non-AC function symbols.
+ noEqFunSyms :: MaudeSig -> NoEqFunSig
+@@ -253,11 +254,19 @@ prettyMaudeSigExcept :: P.HighlightDocument d => MaudeSig -> S.Set UserDefinedSy
+ prettyMaudeSigExcept sig excl = P.vcat
+     [ ppNonEmptyList' "builtins:"  P.text      builtIns
+     , ppNonEmptyList' "functions:" ppFunSymb (S.toList (S.map NoEqUser (stFunSyms sig S.\\ exclNoEq)) ++ S.toList (S.map ACfctUser (stACFunSyms sig S.\\ exclAC)))
+-    , ppNonEmptyList
+-        (\ds -> P.sep ((if eqConvergent sig then P.keyword_ "equations [convergent]:" else P.keyword_ "equations:") : map (P.nest 2) ds))
+-        prettyCtxtStRule $ S.toList (stRules sig)
++    , ppEquations "equations:" plain
++    , ppEquations "equations [convergent]:" convergent
+     ]
+   where
++    ppEquations hdr = ppNonEmptyList (\ds -> P.sep (P.keyword_ hdr : map (P.nest 2) ds)) prettyCtxtStRule . S.toList
++    -- The marked rules get their own block only if the subterm check would
++    -- otherwise warn about one of the remaining rules.
++    (plain, convergent)
++      | S.null marked                                       = (stRules sig, S.empty)
++      | null (filterNonSubtermCtxtRule (S.toList unmarked)) = (S.empty, stRules sig)
++      | otherwise                                           = (unmarked, marked)
++      where marked   = stRules sig `S.intersection` stRulesConvergent sig
++            unmarked = stRules sig S.\\ marked
+     ppNonEmptyList' name     = ppNonEmptyList ((P.keyword_ name P.<->) . P.fsep)
+     ppNonEmptyList _   _  [] = P.emptyDoc
+     ppNonEmptyList hdr pp xs = hdr $ P.punctuate P.comma $ map pp xs
+diff --git a/lib/term/src/Term/SubtermRule.hs b/lib/term/src/Term/SubtermRule.hs
+index 444a2fcf..64d87e36 100644
+--- a/lib/term/src/Term/SubtermRule.hs
++++ b/lib/term/src/Term/SubtermRule.hs
+@@ -109,9 +109,20 @@ filterNonSubtermCtxtRule = filter (not . isSubtermConvergentCtxtRule)
+ -- | Checks if RHS is a subterm of LHS in a specific rule.
+ isSubtermConvergentCtxtRule :: CtxtStRule -> Bool
+ isSubtermConvergentCtxtRule (CtxtStRule lhs (StRhs _ rhs))
++  -- Modulo AC, the subterm criterion guarantees neither convergence nor the
++  -- finite variant property, e.g., for @f(x,x) = x@, @f(a,b) = c@, or
++  -- @g(f(x,y)) = x@ with an AC symbol @f@.
++  | hasAC lhs      = False
+   | isConstant rhs = True
+   | otherwise      = not (null (findSubterm lhs rhs))
+ 
++-- Checks if an AC symbol occurs in the LNTerm
++hasAC :: LNTerm -> Bool
++hasAC (viewTerm -> FApp o as) = isACSym o || any hasAC as
++  where isACSym (AC _) = True
++        isACSym _      = False
++hasAC _                       = False
++
+ -- Checks if LNTerm is constant 
+ isConstant :: LNTerm -> Bool
+ isConstant term = null (frees term)
+diff --git a/lib/theory/src/Theory/Text/Parser/Signature.hs b/lib/theory/src/Theory/Text/Parser/Signature.hs
+index fa42bef3..b41208ee 100644
+--- a/lib/theory/src/Theory/Text/Parser/Signature.hs
++++ b/lib/theory/src/Theory/Text/Parser/Signature.hs
+@@ -239,7 +239,7 @@ equations = do
+     unless convergent $ symbol "equations" *> colon
+     eqs <- commaSep1 equation
+     modifyStateSig (\sig -> foldl (flip addCtxtStRule) sig eqs)
+-    modifyState (\st -> st { sig = (sig st) { eqConvergent = convergent } })  -- Explicit state update
++    when convergent $ modifyStateSig (\sig -> sig { stRulesConvergent = foldr S.insert (stRulesConvergent sig) eqs })
+     return ()
+   where
+     equation = do
+diff --git a/lib/theory/src/Theory/Tools/Wellformedness.hs b/lib/theory/src/Theory/Tools/Wellformedness.hs
+index c12787db..42bf1098 100644
+--- a/lib/theory/src/Theory/Tools/Wellformedness.hs
++++ b/lib/theory/src/Theory/Tools/Wellformedness.hs
+@@ -79,7 +79,7 @@ import           Control.Category
+ import           Data.Char
+ import           Data.Generics.Uniplate.Data (universeBi)
+ import           Data.Label
+-import           Data.List                   (intersperse,(\\), intercalate, isPrefixOf)
++import           Data.List                   (delete, intersperse,(\\), intercalate, isPrefixOf)
+ import           Data.Maybe
+ -- import           Data.Monoid                 (mappend, mempty)
+ import qualified Data.Set                    as S
+@@ -87,6 +87,7 @@ import qualified Data.Set                    as S
+ import Data.Functor (($>))
+ 
+ import           Control.Monad.Bind
++import           Control.Monad.Reader        (runReader)
+ 
+ import           Extension.Prelude
+ import           Term.LTerm
+@@ -102,7 +103,8 @@ import           TheoryObject                (diffThyOptions, prettyVarList, the
+ import           Utils.Misc
+ import           Term.Macro
+ 
+-import Term.SubtermRule ( CtxtStRule, prettyCtxtStRule, filterNonSubtermCtxtRule)
++import Term.SubtermRule ( CtxtStRule(..), StRhs(..), prettyCtxtStRule, filterNonSubtermCtxtRule)
++import Term.Rewriting.Norm (norm')
+ 
+ 
+ ------------------------------------------------------------------------------
+@@ -1196,27 +1198,15 @@ checkIfLemmasInDiffTheory thy
+ -- Theory
+ ------------------------------------------------------------------------------
+ 
+--- | All equations of an OpenTranslatedTheory.
++-- | The equations of an OpenTranslatedTheory that are not marked as convergent.
+ thyEquations :: OpenTranslatedTheory -> [CtxtStRule]
+-thyEquations thy = S.toList $ stRules (sig thy)
++thyEquations thy = S.toList $ stRules (sig thy) S.\\ stRulesConvergent (sig thy)
+   where
+     sig = _sigMaudeInfo . _thySignature
+ 
+--- | All equations of an OpenDiffTheory.
++-- | The equations of an OpenDiffTheory that are not marked as convergent.
+ diffThyEquations :: OpenDiffTheory -> [CtxtStRule]
+-diffThyEquations thy = S.toList $ stRules (sig thy)
+-  where
+-    sig = _sigMaudeInfo . _diffThySignature
+-
+--- | Check if equations are marked as user-defined convergent in an OpenTranslatedTheory.
+-isUserMarkedConvergent :: OpenTranslatedTheory -> Bool
+-isUserMarkedConvergent thy = eqConvergent (sig thy)
+-  where
+-    sig = _sigMaudeInfo . _thySignature
+-
+--- | Check if equations are marked as user-defined convergent in an OpenTranslatedTheory.
+-isUserMarkedConvergentDiff :: OpenDiffTheory -> Bool
+-isUserMarkedConvergentDiff thy = eqConvergent (sig thy)
++diffThyEquations thy = S.toList $ stRules (sig thy) S.\\ stRulesConvergent (sig thy)
+   where
+     sig = _sigMaudeInfo . _diffThySignature
+ 
+@@ -1245,6 +1235,41 @@ checkDiffEquationsSubtermConvergence thy
+           $-$ vcat (map prettyCtxtStRule nonSubtermEquations) $-$ text " \n For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html "
+ 
+ 
++-- | Maude computes complete variants only if every equation whose left-hand
++-- side has an AC operator at its root also applies when further factors are
++-- present. Rewriting does this implicitly, variant narrowing does not. We
++-- therefore check that @f(lhs, r)@, for a fresh @r@, is an instance modulo AC
++-- of the left-hand side of some equation, and that this equation rewrites it
++-- to a term with the same normal form as @f(rhs, r)@.
++acCoherenceReport :: SignatureWithMaude -> WfErrorReport
++acCoherenceReport sig
++  | null missing = []
++  | otherwise    = [(underlineTopic "AC Coherence Warning", doc)]
++  where
++    hnd   = get sigmMaudeHandle sig
++    msig  = mhMaudeSig hnd
++    rules = S.toList (rrulesForMaudeSig msig)
++    nf t  = norm' t `runReader` hnd
++    missing =
++      [ (rule, ext lhs, nf (ext rhs))
++      | rule@(CtxtStRule lhs (StRhs _ rhs)) <- S.toList (stRules msig)
++      , FApp (AC o) as <- [viewTerm lhs]
++      , let r     = varTerm (freshLVar "r" (sortOfLNTerm lhs) `evalFreshAvoiding` (lhs, rhs))
++            ext t = fAppAC o [t, r]
++            -- A variable argument that occurs only once can absorb the
++            -- remainder. Trying this first avoids enumerating the many
++            -- matchers of equations with several such variables.
++            absorbing = [ (rhs, substFromList [(v, ext (varTerm v))])
++                        | Lit (Var v) <- map viewTerm as, lvarSort v == LSortMsg
++                        , v `notElem` frees (delete (varTerm v) as) ]
++            matching  = [ (rhs', s) | RRule lhs' rhs' <- rules
++                        , s <- solveMatchLNTerm (ext lhs `matchWith` lhs') `runReader` hnd ]
++      , not (any (\(rhs', s) -> nf (applyVTerm s rhs') == nf (ext rhs)) (absorbing ++ matching))
++      ]
++    doc = text "The following equations rewrite at an AC operator, but do not apply when further arguments of that operator are present. Variant computation is then incomplete and Tamarin may miss traces. Add the given extension, or an equation with the same left-hand side and an equal right-hand side. This only restores coherence: the resulting equations must still be convergent and have the finite variant property, otherwise Tamarin may not terminate. Once you have checked this, mark them with 'equations [convergent]:'.\n"
++          $-$ vcat [ prettyCtxtStRule rule $-$ nest 2 (text "extension:" <-> prettyLNTerm l <-> operator_ "=" <-> prettyLNTerm rr)
++                   | (rule, l, rr) <- missing ]
++
+ -- | Returns a list of errors, if there are any.
+ checkWellformednessDiff :: OpenDiffTheory -> SignatureWithMaude
+                     -> WfErrorReport
+@@ -1263,7 +1288,8 @@ checkWellformednessDiff thy sig = -- trace ("checkWellformednessDiff: " ++ show
+     , lemmaAttributeReportDiff
+     , multRestrictedReportDiff
+     , natWellSortedReportDiff
+-    ] ++ (if not (isUserMarkedConvergentDiff thy) then checkDiffEquationsSubtermConvergence thy else [])
++    ] ++ checkDiffEquationsSubtermConvergence thy
++      ++ acCoherenceReport sig
+ 
+ -- | Returns a list of errors, if there are any. `incompleteMSR`, if true, indicates
+ -- that the MSRs are incomplete (e.g., when we export to ProVerif) and that
+@@ -1283,5 +1309,6 @@ checkWellformedness incompleteMSRs thy sig = concatMap ($ thy) (
+     , natWellSortedReport
+     ]
+     ++ -- additional checks
+-    [checkEquationsSubtermConvergence |  not (isUserMarkedConvergent thy) ]
++    [checkEquationsSubtermConvergence]
+     )
++    ++ acCoherenceReport sig
+diff --git a/manual/src/004_cryptographic-messages.md b/manual/src/004_cryptographic-messages.md
+index fa9e31e3..124908fb 100644
+--- a/manual/src/004_cryptographic-messages.md
++++ b/manual/src/004_cryptographic-messages.md
+@@ -140,11 +140,28 @@ left-hand-side. These equations are thus preferred if they are sufficient to mod
+ the required properties, as moreover they have the finite variant 
+ property and are convergent. Tamarin issues a warning if the equational theory is 
+ *not* subterm-convergent to remind users that one needs to guarantee convergence 
+-and the finite variant property in this case.
++and the finite variant property in this case. Equations whose left-hand side
++contains an AC function are never considered subterm-convergent, as the
++criterion does not apply modulo AC: for instance, `f(x,x) = x` and
++`f(a(),b()) = c()` for `f/2 [AC]` lack the finite variant property, and
++`g(f(x,y)) = x` is not confluent.
+ 
+ Note that associativity and commutativity need to be specified by annotating the 
+ concerned functions (see above) rather than by writing the corresponding equations.
+ 
++An equation whose left-hand side has an AC function at its root must also
++apply when that function has further arguments. Tamarin does not add this case
++itself. For example, with `merge/2 [AC]`, the equation `merge(red(), red()) = red()`
++additionally requires
++
++    merge(red(), merge(red(), r)) = merge(red(), r)
++
++Tamarin issues a warning naming the missing equation, since it may otherwise
++miss traces. Adding it only restores this property: the resulting equations
++must still be convergent and have the finite variant property, which you
++assert with `equations [convergent]:`. The built-in equation `x XOR x XOR y = y` plays this role for
++`x XOR x = zero`.
++
+ Some built-in message theories such as `diffie-hellman`, `bilinear-pairing`, 
+ and `natural-numbers` include special features or optimizations, and cannot be 
+ equivalently defined using functions and equations. For other theories such as 
+diff --git a/manual/src/010_modeling-issues.md b/manual/src/010_modeling-issues.md
+index 45cba0b3..efd5596f 100644
+--- a/manual/src/010_modeling-issues.md
++++ b/manual/src/010_modeling-issues.md
+@@ -321,7 +321,7 @@ In the rule `setup`, this is the case because we used m once as a fresh value
+ 
+ The equational theory used by Tamarin must always be convergent, meaning that any sequence of rewriting steps must eventually terminate, and have the finite variant property. Tamarin verifies if the equational theory is subterm convergent. If it is subterm convergent, it is guaranteed to be convergent and to have the finite variant property. However, if it is not subterm convergent, it does not necessarily imply non-convergence; it only indicates a potential risk of non-convergence. Non-convergence of an equation can result in infinite loops or incorrect results.
+ 
+-An equation is subterm convergent if the right-hand side is a constant (such as `true` or `false`) or a subterm of the left-hand side. For instance, the equation `f(g(x)) = x` is subterm convergent since the right-hand side is a subterm of the left-hand side. Conversely, the equation `f(x) = g(x)` is not subterm convergent.
++An equation is subterm convergent if the right-hand side is a constant (such as `true` or `false`) or a subterm of the left-hand side. For instance, the equation `f(g(x)) = x` is subterm convergent since the right-hand side is a subterm of the left-hand side. Conversely, the equation `f(x) = g(x)` is not subterm convergent. Equations whose left-hand side contains an AC function are never treated as subterm convergent, since the criterion does not apply modulo AC.
+ 
+ Consider the following example from the warning:
+ 
+@@ -340,6 +340,8 @@ If you are sure that your equational theory is convergent and has the finite var
+ 
+ 	equations [convergent]: ...
+ 
++The annotation only applies to the equations listed after it. Equations in other `equations:` blocks are still checked.
++
+ ### Message derivation errors
+ 
+ It is good modelling practice to write our rules in such a way that they do not give participants any additional capabilities, and modify the equational theory for the express purpose of modifying capabilities. Using rules for this is ill-advised, as it is easy to unintentionally make a protocol not adhere to an underlying model or make the adversary weaker than intended. Because of this, Tamarin automatically checks if any rules may introduce such capabilities.
