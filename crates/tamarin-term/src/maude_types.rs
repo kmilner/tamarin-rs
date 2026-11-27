@@ -8,6 +8,7 @@
 //! Maude subprocess.
 
 use std::collections::BTreeMap;
+use tamarin_utils::fresh::after_index;
 
 use crate::lterm::{LNTerm, LSort, LVar, Name};
 use crate::term::Term;
@@ -167,7 +168,7 @@ fn import_mlit(
     match ml {
         MaudeLit::FreshVar(_, sort) | MaudeLit::MaudeVar(_, sort) => {
             let lit = Lit::Var(LVar::new(name_hint, *sort, *next_idx));
-            *next_idx += 1;
+            *next_idx = after_index(*next_idx);
             ctx.inverse.insert(ml.clone(), lit);
             lit
         }

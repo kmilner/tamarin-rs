@@ -194,10 +194,6 @@ pub struct ProofContext {
     /// one per task instead of serialising on `maude`'s IPC mutex, and falls
     /// back to `maude` when none is free. `None` means only `maude` exists
     /// and every task shares it.
-    ///
-    /// HS uses a single Maude per ClosedTheory. The pool does not change
-    /// semantics: every lease site seeds its own fresh counter, so which
-    /// process serves a task does not affect the result.
     pub maude_pool: Option<std::sync::Arc<MaudePool>>,
     /// Which expanded proof nodes retain their constraint systems.
     pub(crate) sys_retention: crate::constraint::solver::search::SysRetention,
@@ -483,10 +479,11 @@ impl ProofContext {
         worker
     }
 
-    pub(crate) fn for_dfs_case(&self, lease: Option<&OwnedPooledMaude>, next_counter: u64) -> Self {
+    pub(crate) fn for_dfs_case(&self, lease: Option<&OwnedPooledMaude>) -> Self {
         let mut worker = self.clone();
-        let maude = lease.map_or(&self.maude, |lease| lease.handle());
-        worker.maude = maude.with_fresh_counter_next(next_counter);
+        if let Some(lease) = lease {
+            worker.maude = lease.handle().clone();
+        }
         worker
     }
 
@@ -524,11 +521,6 @@ impl ProofContext {
     /// Saturate the raw sources (HS `precomputeSources`).
     pub(crate) fn build_raw_sources(&mut self) -> Result<SharedSources, ProveError> {
         self.sources = ContextSources::Materialized;
-        // Source refinement uses local fresh variables. A cancelled build can
-        // drop its entire working set without touching a proof's counter or cases.
-        self.maude = self
-            .maude
-            .with_fresh_counter_next(self.maude.fresh_counter_peek());
         self.full_sources = Arc::new(
             self.full_sources
                 .iter()
@@ -997,7 +989,6 @@ pub(crate) fn annotate_loop_breakers(
     // `instances ru fa`: apply each variant subst (as a free subst via
     // `freshToFreeAvoiding`) to `fa`.  Empty variant list ⇒ `[fa]`.
     let instances = |rule_idx: usize, fa: &crate::fact::LNFact| -> Vec<crate::fact::LNFact> {
-        use tamarin_term::lterm::HasFrees;
         let substs = match variants[rule_idx] {
             crate::theory::RuleVariants::Closed { variants, .. } => variants.as_slice(),
             _ => return vec![fa.clone()],
@@ -1013,18 +1004,8 @@ pub(crate) fn annotate_loop_breakers(
                 // then apply.  We seed the witness counter above the max idx
                 // appearing in `fa` (the avoid set), matching HS's
                 // `evalFreshAvoiding (frees fa)`.
-                let mut avoid_max: u64 = 0;
-                fa.for_each_free(&mut |v| {
-                    if v.idx + 1 > avoid_max {
-                        avoid_max = v.idx + 1;
-                    }
-                });
-                let mut next = avoid_max;
-                let free = s.fresh_to_free_avoiding(|_| {
-                    let i = next;
-                    next += 1;
-                    i
-                });
+                let mut fresh = tamarin_term::lterm::avoid(fa);
+                let free = s.fresh_to_free_avoiding(|n| fresh.fresh_idents(n));
                 // freshToFree rename + apply — frees change; recompute the bloom.
                 let terms: Vec<tamarin_term::lterm::LNTerm> = fa
                     .terms()

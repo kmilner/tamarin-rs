@@ -15,6 +15,21 @@ use crate::FastMap;
 // The MonadFresh class
 // =============================================================================
 
+const EXHAUSTED: &str = "variable index space exhausted";
+
+/// Shift a variable index without reusing a name when the result cannot be
+/// represented. Haskell uses unbounded integers for this arithmetic.
+#[inline]
+pub fn shift_index(index: u64, by: impl Into<i128>) -> u64 {
+    u64::try_from(i128::from(index) + by.into()).expect(EXHAUSTED)
+}
+
+/// First index above an occupied variable.
+#[inline]
+pub fn after_index(index: u64) -> u64 {
+    index.checked_add(1).expect(EXHAUSTED)
+}
+
 /// Supplies of fresh identifiers (`class MonadFresh`,
 /// Control/Monad/Fresh/Class.hs).
 ///
@@ -55,10 +70,20 @@ impl FastFreshState {
         FastFreshState { next: seed }
     }
 
+    /// Next index that will be allocated.
+    pub fn next_index(&self) -> u64 {
+        self.next
+    }
+
+    /// Reserve all indices below `floor`.
+    pub fn advance_to(&mut self, floor: u64) {
+        self.next = self.next.max(floor);
+    }
+
     /// Allocate `k` consecutive identifiers and return the first one.
     pub fn fresh_idents(&mut self, k: u64) -> u64 {
         let i = self.next;
-        self.next += k;
+        self.next = i.checked_add(k).expect(EXHAUSTED);
         i
     }
 }
@@ -82,7 +107,7 @@ impl MonadFresh for FastFreshState {
 
 /// Per-name fresh-name supply (`Control.Monad.Trans.PreciseFresh`).
 ///
-/// Tracks the next unused index for each *name hint*. The empty-string slot
+/// Tracks the largest occupied index for each *name hint*. The empty-string slot
 /// is reserved by `fresh_idents` for storing the maximum index, mirroring the
 /// Haskell implementation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,14 +131,9 @@ impl PreciseFreshState {
     pub fn avoid_precise<I: IntoIterator<Item = (String, u64)>>(vars: I) -> Self {
         let mut map: FastMap<String, u64> = FastMap::default();
         for (name, idx) in vars {
-            let want = idx + 1;
             map.entry(name)
-                .and_modify(|cur| {
-                    if want > *cur {
-                        *cur = want;
-                    }
-                })
-                .or_insert(want);
+                .and_modify(|cur| *cur = (*cur).max(idx))
+                .or_insert(idx);
         }
         PreciseFreshState { map }
     }
@@ -124,11 +144,10 @@ impl PreciseFreshState {
         // Avoid allocating a `String` key on the common cache-hit path; only
         // allocate when inserting a genuinely new name.
         if let Some(entry) = self.map.get_mut(name) {
-            let i = *entry;
-            *entry = i + 1;
-            i
+            *entry = after_index(*entry);
+            *entry
         } else {
-            self.map.insert(name.to_string(), 1);
+            self.map.insert(name.to_string(), 0);
             0
         }
     }
@@ -137,13 +156,15 @@ impl PreciseFreshState {
     /// index. After this call, every existing name's counter (and "") is set
     /// to `prev_max + k`.
     pub fn fresh_idents(&mut self, k: u64) -> u64 {
-        let max_idx = self.map.values().copied().max().unwrap_or(0);
-        let next_idx = max_idx + k;
-        for v in self.map.values_mut() {
-            *v = next_idx;
+        let max = self.map.values().copied().max();
+        let first = max.map_or(0, after_index);
+        if let Some(last) = k.checked_sub(1).map(|n| shift_index(first, n)).or(max) {
+            for v in self.map.values_mut() {
+                *v = last;
+            }
+            self.map.insert(String::new(), last);
         }
-        self.map.insert(String::new(), next_idx);
-        max_idx
+        first
     }
 
     /// Run `f` and roll the state back afterwards.
@@ -204,6 +225,12 @@ mod tests {
         assert_eq!(s.fresh_ident(""), 7);
         assert_eq!(s.fresh_idents(2), 8);
         assert_eq!(s.fresh_ident(""), 10);
+
+        let mut s = FastFreshState::seeded(u64::MAX - 1);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.fresh_idents(2))).is_err()
+        );
+        assert_eq!(s.fresh_ident(""), u64::MAX - 1);
     }
 
     #[test]
@@ -226,12 +253,14 @@ mod tests {
             ("x".to_string(), 3),
             ("x".to_string(), 1),
             ("y".to_string(), 0),
+            ("full".to_string(), u64::MAX),
         ]);
         assert_eq!(s.fresh_ident("x"), 4);
         assert_eq!(s.fresh_ident("x"), 5);
         assert_eq!(s.fresh_ident("y"), 1);
         // A name that nobody avoids still starts at 0.
         assert_eq!(s.fresh_ident("z"), 0);
+        assert!(std::panic::catch_unwind(move || s.fresh_ident("full")).is_err());
     }
 
     #[test]

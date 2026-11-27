@@ -37,7 +37,7 @@ vars_ac_variant_let	theory	ok	ok	theory T begin rule R: [In(x)] --> [Out(x)] var
 vars_intruder_stream_let	intruder	-	Expected(Rule)	rule (modulo AC) d_0_fst: let p = <x,y> in [!KD(p)] --> [!KD(x)]
 vars_node_prefix_must_touch_name	theory	err	Expected(Term)	theory T begin restriction r: "# x < 1" end
 vars_empty_quantifier	theory	err	Expected(Formula)	theory T begin restriction r: "All . F" end
-vars_compact_quantifier	theory	ok	ok	theory T begin restriction r: "Allx #i. x=x & i < i" end
+vars_quantifier_prefix_and_index	theory	ok	ok	theory T begin restriction r: "Allx #i. x=x & i. /* idx */ 1 < i" end
 vars_quantifier_named_term	theory	ok	ok	theory T begin restriction r: "Allx=Allx" end
 vars_formula_timepoint_2	theory	ok	ok	theory T begin builtins: multiset, natural-numbers functions: f/1, c/0 rule A: [] --[ M('a') ]-> [] lemma l: "All #i #j. #i = #j | #i < #j | last(#i) | i < j | #i = j | j:node = #i | last(i:node) | M('a') @ i:node" end
 vars_formula_timepoint_3	theory	err	Expected(Lemma)	theory T begin builtins: multiset, natural-numbers functions: f/1, c/0 rule A: [] --[ M('a') ]-> [] lemma l: "Ex #i. M('a') @ #i:node" end

@@ -4890,7 +4890,7 @@ impl<'a> Parser<'a> {
         if self.is_nullary_sym(&id) {
             return Ok(Term::App(id, Vec::new()));
         }
-        let idx = self.try_dot_index();
+        let idx = self.try_dot_index()?;
         let v = VarSpec {
             name: id,
             idx,
@@ -5102,7 +5102,7 @@ impl<'a> Parser<'a> {
             self.restore(save);
             return Ok(None);
         };
-        let idx = self.try_dot_index();
+        let idx = self.try_dot_index()?;
         let v = VarSpec {
             name,
             idx,
@@ -5183,33 +5183,22 @@ impl<'a> Parser<'a> {
         Ok(vs)
     }
 
-    /// Consume `.<digit>+` as a variable index, otherwise leave input
-    /// alone. Used so that `x.` (in quantifier lists, function arity slashes,
-    /// etc.) doesn't accidentally swallow the trailing dot.
-    fn try_dot_index(&mut self) -> u64 {
+    /// HS `indexedIdentifier` tries `dot *> natural` as a unit. Leave a
+    /// quantifier's terminating dot for its caller when no index follows.
+    fn try_dot_index(&mut self) -> Result<u64, ParseError> {
         let save = self.save();
-        // Don't skip whitespace — `.` must be immediately after the identifier
-        // for it to be an index. (Tamarin's `indexedIdentifier` matches
-        // `dot *> natural`, but the dot follows the lexeme without an
-        // intervening token break.)
-        if self.lx.peek() != Some('.') {
-            return 0;
+        if !self.try_punct(".") {
+            return Ok(0);
         }
-        self.lx.bump();
-        // After the dot we accept digits with no intervening whitespace.
-        match self.lx.peek() {
-            Some(c) if c.is_ascii_digit() => match self.lx.natural() {
-                Some(n) => n,
-                None => {
-                    self.restore(save);
-                    0
-                }
-            },
-            _ => {
-                self.restore(save);
-                0
-            }
+        if !self.lx.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.restore(save);
+            return Ok(0);
         }
+        let start = self.save();
+        self.lx.natural().ok_or_else(|| {
+            self.err(format!("variable index exceeds {}", u64::MAX))
+                .with_location(start, 1)
+        })
     }
 
     // =========================================================================
@@ -5485,7 +5474,7 @@ impl<'a> Parser<'a> {
             self.lx.bump();
         }
         let name = self.lx.identifier_here().map(|(name, _)| name);
-        let idx = self.try_dot_index();
+        let idx = self.try_dot_index()?;
         let Some(name) = name.filter(|_| prefixed || !self.try_punct(":") || self.try_kw("node"))
         else {
             self.restore(save);

@@ -19,6 +19,7 @@ use tamarin_term::function_symbols::{FunSym, NdcState};
 use tamarin_term::lterm::{HasFrees, LNTerm, LVar};
 use tamarin_term::macro_expand::LNMacro;
 use tamarin_utils::color::Rgb;
+use tamarin_utils::fresh::{after_index, FastFreshState};
 
 use crate::apply::SystemSubst;
 use crate::fact::{apply_macro_in_fact, pretty_lnfact, FactSubst, FactTag, LNFact, Multiplicity};
@@ -1033,12 +1034,8 @@ pub fn equal_subset_rule_up_to_renaming(
         }
         // `premSubst`: freshToFree the unifier avoiding (r1, r2), apply to
         // both rules' premises, then `srpr2 `subsetOf` spr1`.
-        let mut counter = max_idx.map(|m| m + 1).unwrap_or(0);
-        let sigma = s_fresh.fresh_to_free_avoiding(|n| {
-            let b = counter;
-            counter += n;
-            b
-        });
+        let mut fresh = FastFreshState::seeded(max_idx.map_or(0, after_index));
+        let sigma = s_fresh.fresh_to_free_avoiding(|n| fresh.fresh_idents(n));
         let spr1 = r1.premises.clone().apply(&sigma);
         let srpr2 = r2.premises.clone().apply(&sigma);
         if is_subset_of(&srpr2, &spr1) {

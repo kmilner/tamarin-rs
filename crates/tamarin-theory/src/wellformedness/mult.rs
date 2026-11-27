@@ -179,12 +179,13 @@ fn unbound(ru: &ProtoRuleE) -> BTreeSet<LVar> {
 /// create bindings; conclusions, actions and new variables merely substitute
 /// the ones the premises registered.
 fn abstract_rule(ru: &ProtoRuleE, irreducible: &BTreeSet<FunSym>) -> ProtoRuleE {
-    // HS `evalFreshAvoiding … ru` starts the (single, name-agnostic) `Fresh`
-    // counter at `avoid ru = maybe 0 (succ . snd) (boundsVarIdx ru)`
-    // (Term/LTerm.hs) — one past the largest variable index in the rule,
-    // or 0 when the rule has no variables at all.
-    let mut next_idx =
-        tamarin_term::lterm::bounds_var_idx(ru).map_or(0, |(_, max_idx)| max_idx + 1);
+    // Literal and irreducible premises never allocate an abstraction variable.
+    let mut supply = None;
+    let mut fresh = || {
+        supply
+            .get_or_insert_with(|| tamarin_term::lterm::avoid(ru))
+            .fresh_idents(1)
+    };
     // HS `BindT` state: `M.Map LNTerm LVar`, so one binding per distinct
     // abstracted term, reused on every later occurrence.
     let mut bindings: BTreeMap<LNTerm, LVar> = BTreeMap::new();
@@ -194,7 +195,7 @@ fn abstract_rule(ru: &ProtoRuleE, irreducible: &BTreeSet<FunSym>) -> ProtoRuleE 
         let terms = f
             .terms()
             .iter()
-            .map(|t| abstract_term(t, irreducible, &mut bindings, &mut next_idx))
+            .map(|t| abstract_term(t, irreducible, &mut bindings, &mut fresh))
             .collect();
         premises.push(LNFact::fresh_annotated(f.tag, f.annotations.clone(), terms));
     }
@@ -241,13 +242,13 @@ fn abstract_term(
     t: &LNTerm,
     irreducible: &BTreeSet<FunSym>,
     bindings: &mut BTreeMap<LNTerm, LVar>,
-    next_idx: &mut u64,
+    fresh: &mut impl FnMut() -> u64,
 ) -> LNTerm {
     match t {
         Term::App(f, args) if irreducible.contains(f) => {
             let mapped = args
                 .iter()
-                .map(|a| abstract_term(a, irreducible, bindings, next_idx))
+                .map(|a| abstract_term(a, irreducible, bindings, fresh))
                 .collect();
             f_app(*f, mapped)
         }
@@ -256,8 +257,7 @@ fn abstract_term(
             if let Some(v) = bindings.get(t) {
                 return Term::Lit(Lit::Var(*v));
             }
-            let v = LVar::new("x", sort_of_lnterm(t), *next_idx);
-            *next_idx += 1;
+            let v = LVar::new("x", sort_of_lnterm(t), fresh());
             bindings.insert(t.clone(), v);
             Term::Lit(Lit::Var(v))
         }

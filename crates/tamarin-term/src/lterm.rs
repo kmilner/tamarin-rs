@@ -23,7 +23,8 @@ use crate::function_symbols::{AcSym, FunSym};
 use crate::term::Term;
 use crate::vterm::{const_term, Lit, VTerm};
 use tamarin_utils::cow::cow_map_vec;
-use tamarin_utils::fresh::MonadFresh;
+pub use tamarin_utils::fresh::shift_index;
+use tamarin_utils::fresh::{after_index, MonadFresh};
 
 // =============================================================================
 // Sorts
@@ -525,7 +526,7 @@ pub fn avoid<T: HasFrees>(t: &T) -> tamarin_utils::fresh::FastFreshState {
     let mut s = tamarin_utils::fresh::FastFreshState::nothing_used();
     if let Some((_, max)) = bounds_var_idx(t) {
         // Reserve [0, max+1) so the next fresh starts at max+1.
-        s.fresh_idents(max + 1);
+        s.fresh_idents(after_index(max));
     }
     s
 }
@@ -735,7 +736,7 @@ pub fn rename_ignoring<T: HasFrees, M: MonadFresh>(vars: &[LVar], t: T, fresh: &
     match bounds_var_idx(&t) {
         None => t,
         Some((min, max)) => {
-            let span = max - min + 1;
+            let span = after_index(max - min);
             let fresh_start = fresh.fresh_idents(span);
             let shift = fresh_start as i128 - min as i128;
             // HS `renameIgnoring` (LTerm.hs) uses `mapFrees (Monotone
@@ -750,7 +751,7 @@ pub fn rename_ignoring<T: HasFrees, M: MonadFresh>(vars: &[LVar], t: T, fresh: &
                     LVar {
                         name: v.name,
                         sort: v.sort,
-                        idx: ((v.idx as i128) + shift) as u64,
+                        idx: shift_index(v.idx, shift),
                     }
                 }
             })

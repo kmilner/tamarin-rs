@@ -22,6 +22,7 @@
 //! This mirrors `annotatePureStates` exactly (States.hs).
 
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_utils::fresh::after_index;
 
 use tamarin_utils::fresh::{FastFreshState, MonadFresh};
 
@@ -114,7 +115,7 @@ fn add_states_channels(p: AnnotatedProc) -> AnnotatedProc {
     let init_state_chan = crate::annotation::translation_vars(&p)
         .into_iter()
         .filter(|v| v.name == STATE_CHANNEL_NAME)
-        .map(|v| v.idx + 1)
+        .map(|v| after_index(v.idx))
         .max()
         .unwrap_or(0);
     let mut fresh = FastFreshState::seeded(init_state_chan);

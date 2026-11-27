@@ -21,6 +21,7 @@ use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
 use tamarin_term::maude_proc::MaudeError;
 use tamarin_term::vterm::var_term;
+use tamarin_utils::fresh::{after_index, FastFreshState};
 
 use crate::fact::{fresh_fact, in_fact, k_log_fact, kd_fact, ku_fact, out_fact, FactTag, LNFact};
 use crate::rule::{
@@ -1140,19 +1141,15 @@ fn variants_intruder_with(
         .iter()
         .map(|v| v.idx)
         .max()
-        .map_or(0, |m| m + 1);
+        .map_or(0, after_index);
 
     // Build one candidate variant rule per (minimized) variant subst.
     let mut produced: Vec<IntrRuleAC> = Vec::new();
     for s_fresh in minimized {
         // `freshToFreeAvoiding ruleTerms` — convert VFresh → free Subst.
         let sigma: Subst<tamarin_term::lterm::Name, LVar> = {
-            let mut counter = first_fresh_idx;
-            s_fresh.fresh_to_free_avoiding(|n| {
-                let b = counter;
-                counter += n;
-                b
-            })
+            let mut fresh = FastFreshState::seeded(first_fresh_idx);
+            s_fresh.fresh_to_free_avoiding(|n| fresh.fresh_idents(n))
         };
 
         // Build the variant rule by applying sigma + normalising every term

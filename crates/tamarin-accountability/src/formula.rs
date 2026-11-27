@@ -11,7 +11,7 @@
 //! transformation are in `generation.rs`.
 
 use tamarin_term::function_symbols::pair_sym;
-use tamarin_term::lterm::{BVar, LSort, LVar};
+use tamarin_term::lterm::{shift_index, BVar, LSort, LVar};
 use tamarin_term::term::f_app_no_eq;
 use tamarin_term::vterm::var_term;
 use tamarin_theory::atom::ProtoAtom;
@@ -197,10 +197,9 @@ pub(crate) fn rename(fm: &SyntacticLNFormula, counter: &mut u64) -> SyntacticLNF
     };
     let (min, max) = (first.idx, last.idx);
     let fresh_start = *counter;
-    *counter += max - min + 1;
-    let shift = fresh_start as i64 - min as i64;
+    *counter = shift_index(fresh_start, i128::from(max - min) + 1);
     apply_rename(fm.clone(), &mut |v| {
-        LVar::new(v.name, v.sort, (v.idx as i64 + shift) as u64)
+        LVar::new(v.name, v.sort, shift_index(fresh_start, v.idx - min))
     })
 }
 

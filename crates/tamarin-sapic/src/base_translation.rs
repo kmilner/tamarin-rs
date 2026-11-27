@@ -14,6 +14,7 @@
 //! process-shape predicates (`contains isLookup` etc.) it dispatches on.
 
 use std::collections::BTreeSet;
+use tamarin_utils::fresh::after_index;
 
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
 use tamarin_term::vterm::var_term;
@@ -747,12 +748,7 @@ fn merge_with_state_rule(
 /// variable index already present in `tildex`.  HS `avoid` = `maybe 0 (succ .
 /// snd) . boundsVarIdx` — i.e. (max index in `tildex`) + 1, or 0 if empty.
 fn fresh_msg_var_avoiding(name: &str, tildex: &BTreeSet<LVar>) -> LVar {
-    let idx = tildex
-        .iter()
-        .map(|v| v.idx)
-        .max()
-        .map(|m| m + 1)
-        .unwrap_or(0);
+    let idx = tildex.iter().map(|v| v.idx).max().map_or(0, after_index);
     LVar::new(name, LSort::Msg, idx)
 }
 

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use tamarin_utils::fresh::FastFreshState;
+use tamarin_utils::fresh::{after_index, shift_index, FastFreshState};
 
 use crate::bind::Bindings;
 use crate::lterm::{HasFrees, LVar, Name};
@@ -260,7 +260,7 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
                 avoid_max = Some(avoid_max.map_or(v.idx, |m| m.max(v.idx)));
             });
         }
-        let fresh_start: u64 = avoid_max.map(|m| m + 1).unwrap_or(0);
+        let fresh_start: u64 = avoid_max.map_or(0, after_index);
         // HS's `rename`: minVar, maxVar; freshStart from monad; shift =
         // freshStart - minVar; new idx = old idx + shift (signed).
         let vs_min: u64 = vs_new.iter().map(|v| v.idx).min().unwrap();
@@ -271,7 +271,7 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         let new_entries: Vec<(LVar, VTerm<C, LVar>)> = vs_new
             .iter()
             .map(|v| {
-                let new_idx = shifted_idx(v.idx, shift);
+                let new_idx = shift_index(v.idx, shift);
                 let v_new = LVar {
                     name: v.name,
                     sort: v.sort,
@@ -312,7 +312,7 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         // beats per-occurrence BTree descents and is never iterated.
         let mut rename: tamarin_utils::FastMap<LVar, LVar> = Default::default();
         for old in &range_vars {
-            let new_idx = shifted_idx(old.idx, shift);
+            let new_idx = shift_index(old.idx, shift);
             let new = LVar {
                 name: old.name,
                 sort: old.sort,
@@ -374,21 +374,6 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
             pairs.push((lv, renamed));
         }
         Subst::from_list(pairs)
-    }
-}
-
-/// Apply HS's `rename` shift to a single var index: `old + shift` in
-/// signed (HS Integer) math, saturating-clamped back into `u64`.  Shared
-/// by `extend_with_renaming` and `fresh_to_free_uniform_shift` so the
-/// load-bearing clamp can't drift between the two call sites.
-fn shifted_idx(idx: u64, shift: i128) -> u64 {
-    let new_idx_signed: i128 = idx as i128 + shift;
-    if new_idx_signed < 0 {
-        0
-    } else if new_idx_signed > u64::MAX as i128 {
-        u64::MAX
-    } else {
-        new_idx_signed as u64
     }
 }
 
@@ -464,7 +449,7 @@ where
     for v in s1_0.dom() {
         bump(v.idx);
     }
-    let fresh_start: u64 = max_idx.map(|m| m + 1).unwrap_or(0);
+    let fresh_start: u64 = max_idx.map_or(0, after_index);
     let s1 = extended.fresh_to_free_uniform_shift(fresh_start);
     let composed = s1.compose(s2);
     free_to_fresh_raw(composed)
