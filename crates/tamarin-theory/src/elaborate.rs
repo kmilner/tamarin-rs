@@ -124,6 +124,21 @@ pub fn elaborate(parser_thy: &p::Theory) -> Result<Theory, ElabError> {
 /// `heuristic:` header's default oracle names against it while building the
 /// theory (`defaultOracleNames`, Theory/Text/Parser.hs).
 pub fn elaborate_with_in_file(parser_thy: &p::Theory, in_file: &str) -> Result<Theory, ElabError> {
+    elaborate_theory(parser_thy, in_file, true)
+}
+
+/// Render the open items. Intruder rule headers are validated, but the echo
+/// has no consumer for their cache of deduction rules.
+pub fn pretty_parsed_theory(parsed: &p::Theory, in_file: &str) -> Result<String, ElabError> {
+    let theory = elaborate_theory(parsed, in_file, false)?;
+    Ok(crate::pretty_theory::pretty_open_theory(&theory))
+}
+
+fn elaborate_theory(
+    parser_thy: &p::Theory,
+    in_file: &str,
+    build_intruder_cache: bool,
+) -> Result<Theory, ElabError> {
     let sig = minimal_maude_sig(parser_thy.is_diff);
     let mut thy: Theory = Theory::new(parser_thy.name.clone(), sig);
     thy.in_file = in_file.to_string();
@@ -131,7 +146,7 @@ pub fn elaborate_with_in_file(parser_thy: &p::Theory, in_file: &str) -> Result<T
         thy.items.push(TheoryItem::ConfigBlock(cfg.clone()));
     }
 
-    elaborate_items(&parser_thy.items, &mut thy)?;
+    elaborate_items(&parser_thy.items, &mut thy, build_intruder_cache)?;
     // The `heuristic:` headers, parsed once the whole item list is known so
     // that a `{name}` ranking finds a `tactic:` declared after it.  HS parses
     // them into `[GoalRanking ProofContext]` in the parser itself
@@ -305,13 +320,10 @@ fn rule_declaration(
                 // cannot be converted to a CtxtStRule
                 // (Theory/Text/Parser/Signature.hs).  Match
                 // that failure behaviour rather than silently dropping.
-                let (Some(l), Some(r)) = (term_to_lnterm(&eq.lhs, &s), term_to_lnterm(&eq.rhs, &s))
-                else {
-                    return Err(ElabError {
-                        message: "Not a correct equation".to_string(),
-                    });
-                };
-                let rrule = tamarin_term::rewriting::RRule::new(l, r);
+                let rrule = tamarin_term::rewriting::RRule::new(
+                    term_to_lnterm(&eq.lhs, &s)?,
+                    term_to_lnterm(&eq.rhs, &s)?,
+                );
                 match tamarin_term::subterm_rule::rrule_to_ctxt_st_rule(&rrule) {
                     Some(ctxt) => s = s.add_ctxt_st_rule(ctxt),
                     None => {
@@ -327,24 +339,7 @@ fn rule_declaration(
             let mut ms = Vec::new();
             for m in macros {
                 let args: Vec<LVar> = m.args.iter().map(varspec_to_lvar).collect();
-                // HS `macro` parses the body with `msetterm False llit`
-                // (Theory/Text/Parser/Macro.hs), which has no pattern-match (`=t`)
-                // production, so a body that converts to a `PatMatch`
-                // here would be a hard parse failure in HS — and
-                // `addMacroSym` (Theory/Text/Parser/Macro.hs) always runs for any parsed
-                // macro.  Returning an error therefore matches HS's
-                // parse-fail semantics: silently skipping would drop both
-                // the `LNMacro` push and the fun-sym registration.
-                // `term_to_lnterm` returns None only on `PatMatch`, which
-                // the surface macro parser never places in a body.
-                let body = match term_to_lnterm(&m.body, sig) {
-                    Some(t) => t,
-                    None => {
-                        return Err(ElabError {
-                            message: format!("could not elaborate macro body for `{}`", m.name),
-                        });
-                    }
-                };
+                let body = term_to_lnterm(&m.body, sig)?;
                 // Register macro fun-sym in MaudeSig — mirrors HS
                 // `addMacroSym (op,(k,Private,Destructor,NotNDC))`
                 // (Theory/Text/Parser/Macro.hs) and
@@ -382,7 +377,11 @@ fn rule_declaration(
     Ok(Vec::new())
 }
 
-fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), ElabError> {
+fn elaborate_items(
+    items: &[p::TheoryItem],
+    out: &mut Theory,
+    build_intruder_cache: bool,
+) -> Result<(), ElabError> {
     // The predicates declared so far, in source order.  HS expands a lemma or
     // restriction against `theoryPredicates thy` as it is added
     // (Theory/Text/Parser.hs, TheoryObject.hs), so an item
@@ -464,6 +463,11 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
             // HS routes these into `_thyCache`, outside the printable item
             // stream; the close pass appends generated deduction rules later.
             p::TheoryItem::IntrRule(r) => {
+                if !build_intruder_cache {
+                    crate::intruder_variants::intr_rule_info(&out.signature, r)
+                        .map_err(|message| ElabError { message })?;
+                    continue;
+                }
                 let rule = crate::intruder_variants::ast_rule_to_intr_rule_ac(&out.signature, r)
                     .map_err(|message| ElabError { message })?;
                 if !out.intruder_rules.contains(&rule) {
@@ -947,9 +951,7 @@ pub(crate) fn rule_to_proto_rule_e(r: &p::Rule, sig: &MaudeSig) -> Result<ProtoR
             if !used && !matches!(t, p::Term::App(_, args) if args.is_empty()) {
                 continue;
             }
-            let t = term_to_lnterm(t, sig).ok_or_else(|| ElabError {
-                message: format!("could not elaborate the let binding of `{}`", v.name),
-            })?;
+            let t = term_to_lnterm(t, sig)?;
             if !used {
                 continue;
             }
@@ -1023,15 +1025,7 @@ pub(crate) fn copy_fact_annotations(f: &p::Fact) -> BTreeSet<crate::fact::FactAn
 pub fn fact_to_lnfact(f: &p::Fact, sig: &MaudeSig) -> Result<crate::fact::LNFact, ElabError> {
     use crate::fact::Fact;
     let tag = fact_tag_of(f);
-    let terms: Result<Vec<_>, _> = f
-        .args
-        .iter()
-        .map(|t| {
-            term_to_lnterm(t, sig).ok_or_else(|| ElabError {
-                message: format!("could not elaborate term in fact `{}`", f.name),
-            })
-        })
-        .collect();
+    let terms: Result<Vec<_>, _> = f.args.iter().map(|t| term_to_lnterm(t, sig)).collect();
     Ok(Fact::new(tag, terms?).with_annotations(copy_fact_annotations(f)))
 }
 
@@ -1048,11 +1042,7 @@ pub fn fact_to_lnfact(f: &p::Fact, sig: &MaudeSig) -> Result<crate::fact::LNFact
 /// A disjunct that `formula_to_guarded_parsed` rejects is an error here, as
 /// `guardedFormula`'s `fail` is in HS (Theory/Text/Parser/Formula.hs).
 pub fn goal_from_parsed(g: &p::GoalSpec, sig: &MaudeSig) -> Result<Goal, ElabError> {
-    let term = |t: &p::Term| {
-        term_to_lnterm(t, sig).ok_or_else(|| ElabError {
-            message: "could not elaborate term in a stored proof goal".to_string(),
-        })
-    };
+    let term = |t| term_to_lnterm(t, sig);
     match g {
         p::GoalSpec::Action(i, fa) => {
             Ok(Goal::Action(varspec_to_lvar(i), fact_to_lnfact(fa, sig)?))
@@ -1205,18 +1195,20 @@ pub fn map_formula_terms(f: &p::Formula, g: &dyn Fn(&p::Term) -> p::Term) -> p::
 }
 
 /// Right-fold a non-empty term list into a right-associative `pair(..)` chain:
-/// `[a, b, c]` → `pair(a, pair(b, c))`; `None` on an empty list.  Mirrors HS's
+/// `[a, b, c]` → `pair(a, pair(b, c))`.  Mirrors HS's
 /// `tupleterm`'s `chainr1 ... (curry fAppPair)` (Theory/Text/Parser/Term.hs)
 /// — the shared fold behind the arity-1 surplus-argument tuple and the `<..>`
 /// tuple syntax.
-fn right_nest_pair<V>(items: Vec<VTerm<Name, V>>) -> Option<VTerm<Name, V>> {
+fn right_nest_pair<V>(items: Vec<VTerm<Name, V>>) -> Result<VTerm<Name, V>, ElabError> {
     let mut iter = items.into_iter().rev();
-    let mut acc = iter.next()?;
+    let mut acc = iter.next().ok_or_else(|| ElabError {
+        message: "empty tuple".into(),
+    })?;
     let sym = tamarin_term::function_symbols::pair_sym();
     for prev in iter {
         acc = f_app_no_eq(sym, vec![prev, acc]);
     }
-    Some(acc)
+    Ok(acc)
 }
 
 /// What an application head resolves to: the free symbol HS `lookupArity`
@@ -1281,38 +1273,33 @@ fn is_arity1_no_eq(sig: &MaudeSig, name: &str) -> bool {
     matches!(sig.fun_sym_named(name.as_bytes()), Some(FunSym::NoEq(s)) if s.arity == 1)
 }
 
-/// Shared conversion core for [`term_to_lnterm`] and [`term_to_sapic_term`].
-///
-/// Every arm except the `Var` case is byte-identical between the LNTerm and
-/// SAPIC term universes (same function-symbol / arity-1-fold / `em` / pair
-/// logic).  `mk_var` reproduces the per-universe `Var` behaviour: LNTerm
-/// builds a plain `LVar` literal; SAPIC builds a typed `SapicLVar` literal.
-/// Recursion is threaded back through `term_to_vterm` so the whole tree is
-/// built in one universe.  `sig` is the theory signature every application
-/// head is resolved against, as HS `naryOpApp` / `binaryAlgApp` / `acterm`
-/// resolve theirs through `lookupArity` over the parser state's signature
-/// (Theory/Text/Parser/Term.hs).
-fn term_to_vterm<V, F>(t: &p::Term, sig: &MaudeSig, mk_var: &F) -> Option<VTerm<Name, V>>
+/// Resolve application heads in the current signature. Protocol and SAPIC terms
+/// share this conversion and differ only in the variable they build.
+pub(crate) fn term_to_vterm<V, F>(
+    t: &p::Term,
+    sig: &MaudeSig,
+    mk_var: &F,
+) -> Result<VTerm<Name, V>, ElabError>
 where
     V: Clone + Ord,
-    F: Fn(&p::VarSpec) -> Option<VTerm<Name, V>>,
+    F: Fn(&p::VarSpec) -> V,
 {
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::term::{f_app_ac, f_app_acfct};
 
     match t {
-        p::Term::Var(v) => mk_var(v),
+        p::Term::Var(v) => Ok(Term::Lit(Lit::Var(mk_var(v)))),
         p::Term::PubLit(s) => {
             let n = Name::new(NameTag::Pub, s.clone());
-            Some(Term::Lit(Lit::Con(n)))
+            Ok(Term::Lit(Lit::Con(n)))
         }
         p::Term::FreshLit(s) => {
             let n = Name::new(NameTag::Fresh, s.clone());
-            Some(Term::Lit(Lit::Con(n)))
+            Ok(Term::Lit(Lit::Con(n)))
         }
         p::Term::NatLit(s) => {
             let n = Name::new(NameTag::Nat, s.clone());
-            Some(Term::Lit(Lit::Con(n)))
+            Ok(Term::Lit(Lit::Con(n)))
         }
         p::Term::NumberOne => {
             // HS `fAppOne = fAppNoEq oneSym []` (Term/Term.hs); the
@@ -1321,7 +1308,7 @@ where
             // a 0-arity NoEq application of `oneSym`, NOT a public
             // constant.  Treating it as `Lit::Con(Pub,"1")` causes
             // source-case enumeration to mismatch HS's `c_one` rule.
-            Some(f_app_no_eq(
+            Ok(f_app_no_eq(
                 tamarin_term::function_symbols::one_sym(),
                 vec![],
             ))
@@ -1330,7 +1317,7 @@ where
             // HS `fAppDHNeutral = fAppNoEq dhNeutralSym []` (Term/Term.hs);
             // dispatched by `symbol "DH_neutral" *> pure fAppDHNeutral`
             // (Theory/Text/Parser/Term.hs).
-            Some(f_app_no_eq(
+            Ok(f_app_no_eq(
                 tamarin_term::function_symbols::dh_neutral_sym(),
                 vec![],
             ))
@@ -1339,7 +1326,7 @@ where
             // HS `fAppNatOne = fAppNoEq natOneSym []` (Term/Term.hs); the
             // `1:nat` / `%1` keywords dispatch to this
             // (Theory/Text/Parser/Term.hs).
-            Some(f_app_no_eq(
+            Ok(f_app_no_eq(
                 tamarin_term::function_symbols::nat_one_sym(),
                 vec![],
             ))
@@ -1349,9 +1336,10 @@ where
             // arguments of an arity-1 symbol as one tuple, so `h(a, b, c)`
             // is `h(<a, b, c>)`.
             let unary = is_arity1_no_eq(sig, name);
-            let new_args: Option<Vec<_>> =
-                args.iter().map(|a| term_to_vterm(a, sig, mk_var)).collect();
-            let mut new_args = new_args?;
+            let mut new_args = args
+                .iter()
+                .map(|a| term_to_vterm(a, sig, mk_var))
+                .collect::<Result<Vec<_>, _>>()?;
             if unary && new_args.len() > 1 {
                 // Wrap the surplus args into one right-associative pair so the
                 // call stays arity-1.
@@ -1376,7 +1364,7 @@ where
                 let mut it = new_args.into_iter();
                 let a = it.next().unwrap();
                 let b = it.next().unwrap();
-                return Some(tamarin_term::builtin::emap(a, b));
+                return Ok(tamarin_term::builtin::emap(a, b));
             }
             // #883 `naryOpApp` IsAC case: a user-declared `[AC]` symbol
             // lowers to an AC application (n-ary — the arity check applies
@@ -1392,14 +1380,17 @@ where
                         Privacy::Private,
                         Constructability::Constructor,
                     );
-                    Some(f_app_no_eq(empty, vec![]))
+                    Ok(f_app_no_eq(empty, vec![]))
                 }
-                HeadSym::Ac(s) => Some(f_app_acfct(s, new_args)),
-                HeadSym::NoEq(s) => Some(f_app_no_eq(s, new_args)),
+                HeadSym::Ac(_) if new_args.is_empty() => Err(ElabError {
+                    message: format!("Term.fAppAC: empty argument list for `{name}`"),
+                }),
+                HeadSym::Ac(s) => Ok(f_app_acfct(s, new_args)),
+                HeadSym::NoEq(s) => Ok(f_app_no_eq(s, new_args)),
             }
         }
         p::Term::Pair(items) => {
-            let new_items: Option<Vec<_>> = items
+            let new_items: Result<Vec<_>, _> = items
                 .iter()
                 .map(|i| term_to_vterm(i, sig, mk_var))
                 .collect();
@@ -1418,8 +1409,8 @@ where
             // under the same NoEq-first name resolution as the prefix
             // spelling ([`head_sym`]).
             match head_sym(sig, name, 2) {
-                HeadSym::Ac(s) => Some(f_app_acfct(s, vec![aa, bb])),
-                HeadSym::NoEq(s) => Some(f_app_no_eq(s, vec![aa, bb])),
+                HeadSym::Ac(s) => Ok(f_app_acfct(s, vec![aa, bb])),
+                HeadSym::NoEq(s) => Ok(f_app_no_eq(s, vec![aa, bb])),
             }
         }
         p::Term::Diff(a, b) => {
@@ -1431,7 +1422,7 @@ where
             // Term/Term/FunctionSymbols.hs).  The privacy is observable:
             // it is the first attribute char of the Maude operator name
             // (`tamPCFUdiff`), and `contains_private` keys off it.
-            Some(f_app_no_eq(
+            Ok(f_app_no_eq(
                 tamarin_term::function_symbols::diff_sym(),
                 vec![aa, bb],
             ))
@@ -1440,55 +1431,42 @@ where
             let aa = term_to_vterm(a, sig, mk_var)?;
             let bb = term_to_vterm(b, sig, mk_var)?;
             match op {
-                p::BinOp::Mult => Some(f_app_ac(AcSym::Mult, vec![aa, bb])),
-                p::BinOp::Union => Some(f_app_ac(AcSym::Union, vec![aa, bb])),
-                p::BinOp::Xor => Some(f_app_ac(AcSym::Xor, vec![aa, bb])),
-                p::BinOp::NatPlus => Some(f_app_ac(AcSym::NatPlus, vec![aa, bb])),
+                p::BinOp::Mult => Ok(f_app_ac(AcSym::Mult, vec![aa, bb])),
+                p::BinOp::Union => Ok(f_app_ac(AcSym::Union, vec![aa, bb])),
+                p::BinOp::Xor => Ok(f_app_ac(AcSym::Xor, vec![aa, bb])),
+                p::BinOp::NatPlus => Ok(f_app_ac(AcSym::NatPlus, vec![aa, bb])),
                 // A user-declared `[AC]` symbol applied infix — ALWAYS the AC
                 // application (HS `acterm` builds `fAppACfct` straight from
                 // `stACFunSyms`, Theory/Text/Parser/Term.hs), even
                 // when a `NoEq` symbol shares the name and claims the prefix
                 // spelling.  It reads the same user-function signature for
                 // the symbol's privacy / constructability / NDC flags.
-                p::BinOp::AcFct(name) => Some(f_app_acfct(ac_fct_sym(sig, name), vec![aa, bb])),
-                p::BinOp::Exp => Some(f_app_no_eq(
+                p::BinOp::AcFct(name) => Ok(f_app_acfct(ac_fct_sym(sig, name), vec![aa, bb])),
+                p::BinOp::Exp => Ok(f_app_no_eq(
                     tamarin_term::function_symbols::exp_sym(),
                     vec![aa, bb],
                 )),
             }
         }
-        p::Term::PatMatch(_) => None,
+        p::Term::PatMatch(_) => Err(ElabError {
+            message: "pattern match in a term position".into(),
+        }),
     }
 }
 
-pub fn term_to_lnterm(t: &p::Term, sig: &MaudeSig) -> Option<tamarin_term::lterm::LNTerm> {
-    let mk_var = |v: &p::VarSpec| -> Option<tamarin_term::lterm::LNTerm> {
-        Some(Term::Lit(Lit::Var(varspec_to_lvar(v))))
-    };
-    term_to_vterm(t, sig, &mk_var)
+pub fn term_to_lnterm(
+    t: &p::Term,
+    sig: &MaudeSig,
+) -> Result<tamarin_term::lterm::LNTerm, ElabError> {
+    term_to_vterm(t, sig, &varspec_to_lvar)
 }
 
-// =============================================================================
-// Term conversion: parser::Term → SapicTerm (VTerm<Name, SapicLVar>)
-//
-// Parallel to `term_to_lnterm`, but the literal/variable case preserves the
-// SAPIC type annotation (`VarSpec.typ`) into `SapicLVar.stype`.  Mirrors HS's
-// SAPIC term parser (`Theory.Text.Parser.Sapic.sapicterm = msetterm False
-// ltypedlit`, Theory/Text/Parser/Sapic.hs), which builds
-// `Term (Lit Name SapicLVar)` keeping
-// the `name:type` annotation on each typed variable.  Reuses the SAME
-// function-symbol / arity-1-fold / em / pair logic as `term_to_lnterm` (via
-// `term_to_vterm`) so the resulting term universe matches the protocol-rule
-// path exactly.
-// =============================================================================
-
-/// `parser::Term` → `SapicTerm`.  Returns `None` on a `PatMatch` term (the
-/// surface SAPIC action parser never places one in a plain term position).
-pub fn term_to_sapic_term(t: &p::Term, sig: &MaudeSig) -> Option<crate::sapic::SapicTerm> {
-    let mk_var = |v: &p::VarSpec| -> Option<crate::sapic::SapicTerm> {
-        Some(Term::Lit(Lit::Var(varspec_to_sapic(v))))
-    };
-    term_to_vterm(t, sig, &mk_var)
+/// Lower a process term with the type annotations on its variables.
+pub fn term_to_sapic_term(
+    t: &p::Term,
+    sig: &MaudeSig,
+) -> Result<crate::sapic::SapicTerm, ElabError> {
+    term_to_vterm(t, sig, &varspec_to_sapic)
 }
 
 /// A parse-time variable occurrence as a SAPIC variable: the `LVar` of
@@ -1507,15 +1485,7 @@ pub fn fact_to_sapic_fact(
 ) -> Result<crate::sapic::SapicLNFact, ElabError> {
     use crate::fact::Fact;
     let tag = fact_tag_of(f);
-    let terms: Result<Vec<_>, _> = f
-        .args
-        .iter()
-        .map(|t| {
-            term_to_sapic_term(t, sig).ok_or_else(|| ElabError {
-                message: format!("could not elaborate term in fact `{}`", f.name),
-            })
-        })
-        .collect();
+    let terms: Result<Vec<_>, _> = f.args.iter().map(|t| term_to_sapic_term(t, sig)).collect();
     Ok(Fact::new(tag, terms?).with_annotations(copy_fact_annotations(f)))
 }
 

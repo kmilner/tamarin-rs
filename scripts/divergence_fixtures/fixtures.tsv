@@ -173,8 +173,9 @@ precompute_manual_sources@auto	stdout	match	--precompute-only --derivcheck-timeo
 precompute_duplicate_rules	stdout	match	--precompute-only --derivcheck-timeout=0
 # The pinned 5G model reaches the forbidden-chain regression with this heuristic.
 prove_forbidden_chain	summary	match	--prove=executability_desync --heuristic=s --derivcheck-timeout=0	../../tamarin-prover/examples/ccs18-5G/5G-AKA-bindingChannel/5G_AKA_fix.spthy
+# The parse-only echo omits the intruder cache. Closing the same input validates its terms.
 err_ac_empty_args	error	match	--derivcheck-timeout=0
-err_ac_empty_args@no_ndc	error	match	--no-ndc --derivcheck-timeout=0
+err_ac_empty_args@parse	theory	match	--parse-only
 err_acc_closed_case_test	error	match	--derivcheck-timeout=0
 err_acc_duplicate_predicate	error-message	match	--derivcheck-timeout=0
 err_acc_undefined_case_tests	error-message	match	--derivcheck-timeout=0

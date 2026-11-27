@@ -195,7 +195,7 @@ fn constr_name_func(name: &str) -> Result<Vec<&str>, String> {
 /// `True False` are HS hard-codes — see the FIXME in
 /// Theory/Text/Parser/Rule.hs ("Currently we (wrongly) always assume
 /// that we have a subterm rule").  Subterm=True / constant=False.
-pub(crate) fn ast_rule_to_intr_rule_ac(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRuleAC, String> {
+pub(crate) fn intr_rule_info(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRuleACInfo, String> {
     // HS `intrInfo` rejects non-c/d-prefixed names.  Mirror that here.
     let bytes = r.name.as_bytes();
     if bytes.is_empty() {
@@ -269,6 +269,11 @@ pub(crate) fn ast_rule_to_intr_rule_ac(msig: &MaudeSig, r: &p::Rule) -> Result<I
         ));
     }
 
+    Ok(info)
+}
+
+pub(crate) fn ast_rule_to_intr_rule_ac(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRuleAC, String> {
+    let info = intr_rule_info(msig, r)?;
     // Convert facts via the existing AST→LNFact path.  `fact_to_lnfact`
     // already handles the `KU`/`KD`/etc. tag mapping
     // (`elaborate::fact_to_lnfact`).
@@ -277,7 +282,7 @@ pub(crate) fn ast_rule_to_intr_rule_ac(msig: &MaudeSig, r: &p::Rule) -> Result<I
             .iter()
             .map(|f| {
                 elaborate::fact_to_lnfact(f, msig)
-                    .map_err(|e| format!("intruder rule {}: {position}: {}", r.name, e.message))
+                    .map_err(|e| format!("{} (intruder rule {}, {position})", e.message, r.name))
             })
             .collect()
     };

@@ -48,8 +48,7 @@ impl ConvertError {
 }
 
 pub(crate) fn term(t: &p::Term, sig: &MaudeSig) -> Result<crate::sapic::SapicTerm, ConvertError> {
-    term_to_sapic_term(t, sig)
-        .ok_or_else(|| ConvertError::new("could not convert SAPIC term (pattern term?)"))
+    term_to_sapic_term(t, sig).map_err(|e| ConvertError::new(e.message))
 }
 
 fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<crate::sapic::SapicLNFact, ConvertError> {

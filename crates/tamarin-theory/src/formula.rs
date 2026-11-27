@@ -29,12 +29,11 @@ use crate::atom::{
     SyntacticAtom, SyntacticSugar, Unit2,
 };
 use crate::elaborate::{
-    fact_to_lnfact, fact_to_sapic_fact, term_to_lnterm, term_to_sapic_term, varspec_to_lvar,
-    varspec_to_sapic, ElabError,
+    fact_to_lnfact, fact_to_sapic_fact, term_to_vterm, varspec_to_lvar, varspec_to_sapic, ElabError,
 };
 use crate::fact::Fact;
 use crate::predicate::smaller_fact;
-use crate::sapic::{default_sapic_node_type, SapicFormula, SapicLNFact, SapicLVar, SapicTerm};
+use crate::sapic::{default_sapic_node_type, SapicFormula, SapicLNFact, SapicLVar};
 use tamarin_parser::ast as p;
 use tamarin_term::lterm::{fresh_lvar, BVar, LNTerm, LSort, LVar, Name};
 use tamarin_term::macro_expand::{apply_macros, ln_macros_to_bn_macros, LNMacro};
@@ -524,9 +523,6 @@ pub trait FormulaVars {
     /// binder records for display.
     fn hint(v: &Self::Var) -> (String, LSort);
 
-    /// The term converter, `None` on a term with no internal form.
-    fn term(t: &p::Term, sig: &MaudeSig) -> Option<VTerm<Name, Self::Var>>;
-
     /// The fact converter, over the same terms.
     fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<Fact<VTerm<Name, Self::Var>>, ElabError>;
 }
@@ -550,10 +546,6 @@ impl FormulaVars for MsgVars {
 
     fn hint(v: &LVar) -> (String, LSort) {
         lvar_hint(v)
-    }
-
-    fn term(t: &p::Term, sig: &MaudeSig) -> Option<LNTerm> {
-        term_to_lnterm(t, sig)
     }
 
     fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<Fact<LNTerm>, ElabError> {
@@ -585,10 +577,6 @@ impl FormulaVars for SapicVars {
 
     fn hint(v: &SapicLVar) -> (String, LSort) {
         (v.var.name.to_string(), v.var.sort)
-    }
-
-    fn term(t: &p::Term, sig: &MaudeSig) -> Option<SapicTerm> {
-        term_to_sapic_term(t, sig)
     }
 
     fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<SapicLNFact, ElabError> {
@@ -711,11 +699,7 @@ fn free_term<F: FormulaVars>(
     t: &p::Term,
     sig: &MaudeSig,
 ) -> Result<VTerm<Name, BVar<F::Var>>, ElabError> {
-    F::term(t, sig)
-        .map(|t| lift_free(&t))
-        .ok_or_else(|| ElabError {
-            message: "could not elaborate term in formula".to_string(),
-        })
+    term_to_vterm(t, sig, &F::var).map(|t| lift_free(&t))
 }
 
 /// HS `nodevarTerm = lit . Var <$> nodep` (Theory/Text/Parser/Formula.hs):
@@ -1250,15 +1234,15 @@ mod tests {
     fn from_parser_rejects_pat_match() {
         let pat = p::Term::PatMatch(Box::new(parser_var("x", LSort::Msg)));
         let in_term = p::Formula::Atom(p::Atom::Eq(pat.clone(), parser_var("y", LSort::Msg)));
-        let err = from_parser(&in_term, &pair_maude_sig()).unwrap_err();
-        assert_eq!(err.message, "could not elaborate term in formula");
         let in_fact = p::Formula::Atom(p::Atom::Pred(p::Fact {
             persistent: false,
             name: "F".to_string(),
             args: vec![pat],
             annotations: Vec::new(),
         }));
-        assert!(from_parser(&in_fact, &pair_maude_sig()).is_err());
+        for formula in [in_term, in_fact] {
+            assert!(from_parser(&formula, &pair_maude_sig()).is_err());
+        }
     }
 
     // =========================================================================

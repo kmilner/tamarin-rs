@@ -176,29 +176,7 @@ pub fn theory_marker(theory_name: &str, msg: &str) {
     eprintln!("[Theory {theory_name}] {msg}");
 }
 
-thread_local! {
-    /// Progress-marker lines the panic hook must print BEFORE a marked HS
-    /// `error` block. GHC leaves ill-formed rule terms unforced through
-    /// translation, so `Term.fAppAC: empty argument list` (Raw.hs) escapes
-    /// only after the `Theory translated` marker and, unless `--no-ndc`, the
-    /// two `No Deconstruction Chain checks` markers. The port's elaboration
-    /// builds those terms eagerly, so `TranslatedTheory::translate` parks the
-    /// pending lines here for the span of that call.
-    static DEFERRED_HS_ERROR_MARKERS: std::cell::Cell<Option<String>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Marker lines the panic hook must emit before its `tamarin-prover: …`
-/// report, if any; consumed on read. Thread-local, so the hook only sees
-/// lines parked by the panicking thread.
-pub fn take_deferred_hs_error_markers() -> Option<String> {
-    DEFERRED_HS_ERROR_MARKERS.take()
-}
-
-/// HS `loadTheory` up to `addParamsOptions` (which `TranslatedTheory::translate`
-/// applies): parse `src` with the options' parser flags, resolving
-/// `#include` against `base_dir` (HS `takeDirectory inFile`), and print
-/// `Theory loaded`.
+/// Parse the theory with its configured flags and include directory.
 pub fn load_theory(
     opts: &TheoryLoadOptions,
     src: &str,
@@ -208,6 +186,18 @@ pub fn load_theory(
         tamarin_theory::elaborate::parse_theory_checked(src, &opts.parser_flags(), base_dir)?;
     theory_marker(&parsed.name, "Theory loaded");
     Ok(parsed)
+}
+
+fn elaboration_error(in_file: &str, e: tamarin_theory::elaborate::ElabError) -> LoadError {
+    LoadError::Other(format!("elaboration error in {in_file}: {}", e.message))
+}
+
+pub fn parse_only_document(
+    parsed: &tamarin_parser::Theory,
+    in_file: &str,
+) -> Result<String, LoadError> {
+    tamarin_theory::elaborate::pretty_parsed_theory(parsed, in_file)
+        .map_err(|e| elaboration_error(in_file, e))
 }
 
 /// The closed theory and the resources needed to prove or serve it.
@@ -233,10 +223,10 @@ impl ClosedTheoryLoad {
 /// never reads them, so a block that would kill a close run is inert there).
 fn read_config_block(
     parsed: &tamarin_parser::Theory,
-    translate_module: Option<TranslateModule>,
+    will_close: bool,
 ) -> Result<ConfigBlock, LoadError> {
-    let config = match (translate_module, parsed.configuration.as_deref()) {
-        (None, Some(block)) => tamarin_theory::prove::parse_config_block(block),
+    let config = match (will_close, parsed.configuration.as_deref()) {
+        (true, Some(block)) => tamarin_theory::prove::parse_config_block(block),
         _ => ConfigBlock::default(),
     };
     match &config.flag_error {
@@ -276,28 +266,11 @@ impl TranslatedTheory {
         in_file: &str,
         translate_module: Option<TranslateModule>,
     ) -> Result<Self, LoadError> {
-        let config = read_config_block(&parsed, translate_module)?;
-        let cut = effective_cut(opts, &config)?;
-
-        let theory_name = parsed.name.clone();
-        DEFERRED_HS_ERROR_MARKERS.set(Some({
-            let mut lines = format!("[Theory {theory_name}] Theory translated\n");
-            if opts.ndc_check {
-                for suffix in ["started", "ended"] {
-                    lines.push_str(&format!(
-                        "[Theory {theory_name}] No Deconstruction Chain checks {suffix}\n"
-                    ));
-                }
-            }
-            lines
-        }));
-        let elaborated = tamarin_theory::elaborate::elaborate_with_in_file(&parsed, in_file);
-        DEFERRED_HS_ERROR_MARKERS.take();
-        let mut theory = elaborated.map_err(|e| {
-            LoadError::Other(format!("elaboration error in {in_file}: {}", e.message))
-        })?;
-
+        let mut theory = tamarin_theory::elaborate::elaborate_with_in_file(&parsed, in_file)
+            .map_err(|e| elaboration_error(in_file, e))?;
+        let config = read_config_block(&parsed, translate_module.is_none())?;
         drop(parsed);
+        let cut = effective_cut(opts, &config)?;
 
         // HS `addParamsOptions`: `addNdcOption` and `addLemmaToProve`.
         theory.options.deduction_chain_check = opts.ndc_check;
