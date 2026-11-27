@@ -3,7 +3,7 @@ begin
 
 builtins: diffie-hellman
 functions: bag/2 [AC], peel/1, check/2, marker/0, ok/0
-equations:
+equations [convergent]:
   peel(bag(x,marker())) = x,
   check(x,x) = fst(<ok(),marker()>)
 
