@@ -47,6 +47,8 @@ impl Fixture {
             .env_remove("TAM_RS_NATIVE_REFERENCE")
             .env_remove("TAM_RS_NATIVE_REFERENCE_VARIANTS")
             .env_remove("TAM_RS_VARIANT_CHECK_WORK")
+            .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
+            .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
             .env_remove("TAM_RS_VERIFY_REDUCE_NF");
         cmd
     }
@@ -343,7 +345,9 @@ fn pairing_and_bilinear_proofs_complete_without_probing_or_starting_maude() {
 #[cfg(feature = "lean-unification")]
 #[test]
 fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
-    // Two rules for the same redex give distinct irreducible observations.
+    // Two rules for the same redex give distinct irreducible observations:
+    // the equations are not confluent, and the checker rejects the family
+    // listed on the premise that they are.
     let fixture = Fixture::new(&SIMPLE.replace(
         "rule Emit:",
         "functions: pick/1\nequations: pick(<x,y>) = x, pick(<x,y>) = y\n\nrule Pick:\n  [In(x)] --[ Seen(pick(x)) ]-> []\n\nrule Emit:",
@@ -354,7 +358,7 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("the proved algebra exports do not support"),
+        stderr.contains("The equations may not be convergent or AC-coherent"),
         "{stderr}"
     );
     assert!(!stdout.contains("verified"), "{stdout}");
@@ -620,6 +624,42 @@ fn native_prints_what_proved_only_prints_without_maude() {
         let native = prove("native");
         assert!(native.iter().any(|line| line.contains("verified")));
         assert_eq!(native, prove("proved-only"));
+    }
+}
+
+/// `f(s(x)) = s(f(x))` lacks the finite variant property, so no search for
+/// a complete family of the variants of `f(x)` ends. Native's own route used
+/// to run it in the general export, which has no work bound and no
+/// interrupt, and the run did not return. Now the search stops at its bound
+/// (here a small one) and the run fails with an error that names the term
+/// and points at the equations, without using an incomplete family or
+/// asking Maude. On native the generator of Maude's listings gives up first.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn variants_without_a_finite_family_stop_the_run_with_an_error() {
+    let fixture = Fixture::new(include_str!("fixtures/native_infinite_variants.spthy"));
+    for backend in ["native", "proved-only"] {
+        let output = fixture
+            .command_on(backend)
+            .env("TAM_RS_NATIVE_VARIANTS_WORK", "8192")
+            .env("TAM_RS_MAUDE_VARIANTS_WORK", "1000")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(
+            !fixture.dir.join("called").exists(),
+            "{backend} invoked Maude"
+        );
+        let (code, stdout, stderr) = outcome(&output);
+        assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+        for part in [
+            "variant computation did not finish for LIST(x, f(x), f(x)): the search did not \
+             finish within 8192 narrowing sites (TAM_RS_NATIVE_VARIANTS_WORK sets the bound",
+            "The equational theory may lack the finite variant property",
+            "No incomplete set of variants was used",
+        ] {
+            assert!(stderr.contains(part), "{backend}: {stderr}");
+        }
     }
 }
 

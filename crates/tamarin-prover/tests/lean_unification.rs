@@ -1060,3 +1060,54 @@ fn every_backend_prints_the_same_ac_coherence_warning() {
         }
     }
 }
+
+/// Idempotence over AC with its coherence extension: no specialised solver
+/// covers its variants and the certifier does not accept the table, so
+/// native's own route lists them under the theory author's premise. It used
+/// to run the general export, which did not return on the first rule; the
+/// bounded folding search lists Maude's five variants of `merge(x, y)`. The
+/// No Deconstruction Chain check does not end on this theory on any backend
+/// (nor in Haskell Tamarin), hence `--no-ndc`.
+#[test]
+fn ac_idempotence_variants_prove_what_maude_proves() {
+    if !common::maude_available() {
+        return;
+    }
+    let prove = |backend: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
+            .arg(format!("--algebra-backend={backend}"))
+            .arg(if backend == "proved-only" {
+                "--with-maude=/nonexistent".to_owned()
+            } else {
+                common::maude_arg().unwrap()
+            })
+            .args([
+                "--no-ndc",
+                "--prove",
+                "--processors=2",
+                "--maude-processes=2",
+            ])
+            .arg(common::fixture("native_ac_idempotence.spthy"))
+            .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
+            .env_remove("TAM_RS_VERIFY_REDUCE_NF")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
+        assert!(
+            stdout.contains("joined (exists-trace): verified (3 steps)"),
+            "{backend}: {stdout}"
+        );
+        stdout
+    };
+    let reference = prove("maude");
+    assert_parity(Parity::Output, &prove("native"), &reference, "native");
+    // The proof's AC unification renames one witness.
+    assert_parity(
+        Parity::Summary,
+        &prove("proved-only"),
+        &reference,
+        "proved-only",
+    );
+}

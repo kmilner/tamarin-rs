@@ -14,14 +14,15 @@ use tamarin_utils::cancellation;
 const FRONTIER_DEPTH: u64 = 4;
 
 // Narrowing sites of the first call of the folding proposer, and the bound
-// from which no further call is made. Every call starts over, so the budget
-// grows fourfold: the calls before the one that finishes cost a third of it.
-// The sites do not bound the unifications at a site, so a call is also
-// interruptible: it stops on cancellation and after `search` search steps.
-// The families of the queries that reach this proposer in the tests need
-// fewer than 4,000 sites for up to 96 variants, at roughly 0.1 ms per site.
+// from which no further call is made on a certified table. Every call starts
+// over, so the budget grows fourfold (up to the bound): the calls before the
+// one that finishes cost a third of it. The sites do not bound the
+// unifications at a site, so a call is also interruptible: it stops on
+// cancellation and after `search` search steps. The families of the queries
+// that reach this proposer in the tests need fewer than 4,000 sites for up
+// to 96 variants, at roughly 0.1 ms per site.
 const FOLD_WORK: u64 = 1 << 13;
-const FOLD_WORK_LIMIT: u64 = 1 << 19;
+pub(crate) const FOLD_WORK_LIMIT: u64 = 1 << 19;
 // Rewrite steps along one normalization path.
 const FOLD_DEPTH: u64 = 1 << 16;
 
@@ -49,21 +50,32 @@ impl RuleTable {
     /// Folding variant narrowing in Maude's order, as a proposal: the family
     /// carries no theorem and is for the certificate checker to accept. The
     /// request is unsupported when the table or a variant is outside the
-    /// search or its wire format, and an error beyond `FOLD_WORK_LIMIT`
-    /// narrowing sites. One call stops, with [`Error::Cancelled`] or
-    /// [`Error::SearchBudget`], when the request is cancelled or the call
+    /// search or its wire format, and an error
+    /// ([`Error::VariantSearchBudget`]) when the search does not finish
+    /// within `sites` narrowing sites (zero for no bound; a certified table
+    /// takes [`FOLD_WORK_LIMIT`]). One call stops, with [`Error::Cancelled`]
+    /// or [`Error::SearchBudget`], when the request is cancelled or the call
     /// takes more than `search` search steps (zero for no bound).
     pub(crate) fn fold_variants(
         &self,
         sig: &MaudeSig,
         query: &LNTerm,
         search: u64,
+        sites: u64,
     ) -> Result<Outcome, Error> {
         let observations = observations(query);
         let Some(packet) = self.table_packet(sig, observations)? else {
             return Ok(Outcome::Unsupported);
         };
-        evaluate(&packet, sig, observations, Search::Fold, search, || false)
+        let sites = if sites == 0 { u64::MAX } else { sites };
+        evaluate(
+            &packet,
+            sig,
+            observations,
+            Search::Fold { sites },
+            search,
+            || false,
+        )
     }
 }
 
@@ -118,7 +130,10 @@ pub fn variants_for_convergent_theory(
 enum Search {
     Checked,
     General,
-    Fold,
+    /// Folding within `sites` narrowing sites.
+    Fold {
+        sites: u64,
+    },
 }
 
 fn evaluate(
@@ -140,7 +155,10 @@ fn evaluate(
     let declarations = packet.declarations()?;
     let mut certified = Some(certified);
     let mut fuel = FRONTIER_DEPTH;
-    let mut work = FOLD_WORK;
+    let mut work = match search {
+        Search::Fold { sites } => FOLD_WORK.min(sites),
+        _ => FOLD_WORK,
+    };
     LEAN_THREAD.with(|_| loop {
         cancellation::check().map_err(|_| Error::Cancelled)?;
         let started = std::time::Instant::now();
@@ -168,7 +186,7 @@ fn evaluate(
                     roots,
                     fuel,
                 ),
-                Search::Fold => tamarin_lean_fold_variants(
+                Search::Fold { .. } => tamarin_lean_fold_variants(
                     decls,
                     nodes.as_ptr(),
                     nodes.len(),
@@ -184,7 +202,7 @@ fn evaluate(
         // touches the watch.
         watch.finish()?;
         let reply = MatchRows::new(raw)?;
-        if matches!(search, Search::Fold) {
+        if let Search::Fold { sites } = search {
             if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
                 eprintln!(
                     "[variants] fold work {work}: status {} after {} ms",
@@ -193,8 +211,8 @@ fn evaluate(
                 );
             }
             return match total::header(&reply)? {
-                3 if reply.rows(0) == 1 && work < FOLD_WORK_LIMIT => {
-                    work = work.saturating_mul(4);
+                3 if reply.rows(0) == 1 && work < sites => {
+                    work = work.saturating_mul(4).min(sites);
                     continue;
                 }
                 // Out of budget. The Lean searches that would follow have no
@@ -202,6 +220,18 @@ fn evaluate(
                 3 if reply.rows(0) == 1 => Err(Error::VariantSearchBudget { work }),
                 _ => total::decode_variants(packet, &reply, sig.enable_nat, width),
             };
+        }
+        if !matches!(search, Search::Fold { .. }) && tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
+            let name = if matches!(search, Search::General) {
+                "general"
+            } else {
+                "checked"
+            };
+            eprintln!(
+                "[variants] {name} fuel {fuel}: status {} after {} ms",
+                total::header(&reply).unwrap_or(255),
+                started.elapsed().as_millis()
+            );
         }
         // Staged folding preserves unique reconstruction on a certified table.
         if matches!(search, Search::Checked)

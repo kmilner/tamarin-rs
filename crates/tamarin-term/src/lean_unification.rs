@@ -18,7 +18,7 @@ mod whole;
 pub(crate) use whole::{
     kind_level, maude_unify, maude_variants, module_equations, total_unify, total_unify_exists,
     unpack_conjunction, Conjunction, FamilyCheck, PortReply, Reduced, ReductionTable, Unifiers,
-    UnifyReplies, VariantsReply,
+    UnifyReplies, VariantsReply, FOLD_WORK_LIMIT,
 };
 pub use whole::{reduction_for_convergent_theory, variants_for_convergent_theory};
 mod constructor_variants;

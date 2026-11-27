@@ -1,0 +1,6 @@
+theory InfiniteVariants begin
+/* f(y) has the variants s(f(y1)), s(s(f(y2))), ... for y = s(y1),
+   y = s(s(y2)), ...: no finite set of them is complete. */
+functions: f/1, s/1
+equations: f(s(x)) = s(f(x))
+end

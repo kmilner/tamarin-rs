@@ -6252,7 +6252,6 @@ fn native_oracle_free_variant_contexts_preserve_every_observation() {
 fn native_oracle_packed_variants_keep_shared_variables_beside_unique_ground_observations() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::{fst, pair, xor};
-    use crate::maude_proc::MaudeError;
     use crate::maude_sig::{pair_maude_sig, xor_maude_sig};
     use crate::rewriting::RRule;
     use crate::subst::{apply_vterm, Subst};
@@ -6318,17 +6317,32 @@ fn native_oracle_packed_variants_keep_shared_variables_beside_unique_ground_obse
     }
     assert_eq!(h.stats().var_count, 0);
 
-    // The second rule yields b on the very same closed term. Neither the
-    // closed slot nor its enclosing free constructor may now be skipped.
+    // The second rule yields b on the very same closed term, so the table is
+    // not confluent and the certifier does not accept it. Neither the closed
+    // slot nor its enclosing free constructor may now be skipped: the query
+    // reaches native's own route, which lists the family on the author's
+    // premise that the equations are convergent, as the reducer reduces on
+    // it. The general export refused this table; it has no work bound and
+    // cannot be interrupted, so the bounded folding search answers instead,
+    // with the one variant along the rewrite path it follows.
     let mut ambiguous = sig;
     ambiguous.st_rules.insert(
         rrule_to_ctxt_st_rule(&RRule::new(union(pair(u.clone(), v.clone()), v.clone()), v))
             .unwrap(),
     );
-    assert!(matches!(
-        native(ambiguous.refresh()).variants(&f_app_list(vec![pair(x, closed)])),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
-    ));
+    let premise = native(ambiguous.refresh());
+    let query = pair(x, closed);
+    let family = premise.variants(&f_app_list(vec![query.clone()])).unwrap();
+    assert_eq!(family.len(), 1, "{family:?}");
+    assert_eq!(
+        apply_vterm(
+            &Subst::from_list(family[0].clone()),
+            premise.reduce(&query).unwrap()
+        ),
+        premise
+            .reduce(&apply_vterm(&Subst::from_list(family[0].clone()), query))
+            .unwrap()
+    );
 }
 
 #[test]
