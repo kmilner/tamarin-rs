@@ -62,6 +62,10 @@ HS_PATH="$(resolve_hs_oracle "$repo_root")" || exit 2
 MAUDE="$(resolve_maude)" || exit 2
 RS_PATH="${RS_PATH:-$repo_root/target/release/tamarin-rs}"
 [ -x "$RS_PATH" ] || { echo "bench.sh: no RS binary at $RS_PATH" >&2; exit 2; }
+if ! RS_VERSION=$("$RS_PATH" -V) || [ -z "$RS_VERSION" ]; then
+    echo "bench.sh: cannot read build identity from $RS_PATH -V" >&2
+    exit 2
+fi
 if command -v gtime >/dev/null 2>&1; then
     TIME_BIN="$(command -v gtime)"
 elif /usr/bin/time -f '%e' -o /dev/null true 2>/dev/null; then
@@ -147,9 +151,7 @@ Regenerate these three tables in place:
     scripts/bench.sh --write     # measure, then rewrite this block
     scripts/bench.sh             # measure, print to stdout only
 
-The HS baseline is the tamarin-prover build of the upstream revision this
-repo pins (`./setup.sh testing`; the revision is in the "last run" line
-below), the prover whose proofs Rust's follow.
+The default HS baseline is the pinned upstream build from `./setup.sh testing`.
 
 Both provers prove every lemma (--prove --derivcheck-timeout=@DERIV@); HS at
 `+RTS -Nk`, RS at `--processors=k`; wall-clock + peak RSS come from
@@ -165,8 +167,8 @@ binaries via the FILES, CORES, TIMEOUT, DERIV, HS_PATH, RS_PATH env vars (see
 the scripts/bench.sh header).
 -->
 HDR
-    # oracle_rev_check captured the version line and revision.
-    echo "<!-- last run: $(uname -m) $(uname -s), $(cpu_count) cores; HS baseline: ${HS_VERSION%%,*} at ${ORACLE_REVISION:0:8} -->"
+    printf 'Measured `%s` against `%s` at `%s` on %s %s (%s cores).\n' \
+        "$RS_VERSION" "${HS_VERSION%%,*}" "${ORACLE_REVISION:0:8}" "$(uname -m)" "$(uname -s)" "$(cpu_count)"
     for k in $CORES; do
         echo
         echo "**${k} core$([ "$k" = 1 ] && echo '' || echo 's')**"
