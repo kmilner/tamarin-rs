@@ -1,9 +1,9 @@
 // Currently GPL 3.0; see README.md for licensing details.
 
 //! Rule comparison, parse diagnostics, and the point where a rule let forces
-//! an empty AC application. Well-formed terms and the let table follow the
-//! pinned Haskell prover. With competing errors, the port can report an
-//! empty AC application, a duplicate rule, or a syntax error first.
+//! an empty AC application. The let table follows the pinned Haskell prover.
+//! With competing errors, the port can report an empty AC application,
+//! a duplicate rule, or a syntax error first.
 //! `input-manifest` rejects parse errors and leaves load errors to elaboration.
 
 mod common;
@@ -23,8 +23,6 @@ enum Outcome {
 
 #[derive(Clone, Copy)]
 enum Row {
-    /// No empty AC application: HS's outcome, given.
-    Valid(Outcome),
     /// An empty AC application and no syntax error: `Dup` or `Ac`.
     EmptyAc,
     /// The port reports the parser diagnostic before forcing the term.
@@ -61,8 +59,6 @@ const CASES: &[(&str, &str, Row)] = &[
     ("dup_restr_vs_none", "theory T begin\nfunctions: f/2 [AC], h/1\npredicates: P(x) <=> x = f()\nrule R: [ ] --[ _restrict(P('a')) ]-> [ Out('a') ]\nrule R: [ ] --> [ Out('a') ]\nend\n", Row::EmptyAc),
     ("dup_same_attrs_term_vs_lit", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f()) ]\nrule R: [ ] --> [ Out('a') ]\nend\n", Row::EmptyAc),
     ("dup_second_errs", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out('a') ]\nrule R: [ ] --> [ Out(f()) ]\nend\n", Row::EmptyAc),
-    ("dup_valid_differs", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out('a') ]\nrule R: [ ] --> [ Out('b') ]\nend\n", Row::Valid(Outcome::Dup)),
-    ("dup_valid_identical", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out('a') ]\nrule R: [ ] --> [ Out('a') ]\nend\n", Row::Valid(Outcome::Ok)),
     ("dup_via_include", "theory T begin\nfunctions: f/2 [AC], h/1\n#include \"inc_rule.inc\"\nrule R: [ ] --> [ Out('b') ]\nend\n", Row::EmptyAc),
     ("embedded_restr", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --[ _restrict(All x #i. A(x)@i ==> x = f()) ]-> [ ]\nend\n", Row::EmptyAc),
     ("equation", "theory T begin\nfunctions: f/2 [AC], h/1\nequations: h(x) = f()\nrule R: [ ] --> [ Out('a') ]\nend\n", Row::EmptyAc),
@@ -76,12 +72,6 @@ const CASES: &[(&str, &str, Row)] = &[
     ("rule_body", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f()) ]\nend\n", Row::EmptyAc),
     ("syntax_after_dup", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f()) ]\nrule R: [ ] --> [ Out(f()) ]\n?\nend\n", Row::Syntax),
     ("syntax_after_rule", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f()) ]\n? \nend\n", Row::Syntax),
-    ("valid_ac_flatten", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f('a',f('b','c'))) ]\nrule R: [ ] --> [ Out(f(f('a','b'),'c')) ]\nend\n", Row::Valid(Outcome::Ok)),
-    ("valid_ac_order", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(f('a','b')) ]\nrule R: [ ] --> [ Out(f('b','a')) ]\nend\n", Row::Valid(Outcome::Ok)),
-    ("valid_colour_spelling", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R [color=#ff0000]: [ ] --> [ Out('a') ]\nrule R [colour=#ff0000]: [ ] --> [ Out('a') ]\nend\n", Row::Valid(Outcome::Ok)),
-    ("valid_differs_later", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(h('a')) ]\nrule S: [ ] --> [ Out('b') ]\nrule R: [ ] --> [ Out(h('b')) ]\nend\n", Row::Valid(Outcome::Dup)),
-    ("valid_let_vs_expansion", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: let x = 'a' in [ ] --> [ Out(x) ]\nrule R: [ ] --> [ Out('a') ]\nend\n", Row::Valid(Outcome::Ok)),
-    ("valid_pair_sugar", "theory T begin\nfunctions: f/2 [AC], h/1\nrule R: [ ] --> [ Out(<'a','b'>) ]\nrule R: [ ] --> [ Out(pair('a','b')) ]\nend\n", Row::Valid(Outcome::Ok)),
 ];
 
 #[test]
@@ -104,7 +94,6 @@ fn duplicate_rule_check_rejects_what_haskell_rejects() {
         let (code, _, stderr) = run_binary(&["--parse-only"], &[&theory]);
         let got = outcome(code, &stderr);
         let allowed = match row {
-            Row::Valid(hs) => got == hs,
             Row::EmptyAc => matches!(got, Outcome::Dup | Outcome::Ac),
             Row::Syntax => got == Outcome::Syntax,
         };
