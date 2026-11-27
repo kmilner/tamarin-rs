@@ -96,26 +96,26 @@ fn dispatch_solve_goal_marks_solved_then_routes() {
 
 /// HS `pg =~ regex` is an UNANCHORED PCRE search (matches anywhere).
 #[test]
-fn regex_unanchored_and_pcre_features() {
+fn regex_unanchored_and_pcre_features() -> Result<(), RankingError> {
     // Unanchored substring search.
-    assert!(regex_is_match("In_S", "solve( In_S( 'H1' ) )"));
-    assert!(!regex_is_match("In_S", "solve( In_A( 'H1' ) )"));
+    assert!(regex_is_match("In_S", "solve( In_S( 'H1' ) )")?);
+    assert!(!regex_is_match("In_S", "solve( In_A( 'H1' ) )")?);
     // Literal escaped paren `\(` (PCRE).
-    assert!(regex_is_match(r"In_A\( 'S'", "In_A( 'S', <'codes'>)"));
-    assert!(!regex_is_match(r"In_A\( 'S'", "In_A( 'BB', x)"));
+    assert!(regex_is_match(r"In_A\( 'S'", "In_A( 'S', <'codes'>)")?);
+    assert!(!regex_is_match(r"In_A\( 'S'", "In_A( 'BB', x)")?);
     // Quoted-literal pattern from the corpus tactics.
-    assert!(regex_is_match("'proofV'", "BB_C( <'proofV', x> )"));
+    assert!(regex_is_match("'proofV'", "BB_C( <'proofV', x> )")?);
     // PCRE negative lookahead — fancy-regex feature the `regex` crate
     // can't compile.  `!KU( <not one|true> )`.
     let pat = r"!KU\( (?!(one|true))[a-zA-Z0-9.]+ \)";
-    assert!(regex_is_match(pat, "!KU( foo )"));
-    assert!(!regex_is_match(pat, "!KU( one )"));
+    assert!(regex_is_match(pat, "!KU( foo )")?);
+    assert!(!regex_is_match(pat, "!KU( one )")?);
     // PCRE lookbehind.
     let lb = r"(?<!'g'\^)~[a-zA-Z.0-9]*";
-    assert!(regex_is_match(lb, "x ~n1"));
-    assert!(!regex_is_match(lb, "'g'^~n1"));
-    // A regex that fails to compile yields `false`, never panics.
-    assert!(!regex_is_match("(", "anything"));
+    assert!(regex_is_match(lb, "x ~n1")?);
+    assert!(!regex_is_match(lb, "'g'^~n1")?);
+    assert!(regex_is_match("(", "anything").is_err());
+    Ok(())
 }
 
 /// PCRE (`regex-pcre-builtin`, the HS engine) has NO `\<` / `\>`
@@ -125,32 +125,32 @@ fn regex_unanchored_and_pcre_features() {
 /// `.*RcvS.*~K_ASME\>.*`).  Behaviour pinned against the real HS library:
 ///   `"a\\>" =~ "a>"  == True`,  `"a\\>" =~ "a b"/"ab" == False`.
 #[test]
-fn regex_backslash_lt_gt_are_pcre_literals() {
+fn regex_backslash_lt_gt_are_pcre_literals() -> Result<(), RankingError> {
     // `\>` == literal '>'.
-    assert!(regex_is_match(r"a\>", "a>"));
-    assert!(!regex_is_match(r"a\>", "a b")); // NOT a word boundary
-    assert!(!regex_is_match(r"a\>", "ab"));
+    assert!(regex_is_match(r"a\>", "a>")?);
+    assert!(!regex_is_match(r"a\>", "a b")?); // NOT a word boundary
+    assert!(!regex_is_match(r"a\>", "ab")?);
     // `\<` == literal '<'.
-    assert!(regex_is_match(r"\<a", "<a"));
-    assert!(!regex_is_match(r"\<a", " a"));
+    assert!(regex_is_match(r"\<a", "<a")?);
+    assert!(!regex_is_match(r"\<a", " a")?);
     // The exact corpus prio: must NOT match a `~K_ASME,` (comma) goal.
     let prio = r".*RcvS.*~K_ASME\>.*";
     assert!(!regex_is_match(
         prio,
         "RcvS( ~cid_N26.1, <'fr_req', ~K_ASME, ~eNB_UE_S1AP_ID.1>)"
-    ));
+    )?);
     // …but DOES match a goal where '>' literally follows ~K_ASME.
-    assert!(regex_is_match(prio, "RcvS( <'ho_required', x, ~K_ASME>)"));
+    assert!(regex_is_match(prio, "RcvS( <'ho_required', x, ~K_ASME>)")?);
     // `\b` is still the standard word boundary (unchanged).
-    assert!(regex_is_match(r"a\b", "a b"));
-    assert!(!regex_is_match(r"a\b", "ab"));
+    assert!(regex_is_match(r"a\b", "a b")?);
+    assert!(!regex_is_match(r"a\b", "ab")?);
     // An escaped backslash before '>' is left intact: `\\>` = '\' then '>'.
-    assert!(regex_is_match(r"a\\>", "a\\>"));
-    assert!(!regex_is_match(r"a\\>", "a>"));
+    assert!(regex_is_match(r"a\\>", "a\\>")?);
+    assert!(!regex_is_match(r"a\\>", "a>")?);
+    Ok(())
 }
 
-/// `apply_ranking_fn "smallest"` sorts by rendered length, stably;
-/// "id"/unknown is identity.
+/// `smallest` orders by rendered length, and `id` preserves the input order.
 #[test]
 fn ranking_fn_smallest_and_id() {
     use crate::fact::ku_fact;
@@ -164,15 +164,23 @@ fn ranking_fn_smallest_and_id() {
         )
     };
     // `~aaaa` renders longer than `~a`.
-    let g_long = mk("aaaa", 0);
-    let g_short = mk("a", 1);
-    let out = apply_ranking_fn("smallest", vec![g_long.clone(), g_short.clone()]);
-    assert_eq!(out[0].seq, 1, "shortest rendered goal first");
-    assert_eq!(out[1].seq, 0);
-    // id keeps input order.
-    let out2 = apply_ranking_fn("id", vec![g_long.clone(), g_short.clone()]);
-    assert_eq!(out2[0].seq, 0);
-    assert_eq!(out2[1].seq, 1);
+    let mut goals = [mk("aaaa", 0), mk("a", 1)];
+    block_ordering("id").unwrap()(&mut goals);
+    assert_eq!([goals[0].seq, goals[1].seq], [0, 1]);
+    block_ordering("smallest").unwrap()(&mut goals);
+    assert_eq!([goals[0].seq, goals[1].seq], [1, 0]);
+}
+
+fn regex_prio(pattern: &str) -> crate::tactic::PrioBlock {
+    use crate::tactic::{PrioBlock, SelectorExpr, SelectorLeaf};
+    PrioBlock {
+        ranking: "id".into(),
+        selectors: vec![SelectorExpr::Leaf(SelectorLeaf::new(
+            "regex",
+            pattern.into(),
+            vec![],
+        ))],
+    }
 }
 
 /// `it_ranking` result = rankedPrioGoals ++ nonRanked ++ rankedDeprioGoals,
@@ -181,7 +189,7 @@ fn ranking_fn_smallest_and_id() {
 #[test]
 fn it_ranking_prio_nonranked_deprio_order() {
     use crate::fact::ku_fact;
-    use crate::tactic::{PrioBlock, SelectorExpr, SelectorLeaf, Tactic};
+    use crate::tactic::Tactic;
     use tamarin_term::lterm::fresh_term;
 
     let mk = |s: &str, seq: u64| {
@@ -198,20 +206,13 @@ fn it_ranking_prio_nonranked_deprio_order() {
     let g_x = mk("x", 2);
     let ags = vec![g_sks.clone(), g_r.clone(), g_x.clone()];
 
-    let prio = |pat: &str| PrioBlock {
-        ranking: "id".to_string(),
-        selectors: vec![SelectorExpr::Leaf(SelectorLeaf {
-            name: "regex".to_string(),
-            params: vec![pat.to_string()],
-        })],
-    };
     // Fresh names render as `~'skS'` etc.  prio 0 matches ~'r',
     // prio 1 matches ~'skS'; ~'x' matches no prio. deprio matches ~'x'.
     let tactic = Tactic {
         name: "t".to_string(),
         presort: 'C',
-        prios: vec![prio("~'r'"), prio("~'skS'")],
-        deprios: vec![prio("~'x'")],
+        prios: vec![regex_prio("~'r'"), regex_prio("~'skS'")],
+        deprios: vec![regex_prio("~'x'")],
     };
 
     let sys = System::empty();
@@ -234,7 +235,7 @@ fn it_ranking_prio_nonranked_deprio_order() {
 #[test]
 fn it_ranking_nonranked_preserved() {
     use crate::fact::ku_fact;
-    use crate::tactic::{PrioBlock, SelectorExpr, SelectorLeaf, Tactic};
+    use crate::tactic::Tactic;
     use tamarin_term::lterm::fresh_term;
     let mk = |s: &str, seq: u64| {
         let v = tamarin_term::lterm::LVar::new("x", tamarin_term::lterm::LSort::Msg, 0);
@@ -249,17 +250,10 @@ fn it_ranking_nonranked_preserved() {
     let g_b = mk("b", 0); // no match → nonRanked
     let g_c = mk("c", 1); // no match → nonRanked
     let g_a = mk("a", 2); // matches prio → moves to front
-    let prio = PrioBlock {
-        ranking: "id".to_string(),
-        selectors: vec![SelectorExpr::Leaf(SelectorLeaf {
-            name: "regex".to_string(),
-            params: vec!["~'a'".to_string()],
-        })],
-    };
     let tactic = Tactic {
         name: "t".to_string(),
         presort: 'C',
-        prios: vec![prio],
+        prios: vec![regex_prio("~'a'")],
         deprios: vec![],
     };
     let sys = System::empty();
@@ -270,6 +264,46 @@ fn it_ranking_nonranked_preserved() {
     // ~'a' (prio, seq 2) first, then nonRanked [~'b'=0, ~'c'=1] in
     // presort order.
     assert_eq!(seqs, vec![2, 0, 1]);
+}
+
+#[test]
+fn tactic_errors_are_deferred_until_demanded() {
+    let mut sys = System::empty();
+    let sig = tamarin_term::maude_sig::pair_maude_sig();
+    let formula =
+        tamarin_parser::parser::parse_formula_str("All x #i. Reveal(x)@i ==> F", &sig).unwrap();
+    sys.insert_formula(crate::elaborate::formula_to_guarded_parsed(&formula, &sig).unwrap());
+    let goal = AnnotatedGoal::new(
+        Goal::Split(crate::constraint::constraints::SplitId(0)),
+        0,
+        Usefulness::Useful,
+    );
+
+    for (block, may_fail, fails) in [
+        (r#"unknownRank "x""#, true, true),
+        (r#"regex ".*" | unknownRank "x""#, true, false),
+        (r#"defaultNoise ".*""#, true, true),
+        (r#"defaultNoise "NEVER""#, true, false),
+        (r#"defaultNoise ".*" """#, true, false),
+        (r#"regex "[""#, true, true),
+        (r#"regex ".*" | regex "[""#, true, false),
+        (r#"{unknownOrder} regex ".*""#, true, true),
+        (r#"{unknownOrder} regex "NEVER""#, true, false),
+    ] {
+        let source = format!("theory T begin\ntactic: t\nprio: {block}\nend");
+        let theory = tamarin_parser::parse_theory(&source, &[]).unwrap();
+        let tamarin_parser::TheoryItem::Tactic(tactic) = &theory.items[0] else {
+            panic!("expected a tactic");
+        };
+        let rankings =
+            parse_heuristic_str_with_tactics("{t}", "t.spthy", std::slice::from_ref(tactic));
+        assert_eq!(rankings_may_fail(&rankings), may_fail, "{block}");
+        assert_eq!(
+            it_ranking(tactic, vec![goal.clone()], false, &sys).is_err(),
+            fails,
+            "{block}"
+        );
+    }
 }
 
 #[test]
@@ -379,17 +413,11 @@ fn useful_goal_nr_uses_derived_usefulness_ord() {
 /// has one (HS `chosenTactic`, ProofMethod.hs).
 #[test]
 fn tactic_ranking_keeps_the_braced_name() {
-    use crate::tactic::{PrioBlock, SelectorExpr, SelectorLeaf, Tactic};
+    use crate::tactic::Tactic;
     let declared = Tactic {
         name: "rank".to_string(),
         presort: 'C',
-        prios: vec![PrioBlock {
-            ranking: "id".to_string(),
-            selectors: vec![SelectorExpr::Leaf(SelectorLeaf {
-                name: "regex".to_string(),
-                params: vec!["Out".to_string()],
-            })],
-        }],
+        prios: vec![regex_prio("Out")],
         deprios: vec![],
     };
     let names = |s: &str| -> Vec<String> {

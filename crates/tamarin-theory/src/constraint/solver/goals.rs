@@ -157,10 +157,38 @@ pub(crate) fn rankings_may_fail(rankings: &[GoalRanking]) -> bool {
     rankings.iter().any(|ranking| match ranking {
         GoalRanking::Oracle { .. } | GoalRanking::OracleSmart { .. } => true,
         GoalRanking::Tactic {
-            resolution_error, ..
-        } => resolution_error.is_some(),
+            tactic,
+            resolution_error,
+            ..
+        } => {
+            resolution_error.is_some()
+                || tactic.prios.iter().chain(&tactic.deprios).any(|b| {
+                    block_ordering(&b.ranking).is_none()
+                        || b.selectors.iter().any(selector_may_fail)
+                })
+        }
         _ => false,
     })
+}
+
+fn selector_may_fail(selector: &crate::tactic::SelectorExpr) -> bool {
+    use crate::tactic::{SelectorExpr, SelectorPredicate};
+    match selector {
+        SelectorExpr::Leaf(leaf) => match leaf.predicate() {
+            SelectorPredicate::IsFactName { .. }
+            | SelectorPredicate::ReasonableNoncesNoise { .. } => false,
+            SelectorPredicate::Regex { .. }
+            | SelectorPredicate::DhreNoise { .. }
+            | SelectorPredicate::DefaultNoise { .. }
+            | SelectorPredicate::NonAbsurdConstraint { .. }
+            | SelectorPredicate::IsInFactTerms { .. }
+            | SelectorPredicate::Unknown { .. } => true,
+        },
+        SelectorExpr::Not(inner) => selector_may_fail(inner),
+        SelectorExpr::And(a, b) | SelectorExpr::Or(a, b) => {
+            selector_may_fail(a) || selector_may_fail(b)
+        }
+    }
 }
 
 /// HS `goalRankingName`'s `loopStatus` (System.hs).
@@ -414,14 +442,15 @@ pub fn has_open_goals(sys: &System) -> bool {
         .any(|(goal, status)| !status.solved && is_open_in_sys(goal, sys, &ab_adj))
 }
 
-/// Error type for oracle execution failures.
-///
-/// When oracle exec fails, HS throws an uncaught IO exception → the
-/// whole tamarin-prover invocation dies (ProofMethod.hs,
-/// `readProcess` throws on non-zero exit or spawn failure).  RS
-/// mirrors this with a hard error that propagates to the top level.
+/// A tactic selector or external oracle failed during goal ranking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankingError(pub String);
+
+impl RankingError {
+    fn undefined_function(name: &str) -> Self {
+        Self(format!("The function {name} is not defined."))
+    }
+}
 
 impl std::fmt::Display for RankingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -441,8 +470,7 @@ impl std::error::Error for RankingError {}
 ///     . sortDecisionTree solveFirst . goalNrRanking
 /// ```
 ///
-/// `Ok(None)` is the ranking's `ApplySorry`; an error means a lazily
-/// forced source could not be evaluated.
+/// `Ok(None)` is the ranking's `ApplySorry`. Ranking and source failures propagate to the caller.
 pub(crate) fn rank_goals_with(
     sys: &System,
     ctx: &crate::constraint::solver::context::ProofContext,
@@ -736,7 +764,7 @@ fn internal_tactic_ranking(
 ///     recognises it (any selector true), or `Nothing`.
 ///   * `indexedPrio = sortOn fst (zip indexPrio ags)`; goals with the
 ///     same first-matching prio are grouped, in ascending prio order;
-///     unmatched goals (`Nothing` = greatest) are dropped.
+///     unmatched goals are dropped.
 ///   * Within each prio group, apply that prio's optional `rankingPrio`
 ///     sub-ordering function (`smallest` / `id`).
 ///   * `rankedPrioGoals = concat` of those.  Same for deprio.
@@ -749,8 +777,8 @@ fn it_ranking(
     quit_on_empty: bool,
     sys: &System,
 ) -> Result<Option<Vec<AnnotatedGoal>>, RankingError> {
-    let ranked_prio = rank_by_blocks(&tactic.prios, &ags, sys);
-    let ranked_deprio = rank_by_blocks(&tactic.deprios, &ags, sys);
+    let ranked_prio = rank_by_blocks(&tactic.prios, &ags, sys)?;
+    let ranked_deprio = rank_by_blocks(&tactic.deprios, &ags, sys)?;
 
     // nonRanked = filter (`notElem` rankedPrio ++ rankedDeprio) ags
     // (preserves presort order).  Compare by goal identity (seq + goal).
@@ -790,88 +818,79 @@ fn rank_by_blocks(
     blocks: &[crate::tactic::PrioBlock],
     ags: &[AnnotatedGoal],
     sys: &System,
-) -> Vec<AnnotatedGoal> {
+) -> Result<Vec<AnnotatedGoal>, RankingError> {
     if blocks.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    // index_of_first_matching_block for each goal.
-    // HS `indexedPrio = sortOn fst (zip indexPrio ags)` then `groupBy`
-    // on equal index.  `sortOn` is STABLE, so within one index the goals
-    // keep their presort (ags) order.  Under Haskell's `Ord (Maybe a)`
-    // (`compare Nothing (Just _) = LT`) `Nothing` sorts FIRST (least), so
-    // unmatched goals form the leading group, which HS drops via
-    // `tail groupedPrio`.  We replicate by iterating block indices 0..n and
-    // collecting only the goals whose first-match is `Some(bi)`, in ags
-    // order — `None` (unmatched) goals are never emitted, i.e. dropped.
-    let first_match: Vec<Option<usize>> = ags
-        .iter()
-        .map(|g| blocks.iter().position(|b| block_matches(b, g, sys)))
-        .collect();
 
-    // Single-pass bucketing by the already-computed first-match index.
-    // Each goal lands in exactly one bucket (its `Some(bi)`); `None`
-    // (unmatched) goals are skipped (dropped, matching HS `tail
-    // groupedPrio`).  Pushing in ags order preserves presort order within
-    // each bucket, and emitting buckets 0..n keeps ascending block-index
-    // order.
-    let mut buckets: Vec<Vec<AnnotatedGoal>> = vec![Vec::new(); blocks.len()];
-    for (g, fm) in ags.iter().zip(first_match.iter()) {
-        if let Some(bi) = *fm {
-            buckets[bi].push(g.clone());
+    let mut buckets = vec![Vec::new(); blocks.len()];
+    for goal in ags {
+        for (block, bucket) in blocks.iter().zip(&mut buckets) {
+            if block_matches(block, goal, sys)? {
+                bucket.push(goal.clone());
+                break;
+            }
         }
     }
 
     let mut out = Vec::new();
-    for (block, group) in blocks.iter().zip(buckets) {
+    for (block, mut group) in blocks.iter().zip(buckets) {
         if group.is_empty() {
             continue;
         }
-        // Apply this block's ranking function (id / smallest).
-        out.extend(apply_ranking_fn(&block.ranking, group));
+        let order = block_ordering(&block.ranking)
+            .ok_or_else(|| RankingError::undefined_function(&block.ranking))?;
+        order(&mut group);
+        out.extend(group);
     }
-    out
+    Ok(out)
 }
 
 /// HS `rankingFunctions` (Tactics.hs): `id` (identity) and
 /// `smallest` (sort by rendered-goal string length, stable).
-fn apply_ranking_fn(name: &str, group: Vec<AnnotatedGoal>) -> Vec<AnnotatedGoal> {
+fn block_ordering(name: &str) -> Option<fn(&mut [AnnotatedGoal])> {
     match name {
-        "smallest" => {
-            // sortOn (length . render . prettyGoal) — STABLE.
-            // `sort_by_cached_key` computes the key exactly once per
-            // element (vs O(n log n) re-renders with `sort_by_key`),
-            // sorting with the same stable order.
-            let mut g = group;
-            g.sort_by_cached_key(|a| {
-                let s = crate::pretty_theory::render_goal_for_oracle(&a.goal);
-                // `length` of the rendered string with the line breaks
-                // dropped — summed per line, no joined copy.
-                s.lines().map(|l| l.chars().count()).sum::<usize>()
+        "" | "id" => Some(|_| {}),
+        "smallest" => Some(|group| {
+            group.sort_by_cached_key(|g| {
+                let rendered = crate::pretty_theory::render_goal_for_oracle(&g.goal);
+                rendered.lines().map(|l| l.chars().count()).sum::<usize>()
             });
-            g
-        }
-        // "id" / "" / anything else → identity.
-        _ => group,
+        }),
+        _ => None,
     }
 }
 
 /// Does block `b` recognise goal `g`? HS `isPrio = or . sequenceA
 /// functionsPrio` (ProofMethod.hs): True iff ANY of the block's
 /// disjunct selector-expressions evaluates True.
-fn block_matches(b: &crate::tactic::PrioBlock, g: &AnnotatedGoal, sys: &System) -> bool {
-    b.selectors.iter().any(|e| eval_selector(e, g, sys))
+fn block_matches(
+    block: &crate::tactic::PrioBlock,
+    goal: &AnnotatedGoal,
+    sys: &System,
+) -> Result<bool, RankingError> {
+    for selector in &block.selectors {
+        if eval_selector(selector, goal, sys)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Evaluate a `SelectorExpr` against a goal.  Mirrors HS's
 /// `functionNot`/`functionAnd`/`functionOr` combinators
 /// (Tactics.hs) bottoming out at `nameToFunction`.
-fn eval_selector(e: &crate::tactic::SelectorExpr, g: &AnnotatedGoal, sys: &System) -> bool {
+fn eval_selector(
+    e: &crate::tactic::SelectorExpr,
+    g: &AnnotatedGoal,
+    sys: &System,
+) -> Result<bool, RankingError> {
     use crate::tactic::SelectorExpr;
     match e {
-        SelectorExpr::Leaf(leaf) => eval_leaf(leaf, g, sys),
-        SelectorExpr::Not(inner) => !eval_selector(inner, g, sys),
-        SelectorExpr::And(a, b) => eval_selector(a, g, sys) && eval_selector(b, g, sys),
-        SelectorExpr::Or(a, b) => eval_selector(a, g, sys) || eval_selector(b, g, sys),
+        SelectorExpr::Leaf(leaf) => eval_predicate(leaf.predicate(), g, sys),
+        SelectorExpr::Not(inner) => Ok(!eval_selector(inner, g, sys)?),
+        SelectorExpr::And(a, b) => Ok(eval_selector(a, g, sys)? && eval_selector(b, g, sys)?),
+        SelectorExpr::Or(a, b) => Ok(eval_selector(a, g, sys)? || eval_selector(b, g, sys)?),
     }
 }
 
@@ -882,31 +901,22 @@ fn tactic_pg(g: &AnnotatedGoal) -> String {
     s.lines().collect::<String>()
 }
 
-/// Evaluate one selector leaf (`regex "..."`, `dhreNoise "..."`, …).
-/// Mirrors HS `tacticFunctions` (Tactics.hs).
-fn eval_leaf(leaf: &crate::tactic::SelectorLeaf, g: &AnnotatedGoal, sys: &System) -> bool {
+/// Evaluate one tactic predicate, forcing its regex only when reached.
+fn eval_predicate(
+    predicate: &crate::tactic::SelectorPredicate,
+    g: &AnnotatedGoal,
+    sys: &System,
+) -> Result<bool, RankingError> {
     use crate::constraint::solver::tactic_show as ts;
     use crate::fact::{FactTag, Multiplicity};
+    use crate::tactic::SelectorPredicate;
     use tamarin_term::lterm::LNTerm;
-    let params = &leaf.params;
-    let head = |i: usize| params.get(i).map(String::as_str).unwrap_or("");
-    match leaf.name.as_str() {
-        "regex" => {
-            // HS `regex' (regex:_) (agoal,_,_) = pg =~ regex`
-            // (Tactics.hs).  `=~ :: Bool` with Text.Regex.PCRE is
-            // an UNANCHORED search (matches if found anywhere).  We use
-            // `fancy-regex` (PCRE-compatible: lookaround, backrefs) and
-            // `is_match` for the same unanchored Bool semantics.
-            match params.first() {
-                Some(pat) => regex_is_match(pat, &tactic_pg(g)),
-                None => false,
-            }
-        }
+    Ok(match predicate {
+        SelectorPredicate::Regex { pattern } => regex_is_match(pattern, &tactic_pg(g))?,
 
         // dhreNoise (Tactics.hs): `pg =~ goalPattern`, where the
         // pattern is a DH-product/inverse over a sys-specific nonce class.
-        "dhreNoise" => {
-            let oracle_type = head(0);
+        SelectorPredicate::DhreNoise { oracle_type } => {
             let pg = tactic_pg(g);
             // sysPatternDiff = "(~[a-zA-Z0-9.]*)"
             let sys_pattern_diff = "(~[a-zA-Z0-9.]*)";
@@ -926,28 +936,35 @@ fn eval_leaf(leaf: &crate::tactic::SelectorLeaf, g: &AnnotatedGoal, sys: &System
             } else {
                 format!(".*(\\(({sp}\\*)+{sp}\\)|inv\\({sp}\\))", sp = sys_pattern)
             };
-            regex_is_match(&goal_pattern, &pg)
+            regex_is_match(&goal_pattern, &pg)?
         }
 
         // defaultNoise (Tactics.hs): `or $ map (flip elem sysPattern)
         // goalMatches` — every regex-match substring of the pretty goal that
         // equals a shown reveal-var.
-        "defaultNoise" => {
-            let param_goal = head(0);
-            let oracle_type = head(1);
+        SelectorPredicate::DefaultNoise {
+            goal_pattern,
+            oracle_type,
+        } => {
             let pg = tactic_pg(g);
-            let goal_matches = regex_all_matches(param_goal, &pg);
-            let sys_pattern = ts::sys_reveal_shown(oracle_type, &sys.formulas);
-            goal_matches
-                .iter()
-                .any(|m| sys_pattern.iter().any(|s| s == m))
+            let reveal = std::cell::LazyCell::new(|| {
+                oracle_type
+                    .as_ref()
+                    .map(|kind| ts::sys_reveal_shown(kind, &sys.formulas))
+            });
+            any_regex_match(goal_pattern, &pg, |matched| match &*reveal {
+                Some(names) => Ok(names.iter().any(|name| name == matched)),
+                None if sys.formulas.iter().any(|f| ts::has_reveal_guard(f)) => Err(RankingError(
+                    "defaultNoise requires a second argument specifying the oracle type".into(),
+                )),
+                None => Ok(false),
+            })?
         }
 
         // reasonableNoncesNoise (Tactics.hs): `or $ map (flip elem
         // sysPattern) nonces`, where nonces = map show (getFactTerms_ goal)
         // and sysPattern = "~n" : shown reveal-vars.
-        "reasonableNoncesNoise" => {
-            let oracle_type = head(0);
+        SelectorPredicate::ReasonableNoncesNoise { oracle_type } => {
             let fact_terms: &[LNTerm] = match &g.goal {
                 Goal::Action(_, fa) => fa.terms(),
                 _ => &[],
@@ -961,57 +978,36 @@ fn eval_leaf(leaf: &crate::tactic::SelectorLeaf, g: &AnnotatedGoal, sys: &System
         }
 
         // nonAbsurdConstraint (Tactics.hs): hasSafeNonces && isSubset.
-        "nonAbsurdConstraint" => {
-            let oracle_type = head(0);
+        SelectorPredicate::NonAbsurdConstraint { oracle_type } => {
             let pg = tactic_pg(g);
-            // isSubset: every function appearing in pg is in {Ku, inv}.
-            let functions_detection = "[^A-Za-z0-9][A-Za-z0-9]+\\(";
-            let functions: Vec<String> = regex_all_matches(functions_detection, &pg)
-                .iter()
-                // `map init . map tail`: drop first (delimiter) + last ('(')
-                .map(|m| {
-                    let mut chars: Vec<char> = m.chars().collect();
-                    if !chars.is_empty() {
-                        chars.remove(0);
-                    }
-                    chars.pop();
-                    chars.into_iter().collect::<String>()
-                })
-                .collect();
-            let is_subset = functions.iter().all(|f| f == "Ku" || f == "inv");
-            // hasSafeNonces: pg does NOT contain a "safe" nonce.
             let reveal = ts::sys_reveal_shown(oracle_type, &sys.formulas);
             let safe_pattern = format!("(~n|{})(?![.0-9a-zA-Z])", join_alt(&reveal));
-            let has_safe_nonces = !regex_is_match(&safe_pattern, &pg);
-            has_safe_nonces && is_subset
+            // After the delimiter, a permitted function is exactly Ku( or inv(.
+            !regex_is_match(&safe_pattern, &pg)?
+                && !any_regex_match(r"[^A-Za-z0-9][A-Za-z0-9]+\(", &pg, |matched| {
+                    let mut chars = matched.chars();
+                    chars.next();
+                    Ok(!matches!(chars.as_str(), "Ku(" | "inv("))
+                })?
         }
 
-        // isFactName (Tactics.hs).
-        "isFactName" => {
-            let s = head(0);
-            match &g.goal {
-                Goal::Premise(_, fa) => {
-                    matches!(&fa.tag, FactTag::Proto(Multiplicity::Linear, name, _) if *name == s)
-                }
-                Goal::Action(_, fa) => crate::fact::show_fact_tag_derived(&fa.tag) == s,
-                _ => false,
+        SelectorPredicate::IsFactName { name } => match &g.goal {
+            Goal::Premise(_, fa) => {
+                matches!(&fa.tag, FactTag::Proto(Multiplicity::Linear, fact_name, _) if *fact_name == name)
             }
-        }
-
-        // isInFactTerms (Tactics.hs): single-term action fact whose
-        // `show` matches the regex.
-        "isInFactTerms" => {
-            let s = head(0);
-            match &g.goal {
-                Goal::Action(_, fa) if fa.arity() == 1 => {
-                    regex_is_match(s, &tamarin_term::term::show_term(&fa.terms()[0]))
-                }
-                _ => false,
+            Goal::Action(_, fa) => crate::fact::show_fact_tag_derived(&fa.tag) == *name,
+            _ => false,
+        },
+        SelectorPredicate::IsInFactTerms { pattern } => match &g.goal {
+            Goal::Action(_, fa) if fa.arity() == 1 => {
+                regex_is_match(pattern, &tamarin_term::term::show_term(&fa.terms()[0]))?
             }
+            _ => false,
+        },
+        SelectorPredicate::Unknown { name } => {
+            return Err(RankingError::undefined_function(name));
         }
-
-        _ => false,
-    }
+    })
 }
 
 /// Join shown reveal-vars into a regex alternation body (no surrounding
@@ -1020,28 +1016,29 @@ fn join_alt(reveal: &[String]) -> String {
     reveal.join("|")
 }
 
-/// PCRE-compatible unanchored match, mirroring HS `pg =~ regex` with
-/// `Text.Regex.PCRE`.  Compiled patterns are cached per-string.
-pub(crate) fn regex_is_match(pattern: &str, haystack: &str) -> bool {
-    match compile_regex(pattern) {
-        Some(re) => re.is_match(haystack).unwrap_or(false),
-        None => false,
-    }
+/// Unanchored tactic match (HS `pg =~ regex`). Compiled patterns are cached.
+fn regex_is_match(pattern: &str, haystack: &str) -> Result<bool, RankingError> {
+    compile_regex(pattern)?
+        .is_match(haystack)
+        .map_err(|e| regex_error(pattern, e))
 }
 
-/// All non-overlapping full-match substrings, mirroring HS
-/// `getAllTextMatches $ haystack =~ pattern` over `Text.Regex.PCRE`.
-/// (HS's `getAllTextMatches` yields the WHOLE matched text of each
-/// non-overlapping match, left-to-right.)
-pub(crate) fn regex_all_matches(pattern: &str, haystack: &str) -> Vec<String> {
-    match compile_regex(pattern) {
-        Some(re) => re
-            .find_iter(haystack)
-            .filter_map(|m| m.ok())
-            .map(|m| m.as_str().to_string())
-            .collect(),
-        None => Vec::new(),
+/// Search the full matches in order, stopping as soon as the selector is decided.
+fn any_regex_match(
+    pattern: &str,
+    haystack: &str,
+    mut accept: impl FnMut(&str) -> Result<bool, RankingError>,
+) -> Result<bool, RankingError> {
+    for found in compile_regex(pattern)?.find_iter(haystack) {
+        if accept(found.map_err(|e| regex_error(pattern, e))?.as_str())? {
+            return Ok(true);
+        }
     }
+    Ok(false)
+}
+
+fn regex_error(pattern: &str, error: fancy_regex::Error) -> RankingError {
+    RankingError(format!("tactic regex {pattern:?}: {error}"))
 }
 
 /// Translate the escape sequences where HS's regex engine
@@ -1099,24 +1096,24 @@ fn pcre_to_fancy(pattern: &str) -> std::borrow::Cow<'_, str> {
 // static compiled-regex memo cache; keyed lookup only, never iterated;
 // std kept (byte-inert) — iteration order never reaches output.
 #[allow(clippy::disallowed_types)]
-fn compile_regex(pattern: &str) -> Option<std::sync::Arc<fancy_regex::Regex>> {
+fn compile_regex(pattern: &str) -> Result<std::sync::Arc<fancy_regex::Regex>, RankingError> {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::OnceLock;
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<fancy_regex::Regex>>>>> =
+    static CACHE: OnceLock<Mutex<HashMap<String, std::sync::Arc<fancy_regex::Regex>>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = cache.lock().unwrap();
     // Look up before inserting: the hit path (every goal × every prio
     // block of a tactic) must not allocate a key `String`.
     if let Some(hit) = map.get(pattern) {
-        return hit.clone();
+        return Ok(hit.clone());
     }
     let compiled = fancy_regex::Regex::new(&pcre_to_fancy(pattern))
-        .ok()
-        .map(std::sync::Arc::new);
+        .map(std::sync::Arc::new)
+        .map_err(|e| regex_error(pattern, e))?;
     map.insert(pattern.to_string(), compiled.clone());
-    compiled
+    Ok(compiled)
 }
 
 /// Port of HS `smartRanking ctxt allowPremiseGLoopBreakers sys`

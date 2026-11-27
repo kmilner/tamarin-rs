@@ -118,6 +118,9 @@ all other text is ignored, including incomplete declarations, quotes, and bracke
 
 ## Known differences
 
+- **Tactic regular expressions.** Rust uses `fancy-regex` for tactic selectors.
+  Some PCRE constructs accepted by Haskell, including branch-reset groups
+  (`(?|...)`), produce a ranking error when the selector is evaluated.
 - **Unicode character classes.** Identifiers, whitespace, fact-name
   capitalisation and case-insensitive comparisons use Rust's `char`
   methods (`is_alphanumeric`, `is_whitespace`, `is_uppercase`,
