@@ -980,6 +980,21 @@ prints, once per theory, on stderr:
 uncertified user-equation theory prints the line exactly once, a theory of
 built-ins prints none, and the Maude backend prints none.
 
+### The AC coherence warning
+
+The wellformedness report's "AC Coherence Warning" (upstream PR 992) is
+computed by matching and normalizing through the session's algebra backend,
+so on native and proved-only the Lean exports answer those questions. Its
+text is the same on all three backends.
+`crates/tamarin-theory/tests/ac_coherence_report.rs` pins the oracle's report
+on each backend the build can run, for the marker theory
+(`crates/tamarin-prover/tests/fixtures/native_ac_marker_trace.spthy`), a wrong
+and a correct written-out extension, an idempotent equation and a
+user-defined exclusive or. `every_backend_prints_the_same_ac_coherence_warning`
+(`crates/tamarin-prover/tests/lean_unification.rs`) compares the whole
+wellformedness block of the marker theory and of its coherent extension
+(`native_ac_coherent_extension.spthy`) across the backends of the binary.
+
 ### Interactive mode on proved-only
 
 `tamarin-rs interactive --algebra-backend=proved-only <theories>` serves the

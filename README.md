@@ -81,7 +81,8 @@ only once the proved certificate checker has accepted it, and where the
 generator gives up or the checker refuses it, native's own variant solvers
 answer. Native therefore prints what the Maude backend prints on every theory
 of the regression corpus but one, whose equation is not AC-coherent: there
-Maude's listing misses a variant and the checker refuses it. It is faster
+Maude's listing misses a variant and the checker refuses it. All three
+backends print the AC coherence warning described below for that theory. It is faster
 than proved-only on theories with many unification queries.
 
 Tamarin requires a theory's equations to be convergent and has always taken
@@ -98,6 +99,19 @@ as every Maude run does, and says so once per theory on stderr:
 
 The line never appears on the Maude backend, which has no certifier, and
 `--quiet` drops it. Standard output is the same with and without it.
+
+The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
+in [`patches/`](patches/README.md)) names each equation that rewrites at an
+AC operator but does not apply when that operator has further arguments. Like
+Tamarin, the check asks the algebra backend: for each equation with an AC
+operator at the root of its left-hand side, it matches the extended left-hand
+side against every rule and normalizes the results. On native and proved-only
+the Lean matcher and normalizer answer those questions; on an uncertified
+table the normalizer's answer is the normal form only under the premise that
+the equations are convergent. The rest of the check (the extension, the
+shortcut through a variable that absorbs the extra arguments, the comparison
+of normal forms) is unproved Rust on all three backends, as is the rest of
+the wellformedness report. It decides a warning, not a verdict.
 Parallel proof search (`--processors`) runs on both backends and prints the
 same proofs for every worker count; a proved-only run shares one in-process
 session among its workers instead of a pool of Maude processes (see

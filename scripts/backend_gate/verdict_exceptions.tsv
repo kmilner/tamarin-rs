@@ -11,5 +11,7 @@
 # run does not, so here proved-only is right; the fixture's own test pins
 # the native verdicts (crates/tamarin-prover/tests/native_backend.rs,
 # ac_marker_variant_preserves_the_reachable_trace).
+# Every backend's wellformedness report names the missing extension
+# merge(red, merge(red, r)) = merge(red, r) in an AC Coherence Warning.
 ../../crates/tamarin-prover/tests/fixtures/native_ac_marker_trace.spthy	possible	falsified	verified	proved-only finds the trace Initial, Combine, Observe; the Maude run does not
 ../../crates/tamarin-prover/tests/fixtures/native_ac_marker_trace.spthy	impossible	verified	falsified	the same trace refutes the all-traces lemma
