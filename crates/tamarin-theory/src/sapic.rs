@@ -405,7 +405,7 @@ impl<Ann, V> Process<Ann, V> {
                     visit(Term(b));
                 }
                 A::Delete(t) | A::Lock(t) | A::Unlock(t) => visit(Term(t)),
-                A::Event(f) => f.terms.iter().for_each(|t| visit(Term(t))),
+                A::Event(f) => f.terms().iter().for_each(|t| visit(Term(t))),
                 A::ProcessCall(_, args) => args.iter().for_each(|t| visit(Term(t))),
                 A::Msr {
                     prems,
@@ -415,7 +415,7 @@ impl<Ann, V> Process<Ann, V> {
                     match_vars,
                 } => {
                     for fact in prems.iter().chain(acts).chain(concs) {
-                        fact.terms.iter().for_each(|t| visit(Term(t)));
+                        fact.terms().iter().for_each(|t| visit(Term(t)));
                     }
                     rest.iter().for_each(|f| visit(Formula(f)));
                     visit(MatchVariables(match_vars));
@@ -717,7 +717,7 @@ pub fn frees_sapic_term(t: &SapicTerm) -> Vec<SapicLVar> {
 /// dedup). See [`frees_sapic_term`] for why order/duplicates matter.
 pub fn frees_sapic_fact(f: &Fact<SapicTerm>) -> Vec<SapicLVar> {
     let mut out = Vec::new();
-    for t in f.terms.iter() {
+    for t in f.terms().iter() {
         out.extend(frees_sapic_term(t));
     }
     out

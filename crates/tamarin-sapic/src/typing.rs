@@ -307,7 +307,7 @@ fn type_process(env: &mut TypingEnvironment, p: &PlainProcess) -> Result<PlainPr
             // arguments a second time for the `events` map.  The map is not
             // kept, but that typing still updates `env` and can fail.
             if let SapicAction::Event(f) = ac {
-                for t in f.terms.iter() {
+                for t in f.terms().iter() {
                     type_with(env, t, &None).map_err(|e| e.to_string())?;
                 }
             }
