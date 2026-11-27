@@ -1013,3 +1013,50 @@ fn maude_backend_never_prints_the_assumed_convergent_line() {
     assert!(!verdicts(&maude_stdout).is_empty(), "{maude_stdout}");
     assert_eq!(verdicts(&maude_stdout), verdicts(&native_stdout));
 }
+
+/// The wellformedness block of a load-only run on `backend`.
+fn wellformedness_block(fixture: &str, backend: &str) -> String {
+    let (stdout, _) = run_model(&common::fixture(fixture), backend, &[]);
+    let start = stdout
+        .find("/*\nWARNING: the following wellformedness checks failed!")
+        .or_else(|| stdout.find("/* All wellformedness checks were successful. */"))
+        .unwrap_or_else(|| panic!("no wellformedness block: {stdout}"));
+    let end = start + stdout[start..].find("*/").unwrap() + 2;
+    stdout[start..end].to_owned()
+}
+
+/// The AC coherence check asks the algebra backend to match and normalize.
+/// Native and proved-only ask the Lean exports instead of Maude and print
+/// the warning that the Maude backend prints: on the marker theory, whose
+/// bare `merge(red, red) = red` does not apply inside a larger product, the
+/// oracle's warning naming the extension; with that extension written out,
+/// none.
+#[test]
+fn every_backend_prints_the_same_ac_coherence_warning() {
+    if !common::maude_available() {
+        return;
+    }
+    let extension = "\n    (red merge red) = red\n    \
+                     extension: (r merge red merge red) = (r merge red)\n*/";
+    for (fixture, warns) in [
+        ("native_ac_marker_trace.spthy", true),
+        ("native_ac_coherent_extension.spthy", false),
+    ] {
+        let reference = wellformedness_block(fixture, "maude");
+        assert_eq!(
+            reference.contains("AC Coherence Warning"),
+            warns,
+            "{reference}"
+        );
+        if warns {
+            assert!(reference.ends_with(extension), "{reference}");
+        }
+        for backend in ["native", "proved-only"] {
+            assert_eq!(
+                wellformedness_block(fixture, backend),
+                reference,
+                "{fixture} on {backend}"
+            );
+        }
+    }
+}

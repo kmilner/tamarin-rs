@@ -10,7 +10,7 @@
 //! `factReports` group, [`lemmas`] the lemma annotations and the
 //! `--prove`/`--lemma` arguments, [`formulas`] (with [`check_terms`]) the
 //! lemma and restriction formulas, [`mult`] the multiplication restriction,
-//! and [`equations`] the subterm-convergence warning.
+//! and [`equations`] the subterm-convergence and AC-coherence warnings.
 //!
 //! [`check_wellformedness`] is HS's `checkWellformedness`
 //! (Wellformedness.hs): one pass over the translated theory that
@@ -142,14 +142,14 @@ pub type WfReport = Vec<WfError>;
 /// (`checkTranslatedTheory`, TheoryLoader.hs), so `factReports`' two
 /// `inexistentActions` arms are unreachable and stay unported; the parameter
 /// is absent here.  HS's `SignatureWithMaude` argument reaches only
-/// `ruleVariantsReport`; every other check that needs the signature reads it
-/// off the theory (`get (sigpMaudeSig . thySignature) thy`,
-/// Wellformedness.hs), which is what
-/// `thy.signature` is here.
+/// `ruleVariantsReport` and `acCoherenceReport`; every other check that needs
+/// the signature reads it off the theory (`get (sigpMaudeSig . thySignature)
+/// thy`, Wellformedness.hs), which is what `thy.signature` is here.
 ///
-/// `ruleVariantsReport` (HS position 6) is the one check that needs a live
-/// Maude process, hence `maude`: the batch driver passes the handle it
-/// spawned for the file, and the web load path passes its load-time handle.
+/// `ruleVariantsReport` (HS position 6) and `acCoherenceReport` (appended
+/// after the list) are the checks that need the algebra backend, hence
+/// `maude`: the batch driver passes the handle it spawned for the file, and
+/// the web load path passes its load-time handle.
 pub fn check_wellformedness(thy: &Theory, maude: Option<&MaudeHandle>) -> WfReport {
     // WF reports are plain text even when the interactive caller is building
     // an HTML document. Keep that invariant at the pass boundary so every
@@ -167,6 +167,12 @@ pub fn check_wellformedness(thy: &Theory, maude: Option<&MaudeHandle>) -> WfRepo
     report.extend(mult::mult_restricted_report(thy));
     report.extend(rules::nat_well_sorted_report(thy));
     report.extend(equations::subterm_convergence_report(&thy.signature));
+    // HS appends `acCoherenceReport sig` after the list. It asks the
+    // signature's algebra backend, so it is absent without a handle, like
+    // `ruleVariantsReport`.
+    if let Some(maude) = maude {
+        report.extend(equations::ac_coherence_report(maude));
+    }
     report
 }
 
