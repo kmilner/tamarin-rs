@@ -919,22 +919,49 @@ pub(crate) fn render_signature(sig: &tamarin_term::maude_sig::MaudeSig) -> Strin
         out.push('\n');
     }
 
-    // equations: ...
-    let eqs = render_equations(sig);
-    if !eqs.is_empty() {
-        let key = if sig.eq_convergent {
-            "equations [convergent]:"
-        } else {
-            "equations:"
-        };
-        // HS uses `sep [hdr, nest 2 (punctuate comma ds)]` for the
-        // equations list — yields `hdr\n    eq1,\n    eq2,...` when
-        // multiple equations.
-        out.push_str(&sep_block_with_lead(key, &eqs));
-        out.push('\n');
+    // equations: ...  then  equations [convergent]: ...
+    // HS uses `sep [hdr, nest 2 (punctuate comma ds)]` for each equations
+    // list — yields `hdr\n    eq1,\n    eq2,...` when multiple equations.
+    let (plain, convergent) = split_equations(sig);
+    for (key, rules) in [
+        ("equations:", plain),
+        ("equations [convergent]:", convergent),
+    ] {
+        let eqs = render_equations(rules);
+        if !eqs.is_empty() {
+            out.push_str(&sep_block_with_lead(key, &eqs));
+            out.push('\n');
+        }
     }
 
     out
+}
+
+/// The rules HS `prettyMaudeSigExcept` (Term/Maude/Signature.hs) prints
+/// under `equations:` and under `equations [convergent]:`, in `S.toList`
+/// order. The marked rules get their own block only if the subterm check
+/// would otherwise warn about one of the remaining rules; otherwise a
+/// signature with marked rules prints all its rules as convergent.
+fn split_equations(
+    sig: &tamarin_term::maude_sig::MaudeSig,
+) -> (
+    Vec<&tamarin_term::subterm_rule::CtxtStRule>,
+    Vec<&tamarin_term::subterm_rule::CtxtStRule>,
+) {
+    let (marked, unmarked): (Vec<_>, Vec<_>) = sig
+        .st_rules
+        .iter()
+        .partition(|r| sig.st_rules_convergent.contains(*r));
+    if marked.is_empty() {
+        (unmarked, marked)
+    } else if unmarked
+        .iter()
+        .all(|r| tamarin_term::subterm_rule::is_subterm_convergent(r))
+    {
+        (Vec::new(), sig.st_rules.iter().collect())
+    } else {
+        (unmarked, marked)
+    }
 }
 
 /// Render the function symbol list: HS `prettyMaudeSigExcept` with an empty
@@ -1189,13 +1216,12 @@ mod function_typing_info_tests {
 /// `LNTerm` printed by [`pretty_nterm`], HS `prettyLNTerm = prettyNTerm`
 /// (LTerm.hs#prettyNTerm).
 fn render_equations(
-    sig: &tamarin_term::maude_sig::MaudeSig,
+    rules: Vec<&tamarin_term::subterm_rule::CtxtStRule>,
 ) -> Vec<(crate::pretty_hpj::Doc, crate::pretty_hpj::Doc)> {
-    let mut items = Vec::new();
-    for r in &sig.st_rules {
-        items.push((pretty_nterm(&r.lhs), pretty_nterm(&r.rhs.term)));
-    }
-    items
+    rules
+        .into_iter()
+        .map(|r| (pretty_nterm(&r.lhs), pretty_nterm(&r.rhs.term)))
+        .collect()
 }
 
 /// Format the `/* WARNING: ... */` or `/* All wellformedness checks

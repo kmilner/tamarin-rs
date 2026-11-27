@@ -140,7 +140,12 @@ pub struct MaudeSig {
     /// The subterm rewrite rules, each carrying the Ac/C-freeness of its LHS
     /// (see [`StRules`]).
     pub st_rules: StRules,
-    pub eq_convergent: bool,
+    /// The rules of `equations [convergent]:` blocks (HS
+    /// `stRulesConvergent`). They are exempt from the subterm-convergence
+    /// check, and the signature printer gives them their own block. A rule
+    /// can stay here after the pair exception removed it from `st_rules`,
+    /// so readers intersect the two.
+    pub st_rules_convergent: BTreeSet<CtxtStRule>,
     pub macro_names: BTreeSet<NoEqSym>,
     pub fun_syms: FunSig,
     pub irreducible_fun_syms: FunSig,
@@ -394,11 +399,8 @@ impl MaudeSig {
                 self.st_ac_fun_syms.insert(f);
             }
         }
-        // HS `<>` (Term/Maude/Signature.hs) rebuilds via
-        // `maudeSig (mempty {...})`, and `mempty` has `eqConvergent=False`,
-        // which `maudeSig` preserves.  So routing through
-        // the monoid RESETS eqConvergent to false; mirror that here.
-        self.eq_convergent = false;
+        // HS `<>` (Term/Maude/Signature.hs) unions `stRulesConvergent`
+        // with `mempty`'s empty set, so the marked rules are kept.
         self.refresh()
     }
 
@@ -497,11 +499,9 @@ impl MaudeSig {
     ///
     /// HS `addMacroSym funsym msig = msig <> mempty {macroNames=...}`
     /// (Term/Maude/Signature.hs) routes through the monoid `<>`, which
-    /// rebuilds from `mempty` (eqConvergent=False; preserved by
-    /// `maudeSig`) and so RESETS eqConvergent to false — match that.
+    /// unions `stRulesConvergent` and so keeps the marked rules.
     pub fn add_macro_sym(mut self, sym: NoEqSym) -> Self {
         self.macro_names.insert(sym);
-        self.eq_convergent = false;
         self.refresh()
     }
 
@@ -555,7 +555,11 @@ impl MaudeSig {
                 .union(&other.macro_names)
                 .copied()
                 .collect(),
-            eq_convergent: false,
+            st_rules_convergent: self
+                .st_rules_convergent
+                .union(&other.st_rules_convergent)
+                .cloned()
+                .collect(),
             fun_syms: BTreeSet::new(),
             irreducible_fun_syms: BTreeSet::new(),
             reducible_fun_syms: BTreeSet::new(),

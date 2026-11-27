@@ -367,7 +367,7 @@ pub(crate) mod imp {
         rule(&mut s, C0.build(vec![x.clone()]), C1.build(vec![x.clone()]));
         rule(&mut s, C1.build(vec![x.clone()]), C2.build(vec![x]));
         let mut s = s.refresh();
-        s.eq_convergent = true;
+        s.st_rules_convergent = s.st_rules.iter().cloned().collect();
         s
     }
 

@@ -15,8 +15,10 @@ use super::{underline_topic, WfError, WF_LINE_LENGTH, WF_RIBBON};
 
 /// Port of HS `checkEquationsSubtermConvergence` (Wellformedness.hs).
 ///
-/// HS works on `thyEquations thy = S.toList (stRules sig)` — the SIGNATURE's
-/// subterm-rule Set, NOT the parser-AST `equations:` blocks — and this
+/// HS works on `thyEquations thy = S.toList (stRules sig S.\\
+/// stRulesConvergent sig)` — the SIGNATURE's subterm-rule Set less the rules
+/// of `equations [convergent]:` blocks, NOT the parser-AST `equations:`
+/// blocks — and this
 /// function reproduces it byte-for-byte from the elaborated `MaudeSig` and
 /// the ported HughesPJ printer:
 ///
@@ -27,20 +29,14 @@ use super::{underline_topic, WfError, WF_LINE_LENGTH, WF_RIBBON};
 ///     (SubtermRule.hs), each side rendered via
 ///     `pretty_nterm` so a wide RHS wraps (HS `prettyTerm`'s `fsep` ppFun,
 ///     Term/Term.hs);
-///   * suppressed entirely when `eqConvergent (sig thy)` is set
-///     (`isUserMarkedConvergent`, Wellformedness.hs).
+///   * an equation with an AC symbol in its left-hand side is never subterm
+///     convergent ([`is_subterm_convergent`]).
 pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
-    // HS: `if not (isUserMarkedConvergent thy) then checkEqs else []`
-    // (Wellformedness.hs); `isUserMarkedConvergent thy = eqConvergent (sig thy)`.
-    if sig.eq_convergent {
-        return Vec::new();
-    }
-    // HS: `nonSubtermEquations = filterNonSubtermCtxtRule (thyEquations thy)`
-    // = filter (not . isSubtermConvergentCtxtRule) (S.toList (stRules sig)).
+    // HS: `nonSubtermEquations = filterNonSubtermCtxtRule (thyEquations thy)`.
     let non_conv: Vec<&CtxtStRule> = sig
         .st_rules
         .iter()
-        .filter(|r| !is_subterm_convergent(r))
+        .filter(|r| !sig.st_rules_convergent.contains(*r) && !is_subterm_convergent(r))
         .collect();
     if non_conv.is_empty() {
         return Vec::new();
@@ -89,3 +85,4 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
 
     vec![WfError::new("Subterm Convergence Warning", msg)]
 }
+

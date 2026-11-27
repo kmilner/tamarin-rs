@@ -45,22 +45,16 @@ fn wire_index_covers_every_emitted_signature_symbol() {
     }
 }
 
-/// HS `addFunSym`/`addMacroSym` route through the monoid `<>`
-/// (Term/Maude/Signature.hs), which rebuilds from `mempty`
-/// (eqConvergent=False) and so RESETS eqConvergent to false.
-///
-/// Probed against the real prover (v1.13.0): a `functions:` block placed
-/// AFTER an `equations [convergent]:` block prints `equations:` (the
-/// convergent flag is dropped), whereas `functions:` BEFORE keeps
-/// `equations [convergent]:`.  `add_ctxt_st_rule` must NOT reset, since
-/// elaborate.rs sets eq_convergent before the rule loop (mirroring the HS
-/// parser's explicit re-set AFTER `foldl addCtxtStRule`,
-/// Theory/Text/Parser/Signature.hs).
+/// HS `addFunSym`, `addMacroSym` and `addCtxtStRule` route through the
+/// monoid `<>` (Term/Maude/Signature.hs), which unions
+/// `stRulesConvergent`. So declaring a symbol or a rule after an
+/// `equations [convergent]:` block keeps the rules it marked, and merging two
+/// signatures keeps the marks of both.
 #[test]
-fn add_fun_sym_resets_eq_convergent() {
+fn signature_updates_keep_the_convergent_marks() {
     use crate::function_symbols::{Constructability, NoEqSym, Privacy};
-    let sig = MaudeSig {
-        eq_convergent: true,
+    let marked = || MaudeSig {
+        st_rules_convergent: BTreeSet::from([fst_dest_rule()]),
         ..MaudeSig::default()
     };
     let g = NoEqSym::new(
@@ -69,48 +63,27 @@ fn add_fun_sym_resets_eq_convergent() {
         Privacy::Public,
         Constructability::Constructor,
     );
-    let sig = sig.add_fun_sym(UserDefinedSym::NoEqUser(g));
-    assert!(
-        !sig.eq_convergent,
-        "add_fun_sym must reset eq_convergent (HS monoid <>)"
-    );
-}
-
-#[test]
-fn add_macro_sym_resets_eq_convergent() {
-    use crate::function_symbols::{Constructability, NoEqSym, Privacy};
-    let sig = MaudeSig {
-        eq_convergent: true,
-        ..MaudeSig::default()
-    };
     let m = NoEqSym::new(
         b"m".to_vec(),
         1,
         Privacy::Private,
         Constructability::Destructor,
     );
-    let sig = sig.add_macro_sym(m);
-    assert!(
-        !sig.eq_convergent,
-        "add_macro_sym must reset eq_convergent (HS monoid <>)"
-    );
-}
-
-/// `add_ctxt_st_rule` must PRESERVE eq_convergent (no reset), because the
-/// Rust elaborator sets eq_convergent BEFORE the add_ctxt_st_rule loop
-/// (elaborate.rs's `TheoryItem::Equations` arm), then refreshes — matching
-/// the printed `equations [convergent]:` for the normal
-/// functions-before-equations corpus ordering.
-#[test]
-fn add_ctxt_st_rule_preserves_eq_convergent() {
-    let sig = MaudeSig {
-        eq_convergent: true,
+    let expected = BTreeSet::from([fst_dest_rule()]);
+    let sig = marked().add_fun_sym(UserDefinedSym::NoEqUser(g));
+    assert_eq!(sig.st_rules_convergent, expected);
+    let sig = marked().add_macro_sym(m);
+    assert_eq!(sig.st_rules_convergent, expected);
+    let sig = marked().add_ctxt_st_rule(snd_dest_rule());
+    assert_eq!(sig.st_rules_convergent, expected);
+    let other = MaudeSig {
+        st_rules_convergent: BTreeSet::from([snd_dest_rule()]),
         ..MaudeSig::default()
     };
-    let sig = sig.add_ctxt_st_rule(fst_dest_rule());
-    assert!(
-        sig.eq_convergent,
-        "add_ctxt_st_rule must NOT reset eq_convergent"
+    let sig = marked().merge(other);
+    assert_eq!(
+        sig.st_rules_convergent,
+        BTreeSet::from([fst_dest_rule(), snd_dest_rule()])
     );
 }
 

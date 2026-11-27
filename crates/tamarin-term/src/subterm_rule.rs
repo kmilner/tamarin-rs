@@ -189,13 +189,26 @@ pub fn rrule_to_ctxt_st_rule(rule: &RRule<LNTerm>) -> Option<CtxtStRule> {
 }
 
 /// `isSubtermConvergentCtxtRule`: RHS is constant or appears as a subterm
-/// of LHS.
+/// of LHS, and the LHS has no AC symbol. Modulo AC the subterm criterion
+/// guarantees neither convergence nor the finite variant property, e.g. for
+/// `f(x,x) = x`, `f(a,b) = c`, or `g(f(x,y)) = x` with an AC symbol `f`.
 pub fn is_subterm_convergent(rule: &CtxtStRule) -> bool {
+    if has_ac(&rule.lhs) {
+        return false;
+    }
     let rhs = &rule.rhs.term;
     if frees(rhs).is_empty() {
         return true;
     }
     !find_subterm(&rule.lhs, rhs).is_empty()
+}
+
+/// HS `hasAC` (SubtermRule.hs): an AC symbol occurs in the term.
+fn has_ac(t: &LNTerm) -> bool {
+    match t {
+        Term::Lit(_) => false,
+        Term::App(f, args) => f.is_ac() || args.iter().any(has_ac),
+    }
 }
 
 #[cfg(test)]

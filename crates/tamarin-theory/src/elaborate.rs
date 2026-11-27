@@ -448,9 +448,11 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
             // Convert each LHS=RHS pair to a CtxtStRule via
             // `rrule_to_ctxt_st_rule` and install it on the MaudeSig
             // so Maude sees the rewrite rule in its `fmod MSG ...`
-            // module.  Convergent flag is stored as informational.
+            // module. HS `equations` (Theory/Text/Parser/Signature.hs) adds
+            // the rules of an `equations [convergent]:` block to
+            // `stRulesConvergent` as well, which exempts them, and only them,
+            // from the subterm-convergence check.
             let mut s = std::mem::take(&mut out.signature);
-            s.eq_convergent = *convergent;
             for eq in eqs {
                 // Haskell's `equation` parser hard-fails with
                 // "Not a correct equation: ..." when an LHS=RHS pair
@@ -465,7 +467,12 @@ fn maude_sig_step(item: &p::TheoryItem, out: &mut Theory) -> Result<Vec<LNMacro>
                 };
                 let rrule = tamarin_term::rewriting::RRule::new(l, r);
                 match tamarin_term::subterm_rule::rrule_to_ctxt_st_rule(&rrule) {
-                    Some(ctxt) => s = s.add_ctxt_st_rule(ctxt),
+                    Some(ctxt) => {
+                        if *convergent {
+                            s.st_rules_convergent.insert(ctxt.clone());
+                        }
+                        s = s.add_ctxt_st_rule(ctxt);
+                    }
                     None => {
                         return Err(ElabError {
                             message: "Not a correct equation".to_string(),
