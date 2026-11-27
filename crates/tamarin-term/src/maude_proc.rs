@@ -1026,7 +1026,7 @@ const MAUDE_VARIANTS_WORK_DEFAULT: u64 = 1 << 24;
 pub const NATIVE_VARIANTS_WORK: &str = "TAM_RS_NATIVE_VARIANTS_WORK";
 
 /// The bound without [`NATIVE_VARIANTS_WORK`]. On `f(s(x)) = s(f(x))`, which
-/// lacks the finite variant property, the search gives up after about 11 s.
+/// lacks the finite variant property, the search gives up after 12 s.
 #[cfg(feature = "lean-unification")]
 const NATIVE_VARIANTS_WORK_DEFAULT: u64 = 1 << 16;
 

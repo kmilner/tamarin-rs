@@ -1125,6 +1125,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_VARIANT_CHECK_WORK=<n>` | proved-only: work bound of the variant certificate checker (default 65536, `0` for none); see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_WORK=<n>` | proved-only: work bound of one interruptible Lean search, in questions asked (default 16777216, `0` for none); see "Search budget" |
 | `TAM_RS_MAUDE_VARIANTS_WORK=<n>` | native: work bound of one call of the generator of Maude's variant listings, in questions asked (default 16777216, `0` for none); past it native's own route answers |
+| `TAM_RS_NATIVE_VARIANTS_WORK=<n>` | native and proved-only: work bound of native's own variant search on a table the certifier did not accept, in narrowing sites (default 65536, `0` for none); past it the run fails with "variant computation did not finish"; see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` | proved-only: print to stderr every interruptible Lean call that asked at least `n` questions |
 | `TAM_SATURATION_LIMIT=<n>` | source-saturation step cap; outranks the CLI `-s=` |
 | `TAM_PROVE_DEADLINE_MS=<n>` | per-search wall-clock cap (co-operative) |
@@ -1224,6 +1225,35 @@ families of the regression queries (up to 96 members) need fewer than 4000
 sites. Regressions: `folding_proposes_the_variants_no_specialised_solver_covers`
 (`tamarin-term`) and `folded_rule_variants_prove_the_traces_without_maude`
 (`tamarin-prover`).
+
+On a table the certifier did not accept, a sorted query that neither a
+specialised solver nor the bounded narrowing search answers gets its family
+from the same folding proposer, on the theory author's premise that the
+equations are convergent and have the finite variant property
+(`solver fold (theory premise)`; `general_export=` in `[VARIANT_ROUTES]`).
+Without that property the search does not end, so it runs under a bound on
+its narrowing sites that starts at 8192 and grows fourfold up to
+`TAM_RS_NATIVE_VARIANTS_WORK` (default 65536, `0` for none), and under the
+search bound above. A search that does not finish within them fails the
+session with "variant computation did not finish for T: ... The equational
+theory may lack the finite variant property"; a family the checker rejects
+fails it with "The equations may not be convergent or AC-coherent". On
+`f(s(x)) = s(f(x))`, whose `f(x)` has the variants `s(f(y))`, `s(s(f(y)))`,
+..., the calls take 0.4 s, 2.7 s and 8.8 s (release build) before the session
+fails. On native the generator of Maude's listings runs first and gives up
+only at its own bound: on that theory it asks 1000 questions in 10 ms and
+100000 in 1.2 s, and had not reached 2^24 after 400 s, so a theory without
+the finite variant property still takes native that long to stop. The
+corpus never takes this route (`general_export=0` and `checked_export=0` over
+all 449 theories on native and proved-only). A kind-level query, and a table
+outside the folding search, still go to the general export
+(`tamarin_general_variants`, `solver general_export`), which has no work
+bound and cannot be interrupted. Regressions:
+`variants_without_a_finite_family_stop_the_run_with_an_error`
+(`tamarin-prover/tests/native_backend.rs`) and
+`ac_idempotence_variants_prove_what_maude_proves`
+(`tamarin-prover/tests/lean_unification.rs`), on whose idempotence equations
+one call of the general export did not return within two minutes.
 
 ### Search budget
 

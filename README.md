@@ -100,6 +100,20 @@ as every Maude run does, and says so once per theory on stderr:
 The line never appears on the Maude backend, which has no certifier, and
 `--quiet` drops it. Standard output is the same with and without it.
 
+On such a table, a variant query that no specialised solver answers goes to
+a folding search that relies on the author's word that the equations also
+have the finite variant property. Without that property no complete set of
+variants exists and the search would never end. Native and proved-only
+therefore stop it after 65536 narrowing sites (12 s on `f(s(x)) = s(f(x))`;
+`TAM_RS_NATIVE_VARIANTS_WORK` sets the bound, `0` removes it). The run then
+fails with an error that names the term and says that variant computation
+did not finish. No incomplete set of variants is used, and Maude is not
+asked. On native the generator of Maude's listings runs first, under its own
+bound (`TAM_RS_MAUDE_VARIANTS_WORK`), and on such a theory it can take far
+longer than that to give up: on `f(s(x)) = s(f(x))` it had not given up
+after 400 s. On the Maude backend, Maude's variant computation does not
+return on such a theory.
+
 The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
 in [`patches/`](patches/README.md)) names each equation that rewrites at an
 AC operator but does not apply when that operator has further arguments. Like
