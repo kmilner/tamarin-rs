@@ -497,14 +497,28 @@ fn guarded_simplify_table() {
     ];
     for (formula, known, otherwise, want) in rows {
         let val = |at: &Atom<LNTerm>| {
-            known
-                .iter()
-                .find(|(a, b, _)| *at == bvar_to_lvar(&eq_atom(a, b)))
-                .map(|(_, _, v)| *v)
-                .or(otherwise)
+            Ok::<_, ()>(
+                known
+                    .iter()
+                    .find(|(a, b, _)| *at == bvar_to_lvar(&eq_atom(a, b)))
+                    .map(|(_, _, v)| *v)
+                    .or(otherwise),
+            )
         };
-        assert_eq!(simplify_guarded_with(&formula, &val), want, "{formula:?}");
+        assert_eq!(
+            simplify_guarded_with(&formula, &val),
+            Ok(want),
+            "{formula:?}"
+        );
     }
+    let formula = universal(&[], &[("a", "b"), ("c", "d")]);
+    let first = bvar_to_lvar(&eq_atom("a", "b"));
+    let val = |at: &Atom<LNTerm>| {
+        (*at == first)
+            .then_some(Some(false))
+            .ok_or("unexpected valuation")
+    };
+    assert_eq!(simplify_guarded_with(&formula, &val), Ok(gtrue()));
 }
 
 // =========================================================================
