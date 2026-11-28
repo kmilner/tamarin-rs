@@ -39,10 +39,44 @@ pub(crate) enum VariantsReply {
     /// Maude's variants, in Maude's order, as its reply parses.
     Variants(Vec<MSubst>),
     /// The search gave up: it ran out of fuel or of its work bound, or a
-    /// variant does not fit in words.
-    GaveUp,
+    /// variant does not fit in words. The contract export says why
+    /// ([`proved_maude_variants`]); the generator does not (`None`).
+    GaveUp(Option<GaveUp>),
     /// A term is outside the theory's operators.
     Unencodable,
+}
+
+/// Why the contract export gave up: the reason word `r` of its reply
+/// `#[3, r]`. It is advice, which no statement of the export specifies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GaveUp {
+    /// The search ran out of its fuel or its work bound (`1`). The generator
+    /// runs the same search with the same bounds and runs out too.
+    Exhausted,
+    /// The module's equations are not AC-coherent, or an observation has a
+    /// kind-level product of an operator at the top of a left side (`2`).
+    Incoherent,
+    /// The module's equations and the table's rules are not instances of
+    /// each other (`3`).
+    Rules,
+    /// A structural check of the module, the search or its family failed
+    /// (`4`).
+    Check,
+    /// Anything else (`5`).
+    Other,
+}
+
+impl GaveUp {
+    fn of_word(word: u64) -> Result<Self, Error> {
+        Ok(match word {
+            1 => Self::Exhausted,
+            2 => Self::Incoherent,
+            3 => Self::Rules,
+            4 => Self::Check,
+            5 => Self::Other,
+            _ => return Err(Error::InvalidStatus(255)),
+        })
+    }
 }
 
 /// The equations of the module of `sig` in the order the module text lists
@@ -132,13 +166,13 @@ pub(crate) fn maude_variants(
         reply_words(&MatchRows::new(raw)?).map(Some)
     })?;
     let Some(words) = words else {
-        return Ok(VariantsReply::GaveUp);
+        return Ok(VariantsReply::GaveUp(None));
     };
     match rows_of(&words).next() {
         Some(Some([1])) => Ok(VariantsReply::Variants(read_unifiers(
             theory, &words, &scope,
         )?)),
-        Some(Some([3])) => Ok(VariantsReply::GaveUp),
+        Some(Some([3])) => Ok(VariantsReply::GaveUp(None)),
         // 0 is a malformed request, which the rows above never are.
         Some(Some([status])) => Err(Error::InvalidStatus(*status as u8)),
         _ => Err(Error::InvalidStatus(255)),
@@ -167,6 +201,9 @@ const VARIANT_VARIABLES: u64 = 1 << 63;
 /// only a name could mean one thing in the table and another in the request:
 /// a table that has a name is [`VariantsReply::Unencodable`] here, as is a
 /// term outside the theory.
+///
+/// A give-up says why ([`GaveUp`]); a call stopped by its work bound gave
+/// up for [`GaveUp::Exhausted`].
 pub(crate) fn proved_maude_variants(
     table: &ReductionTable,
     ranks: &MaudeRanks,
@@ -251,7 +288,7 @@ pub(crate) fn proved_maude_variants(
         reply_words(&MatchRows::new(raw)?).map(Some)
     })?;
     let Some(words) = words else {
-        return Ok(VariantsReply::GaveUp);
+        return Ok(VariantsReply::GaveUp(Some(GaveUp::Exhausted)));
     };
     let mut reply = rows_of(&words);
     match reply.next() {
@@ -269,7 +306,7 @@ pub(crate) fn proved_maude_variants(
                 .collect();
             read_family(theory, &nodes, reply, &scope).map(VariantsReply::Variants)
         }
-        Some(Some([3])) => Ok(VariantsReply::GaveUp),
+        Some(Some(&[3, reason])) => Ok(VariantsReply::GaveUp(Some(GaveUp::of_word(reason)?))),
         // 0 is a malformed request, which the rows above never are.
         Some(Some([status])) => Err(Error::InvalidStatus(*status as u8)),
         _ => Err(Error::InvalidStatus(255)),
@@ -450,10 +487,15 @@ mod tests {
             proved_maude_variants(&table, &ranks, &equations, &query, 1 << 20, 0),
             Ok(reply)
         );
-        // Out of fuel, the contract export gives up.
+        // Out of fuel, the contract export gives up, and says so; so does
+        // its search out of work.
         assert_eq!(
             proved_maude_variants(&table, &ranks, &equations, &query, 1, 0),
-            Ok(VariantsReply::GaveUp)
+            Ok(VariantsReply::GaveUp(Some(GaveUp::Exhausted)))
+        );
+        assert_eq!(
+            proved_maude_variants(&table, &ranks, &equations, &query, 1 << 20, 1),
+            Ok(VariantsReply::GaveUp(Some(GaveUp::Exhausted)))
         );
         let foreign = app(FunSym::NoEq(pmult_sym()), vec![var(0), var(1)]);
         assert_eq!(

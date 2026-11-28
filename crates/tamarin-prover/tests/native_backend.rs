@@ -689,10 +689,12 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// interrupt, and the run did not return. Now the search stops at its bound
 /// (here a small one) and the run fails with an error that names the term
 /// and points at the equations, without using an incomplete family or
-/// asking Maude. On native the contract export of Maude's listings and then
-/// the generator give up first, when their fuel (here a small one, and no
-/// bound on their questions) runs out of layers. The Subterm Convergence warning that the error points at is
-/// printed on stderr before it, and nothing reaches stdout.
+/// asking Maude. On native the contract export of Maude's listings gives up
+/// first, when its fuel (here a small one, and no bound on its questions)
+/// runs out of layers, and says so; the generator, which would run the same
+/// search to the same end, is not asked. The Subterm Convergence warning
+/// that the error points at is printed on stderr before it, and nothing
+/// reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn variants_without_a_finite_family_stop_the_run_with_an_error() {
@@ -723,18 +725,17 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
             assert!(stderr.contains(part), "{backend}: {stderr}");
         }
         let all = String::from_utf8_lossy(&output.stderr);
-        // On native the contract export of Maude's listings gives up, and
-        // then the generator, each when its fuel runs out.
-        for listing in [
-            "[variants] proved Maude listing: GaveUp",
-            "[variants] Maude's listing: GaveUp",
-        ] {
-            assert_eq!(
-                all.contains(listing),
-                backend == "native",
-                "{backend}: {all}"
-            );
-        }
+        // On native the contract export of Maude's listings gives up when
+        // its fuel runs out, and the generator is not asked.
+        assert_eq!(
+            all.contains("[variants] proved Maude listing: GaveUp(Some(Exhausted))"),
+            backend == "native",
+            "{backend}: {all}"
+        );
+        assert!(
+            !all.contains("[variants] Maude's listing"),
+            "{backend}: {all}"
+        );
         let warning = all
             .find(SUBTERM_WARNING)
             .unwrap_or_else(|| panic!("{backend}: {all}"));

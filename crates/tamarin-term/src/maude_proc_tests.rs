@@ -1964,23 +1964,50 @@ mod maude_listing {
         h.check_backend_status().unwrap();
     }
 
+    /// Out of work, the contract export's search gives up and says so. The
+    /// generator, which would run the same search under the same bound, is
+    /// not asked; native's own route answers.
     #[test]
-    fn a_listing_both_give_up_on_is_answered_by_natives_own_route() {
+    fn a_listing_whose_search_runs_out_is_answered_by_natives_own_route() {
         let reference = start(AlgebraBackend::ProvedOnly)
             .variants(&projection())
             .unwrap();
         let mut h = start(AlgebraBackend::Native);
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 1, 0, 1, 0, 0]);
+        assert_eq!(counts(&h), [0, 1, 0, 0, 0, 0]);
+        let exhausted = || {
+            h.caches
+                .stats
+                .maude_variants_proved_gave_up_exhausted
+                .load(Ordering::Relaxed)
+        };
+        assert_eq!(exhausted(), 1);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             0
         );
         assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
-        // The give-ups are kept for the session.
+        // The give-up is kept for the session.
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 2, 0, 2, 0, 0]);
+        assert_eq!(counts(&h), [0, 2, 0, 0, 0, 0]);
+        assert_eq!(exhausted(), 2);
+        h.check_backend_status().unwrap();
+    }
+
+    /// Asked directly, the generator gives up out of work too, and native's
+    /// own route answers.
+    #[test]
+    fn a_listing_the_generator_gives_up_on_is_answered_by_natives_own_route() {
+        let reference = start(AlgebraBackend::ProvedOnly)
+            .variants(&projection())
+            .unwrap();
+        let mut h = generator();
+        h.set_maude_variants_work(1);
+        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        assert_eq!(counts(&h), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        assert_eq!(counts(&h), [0, 0, 0, 2, 0, 0]);
         h.check_backend_status().unwrap();
     }
 

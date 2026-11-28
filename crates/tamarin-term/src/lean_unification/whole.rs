@@ -8,7 +8,7 @@ mod maude_unify;
 pub(crate) use maude_unify::{maude_unify, PortReply};
 mod maude_variants;
 pub(crate) use maude_variants::{
-    maude_variants, module_equations, proved_maude_variants, VariantsReply,
+    maude_variants, module_equations, proved_maude_variants, GaveUp, VariantsReply,
 };
 mod packed;
 pub(crate) use packed::{unpack_conjunction, Conjunction};
