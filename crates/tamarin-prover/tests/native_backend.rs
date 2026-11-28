@@ -49,6 +49,8 @@ impl Fixture {
             .env_remove("TAM_RS_VARIANT_CHECK_WORK")
             .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
+            .env_remove("TAM_RS_MAUDE_VARIANTS_FUEL")
+            .env_remove("TAM_DBG_VARIANTS")
             .env_remove("TAM_RS_VERIFY_REDUCE_NF");
         cmd
     }
@@ -633,7 +635,9 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// interrupt, and the run did not return. Now the search stops at its bound
 /// (here a small one) and the run fails with an error that names the term
 /// and points at the equations, without using an incomplete family or
-/// asking Maude. On native the generator of Maude's listings gives up first.
+/// asking Maude. On native the generator of Maude's listings gives up first,
+/// when its fuel (here a small one, and no bound on its questions) runs out
+/// of layers.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn variants_without_a_finite_family_stop_the_run_with_an_error() {
@@ -642,7 +646,9 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
         let output = fixture
             .command_on(backend)
             .env("TAM_RS_NATIVE_VARIANTS_WORK", "8192")
-            .env("TAM_RS_MAUDE_VARIANTS_WORK", "1000")
+            .env("TAM_RS_MAUDE_VARIANTS_FUEL", "64")
+            .env("TAM_RS_MAUDE_VARIANTS_WORK", "0")
+            .env("TAM_DBG_VARIANTS", "1")
             .arg(fixture.dir.join("input.spthy"))
             .output()
             .unwrap();
@@ -652,6 +658,7 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
         );
         let (code, stdout, stderr) = outcome(&output);
         assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+        assert!(output.stdout.is_empty(), "{backend}: {stdout}");
         for part in [
             "variant computation did not finish for LIST(x, f(x), f(x)): the search did not \
              finish within 8192 narrowing sites (TAM_RS_NATIVE_VARIANTS_WORK sets the bound",
@@ -660,6 +667,12 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
         ] {
             assert!(stderr.contains(part), "{backend}: {stderr}");
         }
+        let all = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            all.contains("[variants] Maude's listing: GaveUp"),
+            backend == "native",
+            "{backend}: {all}"
+        );
     }
 }
 

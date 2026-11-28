@@ -1125,6 +1125,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_VARIANT_CHECK_WORK=<n>` | proved-only: work bound of the variant certificate checker (default 65536, `0` for none); see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_WORK=<n>` | proved-only: work bound of one interruptible Lean search, in questions asked (default 16777216, `0` for none); see "Search budget" |
 | `TAM_RS_MAUDE_VARIANTS_WORK=<n>` | native: work bound of one call of the generator of Maude's variant listings, in questions asked (default 16777216, `0` for none); past it native's own route answers |
+| `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` | native: fuel of one call of the generator of Maude's variant listings, a bound on its narrowing layers and on the depth of its recursions (default 1024, `0` for 2^20); past it native's own route answers; see "Variant check budget" |
 | `TAM_RS_NATIVE_VARIANTS_WORK=<n>` | native and proved-only: work bound of native's own variant search on a table the certifier did not accept, in narrowing sites (default 65536, `0` for none); past it the run fails with "variant computation did not finish"; see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` | proved-only: print to stderr every interruptible Lean call that asked at least `n` questions |
 | `TAM_SATURATION_LIMIT=<n>` | source-saturation step cap; outranks the CLI `-s=` |
@@ -1240,10 +1241,19 @@ theory may lack the finite variant property"; a family the checker rejects
 fails it with "The equations may not be convergent or AC-coherent". On
 `f(s(x)) = s(f(x))`, whose `f(x)` has the variants `s(f(y))`, `s(s(f(y)))`,
 ..., the calls take 0.4 s, 2.7 s and 8.8 s (release build) before the session
-fails. On native the generator of Maude's listings runs first and gives up
-only at its own bound: on that theory it asks 1000 questions in 10 ms and
-100000 in 1.2 s, and had not reached 2^24 after 400 s, so a theory without
-the finite variant property still takes native that long to stop. The
+fails. On native the generator of Maude's listings runs first. Its question
+bound (`TAM_RS_MAUDE_VARIANTS_WORK`) does not bound its time on such a
+theory, where each question takes longer than the one before: it asks 100000
+in 1.4 s, 400000 in 11 s, 2000000 in 114 s, and had not reached 2^24 after
+400 s, while the heaviest request of the corpus (idbased/BP_IBS_2, 320
+variants) asks 2551034. Its fuel bounds the number of narrowing layers, one
+per variant `s(...(f(y)))` here, and the depth of every recursion of the
+search: with `TAM_RS_MAUDE_VARIANTS_FUEL` at its default of 1024 it gives up
+after 17 s (534000 questions; 512 takes 2 s, 2048 takes 122 s), and the run
+fails after 28 s in all. Fuel 48 keeps every listing of idbased/BP_IBS_2,
+sp14/group_joux, sp14/TAK1 and sp14/Joux and their output; at 32 the first
+two have listings that give up (2 and 5), at 16 sp14/TAK1 too, and at 8
+sp14/Joux, so the default leaves a margin of more than 21. The
 corpus never takes this route (`general_export=0` and `checked_export=0` over
 all 449 theories on native and proved-only). A kind-level query, and a table
 outside the folding search, still go to the general export
@@ -1373,8 +1383,9 @@ equations in the order the module text writes them
 into the form of a parsed Maude reply and decodes it with the Maude backend's
 own code (`MaudeHandle::variants_as_maude`). The family is used only once
 `tamarin_theory_variant_check` accepted it. Where the generator gives up
-(its fuel, or `TAM_RS_MAUDE_VARIANTS_WORK`, default 2^24 questions, `0` for
-no bound), the checker refuses its family, or a term is outside the theory,
+(`TAM_RS_MAUDE_VARIANTS_FUEL`, default 1024 layers, or
+`TAM_RS_MAUDE_VARIANTS_WORK`, default 2^24 questions, `0` for no bound), the
+checker refuses its family, or a term is outside the theory,
 native's own route answers, as on proved-only, and the session goes on;
 the verdict is kept for the session by the command's bytes. In
 `TAM_MAUDE_CACHE_STATS=1`, `maude_variants=`, `maude_variants_gave_up=`,

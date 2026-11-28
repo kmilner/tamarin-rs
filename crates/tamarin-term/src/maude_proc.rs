@@ -901,6 +901,9 @@ struct Reference {
     /// listings, past which native answers by its own route. See
     /// [`MAUDE_VARIANTS_WORK`].
     maude_variants_work: u64,
+    /// The fuel of one call of the generator of Maude's variant listings.
+    /// See [`MAUDE_VARIANTS_FUEL`].
+    maude_variants_fuel: u64,
     /// The narrowing sites native's own variant search may visit on a table
     /// the certifier did not accept. See [`NATIVE_VARIANTS_WORK`].
     native_variants_work: u64,
@@ -923,6 +926,7 @@ impl Default for Reference {
             variant_check_search: VARIANT_CHECK_SEARCH_DEFAULT,
             search_work: SEARCH_WORK_DEFAULT,
             maude_variants_work: MAUDE_VARIANTS_WORK_DEFAULT,
+            maude_variants_fuel: MAUDE_VARIANTS_FUEL_DEFAULT,
             native_variants_work: NATIVE_VARIANTS_WORK_DEFAULT,
             #[cfg(test)]
             tamper_variants: None,
@@ -999,13 +1003,39 @@ const SEARCH_WORK_DEFAULT: u64 = 1 << 24;
 /// every unifier and inside its matcher and its reductions whether to go
 /// on. A call that asks more than this number of times gives up, and native
 /// answers the request by its own route, as it does when the generator runs
-/// out of fuel or the checker refuses its family. The count is a function
-/// of the request alone, so the bound is deterministic.
+/// out of fuel ([`MAUDE_VARIANTS_FUEL`]) or the checker refuses its family.
+/// The count is a function of the request alone, so the bound is
+/// deterministic. The questions do not bound the time of a call: on a
+/// theory without the finite variant property each one takes longer than
+/// the one before, and the fuel stops such a call first.
 pub const MAUDE_VARIANTS_WORK: &str = "TAM_RS_MAUDE_VARIANTS_WORK";
 
 /// The bound without [`MAUDE_VARIANTS_WORK`].
 #[cfg(feature = "lean-unification")]
 const MAUDE_VARIANTS_WORK_DEFAULT: u64 = 1 << 24;
+
+/// `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` sets the fuel of one call of the
+/// generator of Maude's variant listings on native: a bound on its number of
+/// narrowing layers and on the depth of every recursion in it (its
+/// reductions, unifications and matches). `0` lifts it to the fuel of the
+/// port of Maude's unification ([`MAUDE_PORT_FUEL`], 2^20), so that only
+/// [`MAUDE_VARIANTS_WORK`] stops the call.
+///
+/// A call that runs out of fuel gives up, and native answers the request by
+/// its own route. Without the finite variant property the layers do not
+/// end, and each costs more than the one before, so it is the fuel that
+/// bounds the time such a call takes. The bound is a function of the request
+/// alone, so it is deterministic.
+pub const MAUDE_VARIANTS_FUEL: &str = "TAM_RS_MAUDE_VARIANTS_FUEL";
+
+/// The fuel without [`MAUDE_VARIANTS_FUEL`]. On `f(s(x)) = s(f(x))`, which
+/// lacks the finite variant property, the generator gives up after 17 s
+/// (534,000 questions); fuel 512 takes 2 s and 2048 takes 122 s. The
+/// heaviest requests of the corpus (idbased/BP_IBS_2, sp14/group_joux) need
+/// more than 32 and at most 48, sp14/TAK1 at most 32 and sp14/Joux at most
+/// 16.
+#[cfg(feature = "lean-unification")]
+const MAUDE_VARIANTS_FUEL_DEFAULT: u64 = 1 << 10;
 
 /// `TAM_RS_NATIVE_VARIANTS_WORK=<n>` sets the work bound of native's own
 /// variant search on a table the certifier did not accept, in narrowing
@@ -1093,6 +1123,18 @@ impl Reference {
                     "{MAUDE_VARIANTS_WORK}: expected a number of search steps, got {value:?}"
                 ))
             })?;
+        }
+        if let Some(value) = std::env::var_os(MAUDE_VARIANTS_FUEL) {
+            let value = value.to_string_lossy();
+            selected.maude_variants_fuel = match value.parse() {
+                Ok(0) => MAUDE_PORT_FUEL,
+                Ok(fuel) => fuel,
+                Err(_) => {
+                    return Err(MaudeError::Other(format!(
+                        "{MAUDE_VARIANTS_FUEL}: expected a number of layers, got {value:?}"
+                    )))
+                }
+            };
         }
         if let Some(value) = std::env::var_os(NATIVE_VARIANTS_WORK) {
             let value = value.to_string_lossy();
@@ -4151,7 +4193,7 @@ impl MaudeHandle {
                     self.maude_ranks(),
                     equations,
                     &mt,
-                    MAUDE_PORT_FUEL,
+                    self.reference.maude_variants_fuel,
                     self.reference.maude_variants_work,
                 )
                 .map_err(|e| self.lean_error(e))?;

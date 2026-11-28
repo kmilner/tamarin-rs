@@ -108,11 +108,11 @@ therefore stop it after 65536 narrowing sites (12 s on `f(s(x)) = s(f(x))`;
 `TAM_RS_NATIVE_VARIANTS_WORK` sets the bound, `0` removes it). The run then
 fails with an error that names the term and says that variant computation
 did not finish. No incomplete set of variants is used, and Maude is not
-asked. On native the generator of Maude's listings runs first, under its own
-bound (`TAM_RS_MAUDE_VARIANTS_WORK`), and on such a theory it can take far
-longer than that to give up: on `f(s(x)) = s(f(x))` it had not given up
-after 400 s. On the Maude backend, Maude's variant computation does not
-return on such a theory.
+asked. On native the generator of Maude's listings runs first and gives
+up after 1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
+`f(s(x)) = s(f(x))`, so native fails there after 28 s. The heaviest variant
+queries of the regression corpus need at most 48 layers. On the Maude
+backend, Maude's variant computation does not return on such a theory.
 
 The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
 in [`patches/`](patches/README.md)) names each equation that rewrites at an
