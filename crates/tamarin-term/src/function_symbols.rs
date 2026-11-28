@@ -113,21 +113,9 @@ impl std::fmt::Debug for NoEqSym {
 // `FunSym` derive their `Ord` from these, and `BTreeSet` iteration order
 // reaches the emitted Maude module text and the pretty-printed signature.
 //
-// The name comparison carries a pointer fast-path.  `name` is interned
-// (`intern_bytes`), so equal content ⇒ equal pointer; therefore an `as_ptr()`
-// match is true exactly on the common same-symbol path and lets us skip the
-// byte `memcmp` that dominated `FunSig::contains` and term comparison in the
-// proof search.  Correctness does NOT depend on the interning invariant: equal
-// data pointers always imply equal content (same allocation), and on a pointer
-// MISmatch we fall back to the full byte comparison — so the boolean/total-order
-// is identical to a derived, content-based one.
-//
-// `Hash` is generated here rather than `derive`d so that it sits alongside the
-// manual `PartialEq`/`Ord` without tripping `clippy::derived_hash_with_manual_eq`
-// (a correctness lint: a derived `Hash` next to a hand-written `Eq` risks the
-// `a == b ⇒ hash(a) == hash(b)` invariant being violated).  Here both are
-// content-based — the `Eq`/`Ord` pointer fast-path only ever returns early when
-// the contents are provably equal — so the invariant holds.
+// Interned names usually share a slice. Comparing both its address and its
+// length avoids a byte comparison on that path, while allowing callers to
+// supply any slice, including a prefix of another name.
 //
 // Each impl destructures `self` without `..`, so a new struct field fails to
 // compile until it is added to the invocation's field list below, which then
@@ -138,7 +126,7 @@ macro_rules! interned_name_sym_impls {
             #[inline]
             fn eq(&self, other: &Self) -> bool {
                 let $ty { $name, $($tail),+ } = self;
-                (std::ptr::eq($name.as_ptr(), other.$name.as_ptr()) || *$name == other.$name)
+                (std::ptr::eq(*$name, other.$name) || *$name == other.$name)
                     $(&& *$tail == other.$tail)+
             }
         }
@@ -156,7 +144,7 @@ macro_rules! interned_name_sym_impls {
             fn cmp(&self, other: &Self) -> std::cmp::Ordering {
                 let $ty { $name, $($tail),+ } = self;
                 // Only the name compare gains the ptr fast-path.
-                let name_ord = if std::ptr::eq($name.as_ptr(), other.$name.as_ptr()) {
+                let name_ord = if std::ptr::eq(*$name, other.$name) {
                     std::cmp::Ordering::Equal
                 } else {
                     $name.cmp(&other.$name)

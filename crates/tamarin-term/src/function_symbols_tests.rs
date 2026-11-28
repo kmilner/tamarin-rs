@@ -139,6 +139,16 @@ fn ac_fct_sym_ord_follows_the_haskell_tuple_field_chain() {
     );
     assert_eq!(base, same);
     assert_eq!(base.cmp(&same), std::cmp::Ordering::Equal);
+    let long = AcFctSym {
+        name: b"inv2",
+        ..base
+    };
+    let prefix = AcFctSym {
+        name: &long.name[..3],
+        ..long
+    };
+    assert_ne!(prefix, long);
+    assert!(prefix < long);
     // Each field breaks the tie only once every field before it is equal.
     assert!(
         base < sym(
