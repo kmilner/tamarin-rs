@@ -26,15 +26,14 @@
 
 use std::collections::BTreeSet;
 
-use tamarin_term::lterm::{BVar, LNTerm, LSort, LVar, Name};
-use tamarin_term::term::map_lits;
-use tamarin_term::vterm::{var_term, Lit, VTerm};
+use tamarin_term::lterm::{lift_free, BVar, LNTerm, LSort, LVar, Name};
+use tamarin_term::vterm::{var_term, VTerm};
 
 use tamarin_theory::atom::{map_atom, ProtoAtom, SyntacticSugar};
 use tamarin_theory::fact::{Fact, FactTag, Multiplicity};
 use tamarin_theory::formula::{map_atoms, ProtoFormula};
 use tamarin_theory::sapic::{
-    Process, ProcessCombinator, SapicAction, SapicFormula, SapicLVar, SapicTerm,
+    map_terms_action, map_terms_comb, Process, SapicAction, SapicFormula, SapicLVar, SapicTerm,
 };
 
 use crate::annotation::ProcessAnnotation;
@@ -123,12 +122,29 @@ fn report_map_terms(loc: Option<SapicTerm>, p: AnnProc) -> AnnProc {
         Process::Null(ann) => Process::Null(ann),
         Process::Action(ac, ann, body) => {
             let here = opt_loc(&loc, &ann);
-            let ac2 = report_map_terms_action(&here, ac);
+            // Report.hs leaves process-call arguments as written.
+            let ac2 = match &here {
+                Some(loc) if !matches!(ac, SapicAction::ProcessCall(..)) => map_terms_action(
+                    |t| subst_at(loc, t),
+                    |f| subst_formula(loc, f),
+                    Clone::clone,
+                    &ac,
+                ),
+                _ => ac,
+            };
             Process::Action(ac2, ann, Box::new(report_map_terms(here, *body)))
         }
         Process::Comb(c, ann, l, r) => {
             let here = opt_loc(&loc, &ann);
-            let c2 = report_map_terms_comb(&here, c);
+            let c2 = match &here {
+                Some(loc) => map_terms_comb(
+                    |t| subst_at(loc, t),
+                    |f| subst_formula(loc, f),
+                    Clone::clone,
+                    &c,
+                ),
+                None => c,
+            };
             Process::Comb(
                 c2,
                 ann,
@@ -139,109 +155,13 @@ fn report_map_terms(loc: Option<SapicTerm>, p: AnnProc) -> AnnProc {
     }
 }
 
-/// `reportMapTermsAction f loc ac` (Report.hs): apply `subst loc` to the
-/// terms of each action.  `New`, `Rep`, `ProcessCall` are identity.
-/// Upstream #922 also maps embedded MSR restriction formulas.
-fn report_map_terms_action(
-    loc: &Option<SapicTerm>,
-    ac: SapicAction<SapicLVar>,
-) -> SapicAction<SapicLVar> {
-    match ac {
-        SapicAction::New(v) => SapicAction::New(v),
-        SapicAction::Rep => SapicAction::Rep,
-        SapicAction::ProcessCall(name, args) => SapicAction::ProcessCall(name, args),
-        SapicAction::ChIn {
-            chan,
-            msg,
-            match_vars,
-        } => SapicAction::ChIn {
-            chan: chan.map(|t| subst(loc, &t)),
-            msg: subst(loc, &msg),
-            match_vars,
-        },
-        SapicAction::ChOut { chan, msg } => SapicAction::ChOut {
-            chan: chan.map(|t| subst(loc, &t)),
-            msg: subst(loc, &msg),
-        },
-        SapicAction::Insert(t1, t2) => SapicAction::Insert(subst(loc, &t1), subst(loc, &t2)),
-        SapicAction::Delete(t) => SapicAction::Delete(subst(loc, &t)),
-        SapicAction::Lock(t) => SapicAction::Lock(subst(loc, &t)),
-        SapicAction::Unlock(t) => SapicAction::Unlock(subst(loc, &t)),
-        SapicAction::Event(fa) => SapicAction::Event(map_fact_terms(loc, fa)),
-        SapicAction::Msr {
-            prems,
-            acts,
-            concs,
-            rest,
-            match_vars,
-        } => SapicAction::Msr {
-            prems: prems.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            acts: acts.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            concs: concs.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            rest: rest
-                .into_iter()
-                .map(|formula| subst_formula(loc, formula))
-                .collect(),
-            match_vars,
-        },
-    }
-}
-
-/// `reportMapTermsComb f loc c` (Report.hs): `CondEq`, `Let`, `Lookup`
-/// have their terms `subst`'d; upstream #922 maps formula terms in `Cond`.
-fn report_map_terms_comb(
-    loc: &Option<SapicTerm>,
-    c: ProcessCombinator<SapicLVar>,
-) -> ProcessCombinator<SapicLVar> {
-    match c {
-        ProcessCombinator::Cond(formula) => ProcessCombinator::Cond(subst_formula(loc, formula)),
-        ProcessCombinator::CondEq(t1, t2) => {
-            ProcessCombinator::CondEq(subst(loc, &t1), subst(loc, &t2))
-        }
-        ProcessCombinator::Let {
-            left,
-            right,
-            match_vars,
-        } => ProcessCombinator::Let {
-            left: subst(loc, &left),
-            right: subst(loc, &right),
-            match_vars,
-        },
-        ProcessCombinator::Lookup(t, v) => ProcessCombinator::Lookup(subst(loc, &t), v),
-        other => other,
-    }
-}
-
-/// Apply `subst loc` to every argument term of a SAPIC fact.
-fn map_fact_terms(
-    loc: &Option<SapicTerm>,
-    fa: tamarin_theory::sapic::SapicLNFact,
-) -> tamarin_theory::sapic::SapicLNFact {
-    fa.map(|t| subst(loc, &t))
-}
-
 /// Upstream #922's `substFormula`: lift the location's free variables into
 /// the formula term representation, then rewrite every atom term.
-fn subst_formula(loc: &Option<SapicTerm>, formula: SapicFormula) -> SapicFormula {
-    let formula_loc = loc.as_ref().map(|location| {
-        map_lits(location, &mut |lit| match lit {
-            Lit::Con(name) => Lit::Con(*name),
-            Lit::Var(var) => Lit::Var(BVar::Free(var.clone())),
-        })
-    });
-    map_atoms(formula, &mut |_, atom| {
-        map_atom(atom, &mut |term| subst(&formula_loc, term))
+fn subst_formula(loc: &SapicTerm, formula: &SapicFormula) -> SapicFormula {
+    let formula_loc = lift_free(loc);
+    map_atoms(formula.clone(), &mut |_, atom| {
+        map_atom(atom, &mut |term| subst_at(&formula_loc, term))
     })
-}
-
-/// `subst` (Report.hs): rewrite `report(a)` to `rep(subst loc a, loc)`
-/// when a `Just loc` is in scope.  With `Nothing` location it is the identity
-/// (`subst Nothing t = t`).
-fn subst<V: Clone + Ord>(loc: &Option<VTerm<Name, V>>, t: &VTerm<Name, V>) -> VTerm<Name, V> {
-    match loc {
-        Some(loc) => subst_at(loc, t),
-        None => t.clone(),
-    }
 }
 
 /// The `subst (Just loc)` arm (Report.hs).
