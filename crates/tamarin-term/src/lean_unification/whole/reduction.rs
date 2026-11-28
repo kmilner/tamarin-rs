@@ -179,6 +179,11 @@ impl ReductionTable {
         self.certified
     }
 
+    /// The table words, as the certifier saw them.
+    pub(super) fn packet(&self) -> &Packet {
+        &self.packet
+    }
+
     /// Normalize `input`. On a table the certifier did not accept the
     /// single-path export answers when `follow_path` is set, and the reply is
     /// [`Reduced::Undecided`] otherwise: nothing proves that a table without

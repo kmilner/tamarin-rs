@@ -76,7 +76,7 @@ impl Rows {
     }
 }
 
-fn sort(word: u64) -> Result<LSort, Error> {
+pub(super) fn sort(word: u64) -> Result<LSort, Error> {
     match word {
         0 => Ok(LSort::Pub),
         1 => Ok(LSort::Fresh),
@@ -110,7 +110,7 @@ impl Scope {
     /// unifier's variable `#(id - fresh + 1)` from `fresh` on, below it a
     /// variable of the request, which it must be. So the reading renames the
     /// variables that are not the request's injectively and keeps the others.
-    fn variable(&self, id: u64, s: u64) -> Result<MTerm, Error> {
+    pub(super) fn variable(&self, id: u64, s: u64) -> Result<MTerm, Error> {
         if id >= self.fresh {
             Ok(Term::Lit(MaudeLit::FreshVar(id - self.fresh + 1, sort(s)?)))
         } else if self.query.contains(&(id, s)) {
@@ -133,7 +133,7 @@ fn read_image(theory: &Theory, tokens: &[u64], scope: &Scope) -> Result<MTerm, E
             0 => scope.variable(id, aux)?,
             1 => Term::Lit(MaudeLit::MaudeConst(id, sort(aux)?)),
             _ => {
-                let (f, arity, _) = theory.decode(kind, id).ok_or(Error::InvalidStatus(255))?;
+                let (_, arity, _) = theory.decode(kind, id).ok_or(Error::InvalidStatus(255))?;
                 if aux != arity as u64 {
                     return Err(Error::InvalidStatus(255));
                 }
@@ -142,11 +142,7 @@ fn read_image(theory: &Theory, tokens: &[u64], scope: &Scope) -> Result<MTerm, E
                     .checked_sub(arity)
                     .ok_or(Error::InvalidStatus(255))?;
                 let args: Vec<_> = stack.drain(start..).collect();
-                match f {
-                    // The reply parser keeps a free application's arguments.
-                    FunSym::NoEq(_) => Term::App(f, args.into()),
-                    _ => f_app(f, args),
-                }
+                application(theory, kind, id, args)?
             }
         };
         stack.push(term);
@@ -155,6 +151,31 @@ fn read_image(theory: &Theory, tokens: &[u64], scope: &Scope) -> Result<MTerm, E
         Ok([t]) => Ok(t),
         Err(_) => Err(Error::InvalidStatus(255)),
     }
+}
+
+/// The application of the operator of `kind` and `id` to `args`, built as
+/// the reply parser builds it: a product modulo AC of any number of factors
+/// is flattened and sorted, and so are the arguments of a commutative
+/// operator.
+pub(super) fn application(
+    theory: &Theory,
+    kind: u64,
+    id: u64,
+    args: Vec<MTerm>,
+) -> Result<MTerm, Error> {
+    let (f, arity, _) = theory.decode(kind, id).ok_or(Error::InvalidStatus(255))?;
+    let fits = match f {
+        FunSym::Ac(_) => args.len() >= 2,
+        _ => args.len() == arity,
+    };
+    if !fits {
+        return Err(Error::InvalidStatus(255));
+    }
+    Ok(match f {
+        // The reply parser keeps a free application's arguments.
+        FunSym::NoEq(_) => Term::App(f, args.into()),
+        _ => f_app(f, args),
+    })
 }
 
 /// The unifiers of the reply words: after the status row, for each unifier

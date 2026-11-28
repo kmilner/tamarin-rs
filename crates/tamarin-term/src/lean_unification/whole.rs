@@ -7,7 +7,9 @@ pub(crate) use checked_variants::{kind_level, FOLD_WORK_LIMIT};
 mod maude_unify;
 pub(crate) use maude_unify::{maude_unify, PortReply};
 mod maude_variants;
-pub(crate) use maude_variants::{maude_variants, module_equations, VariantsReply};
+pub(crate) use maude_variants::{
+    maude_variants, module_equations, proved_maude_variants, VariantsReply,
+};
 mod packed;
 pub(crate) use packed::{unpack_conjunction, Conjunction};
 mod reduction;
