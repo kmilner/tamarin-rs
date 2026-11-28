@@ -193,11 +193,16 @@ fn elaboration_error(in_file: &str, e: tamarin_theory::elaborate::ElabError) -> 
 }
 
 pub fn parse_only_document(
-    parsed: &tamarin_parser::Theory,
+    mut parsed: tamarin_parser::Theory,
     in_file: &str,
 ) -> Result<String, LoadError> {
-    tamarin_theory::elaborate::pretty_parsed_theory(parsed, in_file)
-        .map_err(|e| elaboration_error(in_file, e))
+    // Intruder declarations populate the deduction cache, outside the printable items.
+    parsed
+        .items
+        .retain(|item| !matches!(item, tamarin_parser::TheoryItem::IntrRule(_)));
+    let open = tamarin_theory::elaborate::elaborate_with_in_file(&parsed, in_file)
+        .map_err(|e| elaboration_error(in_file, e))?;
+    Ok(tamarin_theory::pretty_theory::pretty_open_theory(&open))
 }
 
 /// The closed theory and the resources needed to prove or serve it.

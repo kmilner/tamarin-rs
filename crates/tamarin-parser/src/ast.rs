@@ -83,7 +83,7 @@ pub enum TheoryItem {
     Restriction(Restriction),
     LegacyAxiom(Restriction),
     Rule(Rule),
-    IntrRule(Rule),
+    IntrRule(IntruderRule),
     Lemma(Lemma),
     DiffLemma(DiffLemma),
     AccLemma(AccLemma),
@@ -169,7 +169,6 @@ pub enum RestrictionAttr {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub name: String,
-    pub modulo: Option<String>, // E or AC
     pub attributes: Vec<RuleAttr>,
     /// HS `letBlock`'s bindings, in source order.  The body below is as
     /// written; elaboration applies the bindings (HS `apply subst`,
@@ -181,6 +180,21 @@ pub struct Rule {
     pub embedded_restrictions: Vec<Formula>,
     pub variants: Vec<Rule>,
     pub left_right: Option<(Box<Rule>, Box<Rule>)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IntruderRule {
+    pub name: IntruderRuleName,
+    pub premises: Vec<Fact>,
+    pub actions: Vec<Fact>,
+    pub conclusions: Vec<Fact>,
+}
+
+/// The name after the constructor or destructor prefix, as stored in a deduction rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntruderRuleName {
+    Constructor(String),
+    Destructor { name: String, limit: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -34,6 +34,7 @@ vars_formula_timepoint_1	theory	ok	ok	theory T begin builtins: multiset, natural
 vars_formula_message_13	theory	err	Expected(Term)	theory T begin builtins: multiset, natural-numbers functions: f/1, c/0 rule A: [] --[ M('a') ]-> [] lemma l: "All x #j. x (<) #j ==> F" end
 vars_intruder_let	theory	err	Expected(Rule)	theory T begin rule (modulo AC) d_0_fst: let p = <x,y> in [!KD(p)] --> [!KD(x)] end
 vars_ac_variant_let	theory	ok	ok	theory T begin rule R: [In(x)] --> [Out(x)] variants rule (modulo AC) V: let y = x in [In(y)] --> [Out(x)] end
+intruder_restriction	theory	err	Custom	theory T begin rule (modulo AC) d_0_fst: [] --[_restrict(T)]-> [] end
 vars_intruder_stream_let	intruder	-	Expected(Rule)	rule (modulo AC) d_0_fst: let p = <x,y> in [!KD(p)] --> [!KD(x)]
 vars_node_prefix_must_touch_name	theory	err	Expected(Term)	theory T begin restriction r: "# x < 1" end
 vars_empty_quantifier	theory	err	Expected(Formula)	theory T begin restriction r: "All . F" end

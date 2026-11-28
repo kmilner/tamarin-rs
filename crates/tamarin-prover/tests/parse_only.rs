@@ -69,6 +69,8 @@ options: translation-progress, translation-allow-pattern-lookups,
          translation-compress-events
 functions: f(bitstring):skey, dec(bitstring):bitstring [destructor]
 
+rule (modulo AC) d_0_unresolved: [!KD(x)] --> [!KD(x)]
+
 export queries: "  path \\\\ and quote \\\" stay"
 
 let P(x) = out(x)

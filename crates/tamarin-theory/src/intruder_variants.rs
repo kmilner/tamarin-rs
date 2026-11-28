@@ -152,137 +152,43 @@ fn constr_name_func(name: &str) -> Result<Vec<&str>, String> {
     Ok(names)
 }
 
-/// HS `intrRule` (Theory/Text/Parser/Rule.hs):
-///
-/// ```haskell
-/// intrRule :: Parser IntrRuleAC
-/// intrRule = do
-///     (name, info)  <- try (symbol "rule" *> moduloAC *> intrInfo <* colon)
-///     (ps,as,cs,[]) <- genericRule msgvar nodevar
-///     return $ Rule info ps cs as (newVariables ps cs)
-///   where
-///     intrInfo = do
-///         name  <- identifier
-///         limit <- option 0 natural
-///         msig  <- sig <$> getState
-///         let knownFuns = S.toList (funSyms msig)
-///         case name of
-///           'c':cname -> return (cname, ConstrRule (BC.pack cname)
-///                                         (lookupFun knownFuns $ tail cname))
-///           'd':dname -> return (dname, DestrRule (BC.pack dname)
-///                                         (fromIntegral limit) True False
-///                                         (map (lookupFun knownFuns) (constrNameFunc dname)))
-/// ```
-///
-/// The first character of the parsed name (`c` or `d`) is the rule-kind
-/// dispatch; the REMAINING name string is what goes into the `Vec<u8>`
-/// (e.g. `c_exp` → `ConstrRule "_exp" (NoEq expSym)`, `d_exp` →
-/// `DestrRule "_exp" 0 True False [NoEq expSym]`).  The attached function
-/// symbols are resolved against the signature: constructors via the name
-/// after the underscore (`tail cname`), destructors via `constrNameFunc`
-/// (split on `'_'`, position segments stripped).
-///
-/// `option 0 natural` defaults `limit` to 0.  The cached `.spthy` files
-/// never emit a non-zero limit (they're produced by the canonical HS
-/// generator which doesn't print one), so we always see limit=0 here.
-/// (Note: this port's `parse_intruder_rules` — parser.rs `parse_rule_ac`
-/// — does not even read a trailing natural limit; it expects `:` after
-/// the rule attributes.  A hand-written intruder rule carrying an
-/// explicit limit would therefore be rejected here, whereas HS's
-/// `option 0 natural` would accept it.  This is a latent, unexercised
-/// parser-side divergence — the cached corpus never hits it.)
-///
-/// `True False` are HS hard-codes — see the FIXME in
-/// Theory/Text/Parser/Rule.hs ("Currently we (wrongly) always assume
-/// that we have a subterm rule").  Subterm=True / constant=False.
-pub(crate) fn intr_rule_info(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRuleACInfo, String> {
-    // HS `intrInfo` rejects non-c/d-prefixed names.  Mirror that here.
-    let bytes = r.name.as_bytes();
-    if bytes.is_empty() {
-        return Err("empty intruder rule name".to_string());
-    }
-    let (kind, rest) = (bytes[0], &bytes[1..]);
-    let info: IntrRuleACInfo = match kind {
-        b'c' => {
-            // `lookupFun knownFuns $ tail cname` — cname is `_<fun>`, so
-            // `tail` strips the leading underscore.
-            let cname = &r.name[1..];
-            let f = lookup_fun(msig, cname.get(1..).unwrap_or(""))?;
+/// Resolve the functions named by a parsed deduction rule (HS `intrInfo`).
+pub(crate) fn ast_rule_to_intr_rule_ac(
+    msig: &MaudeSig,
+    r: &p::IntruderRule,
+) -> Result<IntrRuleAC, String> {
+    let info = match &r.name {
+        p::IntruderRuleName::Constructor(name) => {
+            // Constructor names conventionally have the form `_<function>` (HS `tail cname`).
+            let mut chars = name.chars();
+            chars.next();
             IntrRuleACInfo::ConstrRule {
-                name: rest.to_vec(),
-                fun: f,
+                name: name.as_bytes().to_vec(),
+                fun: lookup_fun(msig, chars.as_str())?,
             }
         }
-        b'd' => {
-            let dname = &r.name[1..];
-            let funs = constr_name_func(dname)?
+        p::IntruderRuleName::Destructor { name, limit } => IntrRuleACInfo::DestrRule {
+            name: name.as_bytes().to_vec(),
+            remaining_applications: *limit,
+            rhs_is_proper_subterm: true,
+            rhs_is_constant: false,
+            funs: constr_name_func(name)?
                 .into_iter()
                 .map(|n| lookup_fun(msig, n))
-                .collect::<Result<Vec<_>, _>>()?;
-            IntrRuleACInfo::DestrRule {
-                name: rest.to_vec(),
-                // HS `fromIntegral limit` where `limit <- option 0 natural`.
-                // The cached files never specify a limit; we always see 0.
-                remaining_applications: 0,
-                // HS hard-codes `True False` (subterm, constant).
-                rhs_is_proper_subterm: true,
-                rhs_is_constant: false,
-                funs,
-            }
-        }
-        _ => {
-            return Err(format!(
-                "invalid intruder rule name '{}': must start with `c` (constructor) \
-             or `d` (destructor)",
-                r.name
-            ))
-        }
+                .collect::<Result<_, _>>()?,
+        },
     };
-
-    // HS `genericRule msgvar nodevar` returns `(ps, as, cs, [])`.
-    // The restrictions, variants, and left/right fields are all empty for
-    // intruder rules.  Surface them as elaboration errors if present
-    // (defensive).
-    if !r.embedded_restrictions.is_empty() {
-        return Err(format!(
-            "intruder rule {} unexpectedly has embedded restrictions",
-            r.name
-        ));
-    }
-    // HS `intrRule` reads no `letBlock` (Theory/Text/Parser/Rule.hs).
-    if !r.lets.is_empty() {
-        return Err(format!(
-            "intruder rule {} unexpectedly has a let block",
-            r.name
-        ));
-    }
-    if !r.variants.is_empty() {
-        return Err(format!(
-            "intruder rule {} unexpectedly has variants",
-            r.name
-        ));
-    }
-    if r.left_right.is_some() {
-        return Err(format!(
-            "intruder rule {} unexpectedly has left/right halves",
-            r.name
-        ));
-    }
-
-    Ok(info)
-}
-
-pub(crate) fn ast_rule_to_intr_rule_ac(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRuleAC, String> {
-    let info = intr_rule_info(msig, r)?;
-    // Convert facts via the existing AST→LNFact path.  `fact_to_lnfact`
-    // already handles the `KU`/`KD`/etc. tag mapping
-    // (`elaborate::fact_to_lnfact`).
     let convert = |facts: &[p::Fact], position: &str| -> Result<Vec<LNFact>, String> {
         facts
             .iter()
             .map(|f| {
-                elaborate::fact_to_lnfact(f, msig)
-                    .map_err(|e| format!("{} (intruder rule {}, {position})", e.message, r.name))
+                elaborate::fact_to_lnfact(f, msig).map_err(|e| {
+                    format!(
+                        "{} ({} {position})",
+                        e.message,
+                        crate::rule::intr_rule_name_string(&info)
+                    )
+                })
             })
             .collect()
     };

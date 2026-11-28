@@ -124,21 +124,6 @@ pub fn elaborate(parser_thy: &p::Theory) -> Result<Theory, ElabError> {
 /// `heuristic:` header's default oracle names against it while building the
 /// theory (`defaultOracleNames`, Theory/Text/Parser.hs).
 pub fn elaborate_with_in_file(parser_thy: &p::Theory, in_file: &str) -> Result<Theory, ElabError> {
-    elaborate_theory(parser_thy, in_file, true)
-}
-
-/// Render the open items. Intruder rule headers are validated, but the echo
-/// has no consumer for their cache of deduction rules.
-pub fn pretty_parsed_theory(parsed: &p::Theory, in_file: &str) -> Result<String, ElabError> {
-    let theory = elaborate_theory(parsed, in_file, false)?;
-    Ok(crate::pretty_theory::pretty_open_theory(&theory))
-}
-
-fn elaborate_theory(
-    parser_thy: &p::Theory,
-    in_file: &str,
-    build_intruder_cache: bool,
-) -> Result<Theory, ElabError> {
     let sig = minimal_maude_sig(parser_thy.is_diff);
     let mut thy: Theory = Theory::new(parser_thy.name.clone(), sig);
     thy.in_file = in_file.to_string();
@@ -146,7 +131,7 @@ fn elaborate_theory(
         thy.items.push(TheoryItem::ConfigBlock(cfg.clone()));
     }
 
-    elaborate_items(&parser_thy.items, &mut thy, build_intruder_cache)?;
+    elaborate_items(&parser_thy.items, &mut thy)?;
     // The `heuristic:` headers, parsed once the whole item list is known so
     // that a `{name}` ranking finds a `tactic:` declared after it.  HS parses
     // them into `[GoalRanking ProofContext]` in the parser itself
@@ -377,11 +362,7 @@ fn rule_declaration(
     Ok(Vec::new())
 }
 
-fn elaborate_items(
-    items: &[p::TheoryItem],
-    out: &mut Theory,
-    build_intruder_cache: bool,
-) -> Result<(), ElabError> {
+fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), ElabError> {
     // The predicates declared so far, in source order.  HS expands a lemma or
     // restriction against `theoryPredicates thy` as it is added
     // (Theory/Text/Parser.hs, TheoryObject.hs), so an item
@@ -463,11 +444,6 @@ fn elaborate_items(
             // HS routes these into `_thyCache`, outside the printable item
             // stream; the close pass appends generated deduction rules later.
             p::TheoryItem::IntrRule(r) => {
-                if !build_intruder_cache {
-                    crate::intruder_variants::intr_rule_info(&out.signature, r)
-                        .map_err(|message| ElabError { message })?;
-                    continue;
-                }
                 let rule = crate::intruder_variants::ast_rule_to_intr_rule_ac(&out.signature, r)
                     .map_err(|message| ElabError { message })?;
                 if !out.intruder_rules.contains(&rule) {

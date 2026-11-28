@@ -9,10 +9,20 @@ use tamarin_term::maude_sig::dh_maude_sig;
 /// works directly on a tiny inline source.
 #[test]
 fn parse_intruder_rules_handles_tiny_inline() {
-    let src = "rule (modulo AC) c_exp:\n   [ !KU( x ), !KU( x.1 ) ] --[ !KU( x^x.1 ) ]-> [ !KU( x^x.1 ) ]\n";
+    let src = "
+        rule (modulo AC) c_exp: [!KU(x), !KU(y)] --[!KU(x^y)]-> [!KU(x^y)]
+        rule (modulo AC) d_0_exp 2: [!KD(x^y)] --> [!KD(x)]
+    ";
     let rules = parse_intruder_rules(&dh_maude_sig(), "<inline>", src)
         .expect("parse_intruder_rules on inline src");
-    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.len(), 2);
+    assert!(matches!(
+        &rules[1].info,
+        IntrRuleACInfo::DestrRule {
+            remaining_applications: 2,
+            ..
+        }
+    ));
     match &rules[0].info {
         IntrRuleACInfo::ConstrRule { name, fun } => {
             assert_eq!(name.as_slice(), b"_exp");

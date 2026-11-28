@@ -1242,7 +1242,7 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
         if opts.parse_only_mode {
             // HS `--parse-only` (Batch.hs): `prettyOpenTheory` of the parsed
             // theory, with no checks, Maude, output files or summary.
-            let body = tamarin_server::theory_loader::parse_only_document(&parsed, in_file)
+            let body = tamarin_server::theory_loader::parse_only_document(parsed, in_file)
                 .map_err(|e| RunError::load(e, in_file))?;
             parse_only_docs.push(body);
             continue;

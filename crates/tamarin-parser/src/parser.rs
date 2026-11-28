@@ -163,8 +163,8 @@ pub fn parse_theory_with_manifest(
 /// `rule (modulo AC) <name>: ...` declarations with no theory wrapper, parsed
 /// under `msig` (`setState (mkStateSig msig)`) so `nullaryApp` resolves
 /// constants such as `one` and `DH_neutral`.  The caller converts the rules
-/// to `IntrRuleAC`, including `intrInfo`'s `c`/`d` name dispatch.
-pub fn parse_intruder_rules(msig: &MaudeSig, input: &str) -> Result<Vec<Rule>, ParseError> {
+/// to deduction rules, resolving their names against the signature.
+pub fn parse_intruder_rules(msig: &MaudeSig, input: &str) -> Result<Vec<IntruderRule>, ParseError> {
     let mut p = Parser::new(input, &[], false);
     p.seed_signature(msig);
     // The caller resolves application heads against `msig` afterwards
@@ -178,12 +178,13 @@ pub fn parse_intruder_rules(msig: &MaudeSig, input: &str) -> Result<Vec<Rule>, P
             if p.lx.is_eof() {
                 break;
             }
-            // HS `intrRule` uses `try (symbol "rule" *> moduloAC *> intrInfo <* colon)`
-            // (Theory/Text/Parser/Rule.hs) — i.e. requires the
-            // `rule (modulo AC) name:` head.
-            // `parse_rule_ac` enforces the same shape.
-            let r = p.parse_rule_ac(RuleKind::Intruder)?;
-            rules.push(r);
+            rules.push(p.in_context(ParseContext::Rule, |p| {
+                p.require_kw("rule")?;
+                if p.try_modulo().as_deref() != Some("AC") {
+                    return Err(p.err_expect("(modulo AC)"));
+                }
+                p.intruder_rule()
+            })?);
         }
         Ok(rules)
     })();
@@ -2522,27 +2523,15 @@ impl<'a> Parser<'a> {
     // -------------------- Rule --------------------
 
     fn rule_item(&mut self) -> Result<TheoryItem, ParseError> {
-        // We must distinguish protocol rules from intruder rules. Intruder
-        // rules use `rule (modulo AC) name: ...` — they live in the top-level
-        // theory only when explicitly parsed (e.g. for a precomputed intruder
-        // file).
-        let (r, name_start) = self.parse_rule_located()?;
-        // Dispatch on the `(modulo AC)` head alone.  Intruder-rule names
-        // conventionally start with `c` or `d` (HS `intrInfo`,
-        // Theory/Text/Parser/Rule.hs), but that prefix
-        // is not tested
-        // here — the `c`/`d` split happens when the caller translates the
-        // parser rule into an `IntrRuleAC`.
-        if r.modulo.as_deref() == Some("AC") {
-            Ok(TheoryItem::IntrRule(r))
-        } else {
-            // HS `addItems`'s rule alternative runs `liftedAddProtoRule` on
-            // each parsed rule (Theory/Text/Parser.hs) — intruder
-            // rules instead go through `addIntrRuleACs`, which `nub`-appends
-            // without any name guard (OpenTheory.hs).
-            self.guard_duplicate_rule(&r, name_start)?;
-            Ok(TheoryItem::Rule(r))
+        self.require_kw("rule")?;
+        if self.try_modulo().as_deref() == Some("AC") {
+            return self.intruder_rule().map(TheoryItem::IntrRule);
         }
+        self.skip_ws();
+        let name_start = self.save();
+        let rule = self.protocol_rule()?;
+        self.guard_duplicate_rule(&rule, name_start)?;
+        Ok(TheoryItem::Rule(rule))
     }
 
     /// The name guards HS `liftedAddProtoRule` (Theory/Text/Parser.hs) runs
@@ -2767,85 +2756,95 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_rule(&mut self) -> Result<Rule, ParseError> {
-        self.parse_rule_located().map(|(rule, _)| rule)
-    }
-
-    fn parse_rule_located(&mut self) -> Result<(Rule, Pos), ParseError> {
-        self.in_context(ParseContext::Rule, Self::parse_rule_located_inner)
-    }
-
-    fn parse_rule_located_inner(&mut self) -> Result<(Rule, Pos), ParseError> {
+    /// Intruder declarations contribute deduction rules. Their names can be
+    /// parsed before the functions they refer to are needed.
+    fn intruder_rule(&mut self) -> Result<IntruderRule, ParseError> {
         self.skip_ws();
-        self.require_kw("rule")?;
-        let modulo = self.try_modulo();
-        let kind = if modulo.as_deref() == Some("AC") {
-            RuleKind::Intruder
+        let start = self.save();
+        let ident = self.ident()?;
+        let limit = if self.try_punct(":") {
+            0
         } else {
-            RuleKind::Protocol
+            let limit = self
+                .lx
+                .natural()
+                .ok_or_else(|| self.err_expect("a limit or ':'"))?;
+            self.require_punct(":")?;
+            i64::try_from(limit).map_err(|_| self.err("intruder rule limit exceeds i64::MAX"))?
         };
-        let (mut rule, name_start) = self.rule_body(modulo, kind)?;
-        // Optional variants
-        rule.variants = if self.try_kw("variants") {
-            let mut vs = Vec::new();
+        let name = if let Some(name) = ident.strip_prefix('c') {
+            IntruderRuleName::Constructor(name.to_owned())
+        } else if let Some(name) = ident.strip_prefix('d') {
+            IntruderRuleName::Destructor {
+                name: name.to_owned(),
+                limit,
+            }
+        } else {
+            let error = self.err(format!(
+                "invalid intruder rule name '{ident}': expected a c or d prefix"
+            ));
+            return Err(error.with_location(start, ident.len()));
+        };
+        let premises = self.fact_list()?;
+        let (actions, restrictions) = self.parse_actions_and_restrictions()?;
+        if !restrictions.is_empty() {
+            return Err(self.err("intruder rules cannot introduce restrictions"));
+        }
+        let conclusions = self.fact_list()?;
+        Ok(IntruderRule {
+            name,
+            premises,
+            actions,
+            conclusions,
+        })
+    }
+
+    fn protocol_rule(&mut self) -> Result<Rule, ParseError> {
+        let mut rule = self.protocol_rule_body()?;
+        if self.try_kw("variants") {
             loop {
-                let v = self.parse_rule_ac(RuleKind::Protocol)?;
-                vs.push(v);
+                rule.variants.push(self.protocol_variant()?);
                 if !self.try_punct(",") {
                     break;
                 }
             }
-            vs
-        } else {
-            if !self.is_diff {
-                self.skip_ws();
-            }
-            vec![]
-        };
+        }
         // Optional `left ... right ...`: HS `diffRule` (Theory/Text/Parser/
         // Rule.hs) reads it in diff theories only, so elsewhere `left` is
         // not a rule's continuation and fails as the next item.
         if self.is_diff && self.try_kw("left") {
-            let l = self.parse_rule()?;
+            let l = self.diff_side()?;
             self.require_kw("right")?;
-            let r = self.parse_rule()?;
+            let r = self.diff_side()?;
             rule.left_right = Some((Box::new(l), Box::new(r)));
         }
-        Ok((rule, name_start))
+        Ok(rule)
     }
 
-    fn parse_rule_ac(&mut self, kind: RuleKind) -> Result<Rule, ParseError> {
+    fn diff_side(&mut self) -> Result<Rule, ParseError> {
         self.require_kw("rule")?;
-        // HS `protoRuleACInfo`/`intrRule`
-        // (Theory/Text/Parser/Rule.hs) sequence a
-        // non-optional `moduloAC` here (`symbol "rule" *> moduloAC *> ...`).
-        // This port relaxes that: `try_modulo` returns `None` when the
-        // `(modulo AC)` head is absent and parsing proceeds. (More lenient than
-        // Haskell, but still accepts all valid Haskell input.)
-        self.in_context(ParseContext::Rule, |parser| {
-            let modulo = parser.try_modulo();
-            let (rule, _) = parser.rule_body(modulo, kind)?;
-            if !rule.embedded_restrictions.is_empty() {
-                return Err(parser.err("Embedded restrictions in explicit AC variants are not supported; use named restrictions and action facts instead."));
-            }
-            Ok(rule)
-        })
+        if self.try_modulo().as_deref() == Some("AC") {
+            return Err(self.err("expected a protocol rule in a diff rule"));
+        }
+        self.protocol_rule()
     }
 
-    /// Protocol rules and their written variants may start with a let block.
-    /// Intruder rules start directly with the premise list (HS `intrRule`).
-    fn rule_body(
-        &mut self,
-        modulo: Option<String>,
-        kind: RuleKind,
-    ) -> Result<(Rule, Pos), ParseError> {
-        self.skip_ws();
-        let name_start = self.save();
+    fn protocol_variant(&mut self) -> Result<Rule, ParseError> {
+        self.require_kw("rule")?;
+        self.try_modulo();
+        let rule = self.protocol_rule_body()?;
+        if !rule.embedded_restrictions.is_empty() {
+            return Err(self.err("Embedded restrictions in explicit AC variants are not supported; use named restrictions and action facts instead."));
+        }
+        Ok(rule)
+    }
+
+    fn protocol_rule_body(&mut self) -> Result<Rule, ParseError> {
         let name = self.ident()?;
         let attributes = self.rule_attributes()?;
         self.require_punct(":")?;
         // Optional let block.
-        let lets = if matches!(kind, RuleKind::Protocol) && self.at_keyword("let") {
+        let lets = if self.at_keyword("let") {
             self.let_bindings()?
         } else {
             vec![]
@@ -2854,21 +2853,17 @@ impl<'a> Parser<'a> {
         // Actions / restrictions either `--[..]->` or `-->`
         let (actions, embedded_restrictions) = self.parse_actions_and_restrictions()?;
         let conclusions = self.fact_list()?;
-        Ok((
-            Rule {
-                name,
-                modulo,
-                attributes,
-                lets,
-                premises,
-                actions,
-                conclusions,
-                embedded_restrictions,
-                variants: vec![],
-                left_right: None,
-            },
-            name_start,
-        ))
+        Ok(Rule {
+            name,
+            attributes,
+            lets,
+            premises,
+            actions,
+            conclusions,
+            embedded_restrictions,
+            variants: vec![],
+            left_right: None,
+        })
     }
 
     fn try_modulo(&mut self) -> Option<String> {
@@ -5487,11 +5482,6 @@ impl<'a> Parser<'a> {
             typ: None,
         })
     }
-}
-
-enum RuleKind {
-    Protocol,
-    Intruder,
 }
 
 /// The variable parser HS threads through its term parsers (`vlit varp`,
