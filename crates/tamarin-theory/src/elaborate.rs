@@ -15,7 +15,9 @@
 //!   `TranslationElement::FunctionTypingInfo` item per `functions:` declaration
 //! - `predicates:` → `theory::Predicate`, which the later items of the same
 //!   theory are expanded against (`predicate::expand_formula`)
-//! - Rules — `parser::Rule` → `OpenProtoRule(ProtoRuleE, [])`
+//! - Protocol rules and their explicit AC variants → `OpenProtoRule`
+//! - Intruder rules → deduction rules with function names resolved against
+//!   the current signature
 //! - Lemmas and restrictions — the formula is converted to `LNFormula`
 //!   (`item_formula`)
 //! - The declared macros applied to the internal rule, lemma and restriction

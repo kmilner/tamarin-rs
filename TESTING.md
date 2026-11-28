@@ -319,8 +319,9 @@ MAUDE_PATH="$(command -v maude)" cargo test -p tamarin-theory --test oracle_solv
 ```
 
 The exact test inventory evolves with the workspace; use Cargo's summary as
-the authoritative count. Tests carrying `#[ignore]` are omitted by an
-ordinary run. CI uses `--profile ci`, and it is the profile to
+the authoritative count. Cargo reports `memory_helper` and `oracle_helper`
+as ignored. Their integration tests launch them as child processes with the
+environment and inputs they need. CI uses `--profile ci`, and it is the profile to
 prefer locally: it is release optimisation without fat LTO, which the release
 profile would re-run for each test binary. Each profile
 also gets its own target tree, so alternating between plain `cargo test`
@@ -383,16 +384,16 @@ verdict=<...> captured=N/M`. Env: `HS_PATH`, `MAUDE`, `FILE_TIMEOUT` (120 s),
 `ALLOW_ORACLE_REV_MISMATCH`. Those tests hard-fail rather than skip while the
 captures are missing.
 
-`oracle_solver` also holds one expensive corpus probe. The `#[ignore]`
-attribute keeps this probe out of a normal test run. Run it with this command:
+The remaining ignored test is an opt-in corpus probe that can take over an hour.
+To run it on its own:
 
 ```bash
-cargo test --test oracle_solver corpus_proof_skeleton_match_probe --release -- --ignored --nocapture
+cargo test --profile ci -p tamarin-theory --test oracle_solver corpus_proof_skeleton_match_probe -- --ignored --exact --nocapture
 ```
 
-`corpus_proof_skeleton_match_probe` compares the port's proof tree against
-the oracle's proof tree. It compares the two trees in a canonical form. It
-makes one comparison per lemma, over the whole `examples/` tree. This probe
+`corpus_proof_skeleton_match_probe` walks the upstream `examples/` tree and
+compares canonical Rust and Haskell proof trees for eligible lemmas. It skips,
+among others, files with SAPIC processes or external oracle rankings. This probe
 is not the correctness criterion. That criterion is byte-identical `--prove`
 stdout, and the corpus gate below checks it. That gate is stricter than this
 probe on the files it covers, because a proof is part of the stdout it

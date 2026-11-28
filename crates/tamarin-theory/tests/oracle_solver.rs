@@ -776,18 +776,12 @@ fn verdict_match_suite_all_solved_against_tamarin() {
 /// finding a divergence.  The probe does not merely print either one in the
 /// log.
 ///
-/// This probe is not the correctness criterion.  That criterion is
-/// byte-identical `--prove` stdout, and `scripts/corpus_file_diff.sh` checks
-/// it over the 432-row corpus.  That gate is stricter than this probe on the
-/// files it covers, because a proof is part of the stdout it compares.  Its
-/// file list is narrower: it names 431 of the 1042 `.spthy` files under
-/// `examples/`, so this probe reaches files the gate never opens.
+/// The byte-parity gate compares the full `--prove` stdout for the theories
+/// in `scripts/parity_corpus.txt`. This probe also reaches eligible examples
+/// outside that list.
 ///
-/// The test carries `#[ignore]`.  Run it with `cargo test -- --ignored`.
-/// This heavyweight whole-corpus probe proves every example in-process, which
-/// takes more than an hour of wall clock.  The probe skips oracle-ranked
-/// files first. See [`mentions_oracle_ranking`]: arbitrary external scripts
-/// are deliberately outside this in-process structural probe.
+/// See `TESTING.md` for the command to run this hour-plus probe on its own.
+/// [`mentions_oracle_ranking`] excludes files that invoke external scripts.
 #[test]
 #[ignore = "heavyweight whole-corpus probe (hour-plus). Run with --ignored"]
 fn corpus_proof_skeleton_match_probe() {

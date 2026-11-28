@@ -8,7 +8,8 @@ Commands below run from the repository root.
 
 Building requires Rust 1.96 or later, Node.js (22.12+ or 24+), npm, Git, and Bash.
 The default installation workflow also uses Make.
-Maude is needed to run the prover. Graphviz (`dot`, or `--with-dot=/path/to/dot`)
+Proof search and checked theory exports require Maude. You can run `--parse-only`
+without it. Graphviz (`dot`, or `--with-dot=/path/to/dot`)
 is needed for server-rendered SVG graphs; interactive graphs render in the browser.
 
 `make` builds an optimized prover; `make install` also installs it:

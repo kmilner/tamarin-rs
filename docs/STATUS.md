@@ -92,7 +92,7 @@ differences even if the proofs cross-verify. See the [replay results](PERFORMANC
   byte-exact aeson-pretty, DOT is byte-exact whole-document — the
   `showDot` serializer the interactive graph routes also serve),
   `-m/--output-module` for
-  `spthy`/`spthytyped`/`msr` (translate-only mode), the `--with-maude`
+  `spthy`/`spthytyped`/`msr` (checked theory export), the `--with-maude`
   path, and the `--with-dot`/`--with-json` renderers interactive mode
   draws graphs with; exit codes and summary lines mirror HS.
   `--quiet`, `-v/--verbose` and `--no-compress` are accepted
@@ -106,6 +106,12 @@ differences even if the proofs cross-verify. See the [replay results](PERFORMANC
   names and value semantics should match.
 - **Subcommands:** `interactive` (HTTP server), `variants` (DH/BP
   intruder-rule variants dump), `test` (install self-check).
+
+`--parse-only` prints the open theory without starting Maude. It checks the
+syntax of explicit intruder rules and omits them from the printout. Loading
+for export or proving also resolves the functions named by those rules when
+building the deduction cache. All three supported output modules require a
+working Maude executable.
 
 ### Conditional directives
 
