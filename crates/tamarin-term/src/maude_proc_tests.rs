@@ -1869,10 +1869,12 @@ mod variant_check {
     }
 }
 
-/// Native lists Maude's variants with the generator of Maude's listings, and
-/// uses its family only after the certificate checker accepted it. Where the
-/// generator gives up or the checker refuses its family, native's own route
-/// answers, as on proved-only, and the session goes on.
+/// Native lists Maude's variants with the contract export of Maude's
+/// listings and uses its family without the certificate checker. Where the
+/// export gives up, the generator of Maude's listings is asked, and its
+/// family is used only after the certificate checker accepted it. Where the
+/// generator gives up too or the checker refuses its family, native's own
+/// route answers, as on proved-only, and the session goes on.
 #[cfg(feature = "lean-unification")]
 mod maude_listing {
     use super::*;
@@ -1889,16 +1891,27 @@ mod maude_listing {
         MaudeHandle::start_with_backend("/nonexistent/maude", pair_maude_sig(), backend).unwrap()
     }
 
+    /// A native session that asks the generator of Maude's listings
+    /// directly, as it does where the contract export gives up.
+    fn generator() -> MaudeHandle {
+        let mut h = start(AlgebraBackend::Native);
+        h.set_proved_maude_variants(false);
+        h
+    }
+
     /// fst(x) and x: the identity and x := pair(y, z).
     fn projection() -> LNTerm {
         f_app_list(vec![fst(var("x", 0)), var("x", 0)])
     }
 
-    /// The four counters of the statistics line: families taken, and
-    /// requests given up, refused and declined.
-    fn counts(h: &MaudeHandle) -> [u64; 4] {
+    /// The six counters of the statistics line: families the contract
+    /// export answered and requests it gave up on; families the generator's
+    /// listing answered, and requests given up, refused and declined.
+    fn counts(h: &MaudeHandle) -> [u64; 6] {
         let s = &h.caches.stats;
         [
+            &s.maude_variants_proved,
+            &s.maude_variants_proved_gave_up,
             &s.maude_variants,
             &s.maude_variants_gave_up,
             &s.maude_variants_refused,
@@ -1907,12 +1920,42 @@ mod maude_listing {
         .map(|n| n.load(Ordering::Relaxed))
     }
 
+    /// The certificate checks a session ran, whose accepted families its memo
+    /// keeps.
+    fn checks(h: &MaudeHandle) -> usize {
+        h.caches.variant_checks.lock().unwrap().len()
+    }
+
     #[test]
-    fn native_takes_maudes_listing_once_the_checker_accepts_it() {
+    fn native_takes_the_contract_exports_listing_without_the_checker() {
         let h = start(AlgebraBackend::Native);
         let family = h.variants(&projection()).unwrap();
         assert_eq!(family.len(), 2, "{family:?}");
-        assert_eq!(counts(&h), [1, 0, 0, 0]);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(checks(&h), 0);
+        assert_eq!(
+            h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
+            1
+        );
+        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
+        assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
+        // The generator lists the same family, which the checker accepts.
+        assert_eq!(generator().variants(&projection()).unwrap(), family);
+        // The reply is kept for the session.
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(counts(&h), [2, 0, 0, 0, 0, 0]);
+        assert_eq!(h.provenance().cached(Command::Variants, Origin::Proved), 1);
+        assert_eq!(checks(&h), 0);
+        h.check_backend_status().unwrap();
+    }
+
+    #[test]
+    fn native_takes_maudes_listing_once_the_checker_accepts_it() {
+        let h = generator();
+        let family = h.variants(&projection()).unwrap();
+        assert_eq!(family.len(), 2, "{family:?}");
+        assert_eq!(counts(&h), [0, 0, 1, 0, 0, 0]);
+        assert_eq!(checks(&h), 1);
         assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 1);
         assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
         // The reply is kept for the session; the verdict comes from the memo.
@@ -1922,18 +1965,22 @@ mod maude_listing {
     }
 
     #[test]
-    fn a_listing_the_generator_gives_up_on_is_answered_by_natives_own_route() {
+    fn a_listing_both_give_up_on_is_answered_by_natives_own_route() {
         let reference = start(AlgebraBackend::ProvedOnly)
             .variants(&projection())
             .unwrap();
         let mut h = start(AlgebraBackend::Native);
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 1, 0, 0]);
+        assert_eq!(counts(&h), [0, 1, 0, 1, 0, 0]);
+        assert_eq!(
+            h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
+            0
+        );
         assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
-        // The give-up is kept for the session.
+        // The give-ups are kept for the session.
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 2, 0, 0]);
+        assert_eq!(counts(&h), [0, 2, 0, 2, 0, 0]);
         h.check_backend_status().unwrap();
     }
 
@@ -1946,14 +1993,14 @@ mod maude_listing {
         let reference = start(AlgebraBackend::ProvedOnly)
             .variants(&projection())
             .unwrap();
-        let mut h = start(AlgebraBackend::Native);
+        let mut h = generator();
         h.set_maude_variants_tamper(Some(drop_last));
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 1, 0]);
+        assert_eq!(counts(&h), [0, 0, 0, 0, 1, 0]);
         // The refusal is no failure of the session, and is kept for it.
         h.check_backend_status().unwrap();
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 2, 0]);
+        assert_eq!(counts(&h), [0, 0, 0, 0, 2, 0]);
         h.check_backend_status().unwrap();
     }
 }

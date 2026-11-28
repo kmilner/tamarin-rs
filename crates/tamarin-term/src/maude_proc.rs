@@ -306,10 +306,16 @@ struct MaudeCacheStats {
     maude_port: AtomicU64,
     maude_port_gave_up: AtomicU64,
     maude_port_declined: AtomicU64,
-    /// On native, the families of variants the generator of Maude's
-    /// listings proposed and the checker accepted, and the requests on which
-    /// native's own route answered instead: the generator gave up, the
-    /// checker refused its family, or a term was outside the theory.
+    /// On native, the families of variants the contract export of Maude's
+    /// listings answered without the checker, and the requests on which it
+    /// gave up, which then went to the generator below.
+    maude_variants_proved: AtomicU64,
+    maude_variants_proved_gave_up: AtomicU64,
+    /// On native, among the requests the contract export did not answer, the
+    /// families of variants the generator of Maude's listings proposed and
+    /// the checker accepted, and the requests on which native's own route
+    /// answered instead: the generator gave up, the checker refused its
+    /// family, or a term was outside the theory.
     maude_variants: AtomicU64,
     maude_variants_gave_up: AtomicU64,
     maude_variants_refused: AtomicU64,
@@ -404,14 +410,14 @@ pub struct SharedMaudeCaches {
     /// the generator of Maude's variant listings, built on first use.
     #[cfg(feature = "lean-unification")]
     maude_equations: std::sync::OnceLock<Vec<(MTerm, MTerm)>>,
-    /// What native made of each `get variants` command it sent the
-    /// generator of Maude's listings, keyed by the command's bytes: the
-    /// reply it read, or why native's own route answered instead.
-    /// The generator's reply is a function of the command and the module,
-    /// and the checker's verdict of the family it parses to, up to the
-    /// names of the query's variables.
+    /// What native made of each `get variants` command it sent the contract
+    /// export and the generator of Maude's listings, keyed by the command's
+    /// bytes: the reply it read, or why native's own route answered instead.
+    /// Both replies are functions of the command, the module and the table,
+    /// and the checker's verdict of the family the generator's reply parses
+    /// to, up to the names of the query's variables.
     #[cfg(feature = "lean-unification")]
-    maude_variants: Mutex<tamarin_utils::FastMap<Vec<u8>, MaudeVariants>>,
+    maude_variants: Mutex<tamarin_utils::FastMap<Vec<u8>, MaudeVariantsMemo>>,
     /// Memo for the families of variants the certificate checker accepted,
     /// keyed by the query and the very family that was submitted, with the
     /// origin the answer counts under. Any other verdict fails the session.
@@ -503,11 +509,24 @@ impl SharedMaudeCaches {
     }
 }
 
-/// What native made of a `get variants` command it sent the generator of
-/// Maude's listings ([`MaudeHandle::variants_as_maude`]).
+/// What native made of a `get variants` command
+/// ([`MaudeHandle::variants_as_maude`]): the verdict, and whether the
+/// contract export gave up on it before the generator was asked.
+#[cfg(feature = "lean-unification")]
+#[derive(Clone)]
+struct MaudeVariantsMemo {
+    proved_gave_up: bool,
+    verdict: MaudeVariants,
+}
+
+/// What native made of a `get variants` command it sent the contract export
+/// and, where that gave up, the generator of Maude's listings.
 #[cfg(feature = "lean-unification")]
 #[derive(Clone)]
 enum MaudeVariants {
+    /// The contract export's reply, used without the checker, with the
+    /// origin it counts under.
+    Proved(Arc<Vec<MSubst>>, Origin),
     /// The generator's reply, which the checker accepted or has yet to see.
     Proposed(Arc<Vec<MSubst>>),
     /// The generator gave up.
@@ -523,7 +542,7 @@ impl MaudeVariants {
     /// Count a request that native's own route answers.
     fn count(&self, stats: &MaudeCacheStats) {
         let counter = match self {
-            Self::Proposed(_) => return,
+            Self::Proved(..) | Self::Proposed(_) => return,
             Self::GaveUp => &stats.maude_variants_gave_up,
             Self::Refused => &stats.maude_variants_refused,
             Self::Declined => &stats.maude_variants_declined,
@@ -579,7 +598,7 @@ impl Drop for SharedMaudeCaches {
             let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
             let s = &self.stats;
             eprintln!(
-                "[MAUDE_CACHE_STATS] reduce={}/{} unifiable={}/{} reply={}/{} spelled={} unspelled={} self_named={} self_declined={} maude_port={} maude_port_gave_up={} maude_port_declined={} maude_variants={} maude_variants_gave_up={} maude_variants_refused={} maude_variants_declined={} lean_exists={} lean_unify={}",
+                "[MAUDE_CACHE_STATS] reduce={}/{} unifiable={}/{} reply={}/{} spelled={} unspelled={} self_named={} self_declined={} maude_port={} maude_port_gave_up={} maude_port_declined={} maude_variants_proved={} maude_variants_proved_gave_up={} maude_variants={} maude_variants_gave_up={} maude_variants_refused={} maude_variants_declined={} lean_exists={} lean_unify={}",
                 count(&s.reduce_hits),
                 count(&s.reduce_misses),
                 count(&s.unifiable_hits),
@@ -593,6 +612,8 @@ impl Drop for SharedMaudeCaches {
                 count(&s.maude_port),
                 count(&s.maude_port_gave_up),
                 count(&s.maude_port_declined),
+                count(&s.maude_variants_proved),
+                count(&s.maude_variants_proved_gave_up),
                 count(&s.maude_variants),
                 count(&s.maude_variants_gave_up),
                 count(&s.maude_variants_refused),
@@ -914,6 +935,9 @@ struct Reference {
     /// before it is checked.
     #[cfg(test)]
     tamper_maude_variants: Option<fn(&mut crate::lean_unification::Substitutions)>,
+    /// Whether the contract export of Maude's listings is asked first.
+    #[cfg(test)]
+    proved_maude_variants: bool,
 }
 
 #[cfg(feature = "lean-unification")]
@@ -932,6 +956,8 @@ impl Default for Reference {
             tamper_variants: None,
             #[cfg(test)]
             tamper_maude_variants: None,
+            #[cfg(test)]
+            proved_maude_variants: true,
         }
     }
 }
@@ -997,13 +1023,15 @@ pub const SEARCH_WORK: &str = "TAM_RS_ALGEBRA_SEARCH_WORK";
 const SEARCH_WORK_DEFAULT: u64 = 1 << 24;
 
 /// `TAM_RS_MAUDE_VARIANTS_WORK=<n>` sets the work bound of one call of the
-/// generator of Maude's variant listings on native; `0` removes the bound.
+/// contract export of Maude's variant listings and of one call of the
+/// generator behind it on native; `0` removes the bound.
 ///
-/// The generator asks before every narrowing step, every unification,
-/// every unifier and inside its matcher and its reductions whether to go
-/// on. A call that asks more than this number of times gives up, and native
-/// answers the request by its own route, as it does when the generator runs
-/// out of fuel ([`MAUDE_VARIANTS_FUEL`]) or the checker refuses its family.
+/// Both ask before every narrowing step, every unification, every unifier
+/// and inside their matcher and their reductions whether to go on. A call
+/// that asks more than this number of times gives up: after the export the
+/// generator is asked, and after the generator native answers the request by
+/// its own route, as it does when the generator runs out of fuel
+/// ([`MAUDE_VARIANTS_FUEL`]) or the checker refuses its family.
 /// The count is a function of the request alone, so the bound is
 /// deterministic. The questions do not bound the time of a call: on a
 /// theory without the finite variant property each one takes longer than
@@ -1015,22 +1043,25 @@ pub const MAUDE_VARIANTS_WORK: &str = "TAM_RS_MAUDE_VARIANTS_WORK";
 const MAUDE_VARIANTS_WORK_DEFAULT: u64 = 1 << 24;
 
 /// `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` sets the fuel of one call of the
-/// generator of Maude's variant listings on native: a bound on its number of
-/// narrowing layers and on the depth of every recursion in it (its
-/// reductions, unifications and matches). `0` lifts it to the fuel of the
+/// contract export of Maude's variant listings and of one call of the
+/// generator behind it on native: a bound on its number of narrowing layers
+/// and on the depth of every recursion in it (its reductions, unifications
+/// and matches). `0` lifts it to the fuel of the
 /// port of Maude's unification ([`MAUDE_PORT_FUEL`], 2^20), so that only
 /// [`MAUDE_VARIANTS_WORK`] stops the call.
 ///
-/// A call that runs out of fuel gives up, and native answers the request by
-/// its own route. Without the finite variant property the layers do not
+/// A call that runs out of fuel gives up: after the export the generator is
+/// asked, with the same fuel, and after the generator native answers the
+/// request by its own route. The export's reply does not say why it gave up,
+/// so the generator is asked after every give-up, and runs the same search. Without the finite variant property the layers do not
 /// end, and each costs more than the one before, so it is the fuel that
 /// bounds the time such a call takes. The bound is a function of the request
 /// alone, so it is deterministic.
 pub const MAUDE_VARIANTS_FUEL: &str = "TAM_RS_MAUDE_VARIANTS_FUEL";
 
 /// The fuel without [`MAUDE_VARIANTS_FUEL`]. On `f(s(x)) = s(f(x))`, which
-/// lacks the finite variant property, the generator gives up after 17 s
-/// (534,000 questions); fuel 512 takes 2 s and 2048 takes 122 s. The
+/// lacks the finite variant property, the export and then the generator each
+/// give up after 17 s (534,000 questions); fuel 512 takes 2 s and 2048 takes 122 s. The
 /// heaviest requests of the corpus (idbased/BP_IBS_2, sp14/group_joux) need
 /// more than 32 and at most 48, sp14/TAK1 at most 32 and sp14/Joux at most
 /// 16.
@@ -2198,6 +2229,13 @@ impl MaudeHandle {
         tamper: Option<fn(&mut crate::lean_unification::Substitutions)>,
     ) {
         self.reference.tamper_maude_variants = tamper;
+    }
+
+    /// Whether native asks the contract export of Maude's listings before
+    /// the generator; without it every request goes to the generator.
+    #[cfg(all(test, feature = "lean-unification"))]
+    pub(crate) fn set_proved_maude_variants(&mut self, ask: bool) {
+        self.reference.proved_maude_variants = ask;
     }
 
     /// Stop one interruptible Lean search after `work` steps (zero for no
@@ -4153,25 +4191,30 @@ impl MaudeHandle {
     }
 
     /// Native's answer to the `get variants` command the Maude backend sends
-    /// Maude for `t`: the generator of Maude's listings in the algebra
-    /// library, run on the command's term and the equations of the module the
+    /// Maude for `t`. It goes first to the contract export of Maude's
+    /// listings in the algebra library, which runs the generator of Maude's
+    /// listings on the command's term and the equations of the module the
     /// Maude backend writes, under the ranks of Maude's term order on that
-    /// module ([`crate::maude_ranks`]). Its reply takes the form of Maude's
-    /// parsed reply and is decoded by that backend's own code, so the answer
-    /// is the one the Maude backend returns whenever the generator lists what
-    /// Maude lists. The generator is a proposer: its family is used only once
+    /// module ([`crate::maude_ranks`]), and checks its own search. Its family
+    /// is complete on a canonical table (`theoryMaudeVariants_correct`), so
+    /// it is used without the certificate checker; it counts as proved on a
+    /// table the certifier accepted and as assumed on any other, as a family
+    /// the checker accepted does. Where the export gives up, the generator
+    /// itself is asked; it is a proposer, and its family is used only once
     /// the certificate checker accepted it, as every family of native's own
-    /// route is ([`Self::checked_family`]).
+    /// route is ([`Self::checked_family`]). Either reply takes the form of
+    /// Maude's parsed reply and is decoded by the Maude backend's own code,
+    /// so the answer is the one the Maude backend returns whenever the
+    /// listing is what Maude lists.
     ///
-    /// `None` when the generator gave up, the checker did not accept its
-    /// family, or a term is outside the theory: native's own route then
+    /// `None` when the generator gave up as well, the checker did not accept
+    /// its family, or a term is outside the theory: native's own route then
     /// answers. A verdict is kept for the session by the command's bytes.
     #[cfg(feature = "lean-unification")]
     fn variants_as_maude(
         &self,
         t: &LNTerm,
     ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, MaudeError> {
-        use crate::lean_unification::VariantsReply;
         cancellation::check()?;
         let stats = &self.caches.stats;
         let Some(theory) = self.native_theory() else {
@@ -4191,69 +4234,58 @@ impl MaudeHandle {
             .unwrap()
             .get(&cmd)
             .cloned();
-        let msubsts = match memo {
-            Some(MaudeVariants::Proposed(msubsts)) => msubsts,
-            Some(other) => {
-                other.count(stats);
-                return Ok(None);
-            }
+        let (memo, cached) = match memo {
+            Some(memo) => (memo, true),
             None => {
-                let equations = self
-                    .caches
-                    .maude_equations
-                    .get_or_init(|| crate::lean_unification::module_equations(&self.sig));
-                let started = std::time::Instant::now();
-                let reply = crate::lean_unification::maude_variants(
-                    theory,
-                    self.maude_ranks(),
-                    equations,
-                    &mt,
-                    self.reference.maude_variants_fuel,
-                    self.reference.maude_variants_work,
-                )
-                .map_err(|e| self.lean_error(e))?;
-                if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
-                    let listed = match &reply {
-                        VariantsReply::Variants(msubsts) => format!("{} members", msubsts.len()),
-                        other => format!("{other:?}"),
-                    };
-                    eprintln!(
-                        "[variants] Maude's listing: {listed} after {} ms; query {t}",
-                        started.elapsed().as_millis()
-                    );
-                }
-                let verdict = match reply {
-                    VariantsReply::Variants(msubsts) => MaudeVariants::Proposed(Arc::new(msubsts)),
-                    VariantsReply::GaveUp => MaudeVariants::GaveUp,
-                    VariantsReply::Unencodable => MaudeVariants::Declined,
-                };
+                let memo = self.listed_variants(theory, t, &mt)?;
                 if self.intact() {
                     self.caches
                         .maude_variants
                         .lock()
                         .unwrap()
-                        .insert(cmd.clone(), verdict.clone());
+                        .insert(cmd.clone(), memo.clone());
                 }
-                match verdict {
-                    MaudeVariants::Proposed(msubsts) => msubsts,
-                    other => {
-                        other.count(stats);
-                        return Ok(None);
-                    }
-                }
+                (memo, false)
             }
         };
-        // The Maude backend's decoding of a reply: each variant on its own
-        // clone of the request's context.
-        let mut answers = Vec::with_capacity(msubsts.len());
-        for ms in msubsts.iter() {
-            let mut variant_ctx = ctx.clone();
-            answers.push(msubst_to_lnsubst_unify(ms, &mut variant_ctx)?);
+        let proved_gave_up = memo.proved_gave_up;
+        if proved_gave_up {
+            stats
+                .maude_variants_proved_gave_up
+                .fetch_add(1, Ordering::Relaxed);
         }
+        let msubsts = match memo.verdict {
+            MaudeVariants::Proved(msubsts, origin) => {
+                let answers = decode_variants(&msubsts, &ctx)?;
+                stats.maude_variants_proved.fetch_add(1, Ordering::Relaxed);
+                self.caches
+                    .provenance
+                    .record_route(VariantRoute::ProvedMaudeListing);
+                if cached {
+                    self.caches
+                        .provenance
+                        .record_cached(Asked::Variants, origin);
+                } else {
+                    self.caches.provenance.record(Asked::Variants, origin);
+                }
+                trace_variant_family(t, &answers);
+                return Ok(Some(answers));
+            }
+            MaudeVariants::Proposed(msubsts) => msubsts,
+            other => {
+                other.count(stats);
+                return Ok(None);
+            }
+        };
+        let answers = decode_variants(&msubsts, &ctx)?;
         #[cfg(test)]
-        if let Some(tamper) = self.reference.tamper_maude_variants {
-            tamper(&mut answers);
-        }
+        let answers = {
+            let mut answers = answers;
+            if let Some(tamper) = self.reference.tamper_maude_variants {
+                tamper(&mut answers);
+            }
+            answers
+        };
         match self.check_family(t, &answers)? {
             Ok((origin, cached)) => {
                 stats.maude_variants.fetch_add(1, Ordering::Relaxed);
@@ -4275,16 +4307,118 @@ impl MaudeHandle {
                     eprintln!("[variants] Maude's listing refused: {refused}; query {t}");
                 }
                 if self.intact() {
-                    self.caches
-                        .maude_variants
-                        .lock()
-                        .unwrap()
-                        .insert(cmd, MaudeVariants::Refused);
+                    self.caches.maude_variants.lock().unwrap().insert(
+                        cmd,
+                        MaudeVariantsMemo {
+                            proved_gave_up,
+                            verdict: MaudeVariants::Refused,
+                        },
+                    );
                 }
                 MaudeVariants::Refused.count(stats);
                 Ok(None)
             }
         }
+    }
+
+    /// Ask the contract export of Maude's listings for the variants of the
+    /// command's term `mt` (of `t`), and where it gives up, the generator of
+    /// Maude's listings ([`Self::variants_as_maude`]). Both take the fuel
+    /// [`MAUDE_VARIANTS_FUEL`] and the work bound [`MAUDE_VARIANTS_WORK`].
+    #[cfg(feature = "lean-unification")]
+    fn listed_variants(
+        &self,
+        theory: &crate::lean_unification::Theory,
+        t: &LNTerm,
+        mt: &MTerm,
+    ) -> Result<MaudeVariantsMemo, MaudeError> {
+        use crate::lean_unification::VariantsReply;
+        let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS");
+        let listed = |reply: &VariantsReply| match reply {
+            VariantsReply::Variants(msubsts) => format!("{} members", msubsts.len()),
+            other => format!("{other:?}"),
+        };
+        let equations = self
+            .caches
+            .maude_equations
+            .get_or_init(|| crate::lean_unification::module_equations(&self.sig));
+        let generator = || {
+            crate::lean_unification::maude_variants(
+                theory,
+                self.maude_ranks(),
+                equations,
+                mt,
+                self.reference.maude_variants_fuel,
+                self.reference.maude_variants_work,
+            )
+            .map_err(|e| self.lean_error(e))
+        };
+        #[cfg(test)]
+        let ask = self.reference.proved_maude_variants;
+        #[cfg(not(test))]
+        let ask = true;
+        let mut proved_gave_up = false;
+        if ask && let Some(table) = self.reduction_table()? {
+            let started = std::time::Instant::now();
+            let reply = crate::lean_unification::proved_maude_variants(
+                &table,
+                self.maude_ranks(),
+                equations,
+                mt,
+                self.reference.maude_variants_fuel,
+                self.reference.maude_variants_work,
+            )
+            .map_err(|e| self.lean_error(e))?;
+            if trace {
+                eprintln!(
+                    "[variants] proved Maude listing: {} after {} ms; query {t}",
+                    listed(&reply),
+                    started.elapsed().as_millis()
+                );
+            }
+            match reply {
+                VariantsReply::Variants(msubsts) => {
+                    // For a comparison of the two listings on a corpus: the
+                    // generator's listing of the same request.
+                    if tamarin_utils::env_gate!("TAM_DBG_MAUDE_VARIANTS_COMPARE") {
+                        let same = generator()? == VariantsReply::Variants(msubsts.clone());
+                        eprintln!(
+                            "[variants] proved and proposed listings {}; query {t}",
+                            if same { "agree" } else { "differ" }
+                        );
+                    }
+                    let origin = if table.certified() {
+                        Origin::Proved
+                    } else {
+                        Origin::Assumed
+                    };
+                    return Ok(MaudeVariantsMemo {
+                        proved_gave_up,
+                        verdict: MaudeVariants::Proved(Arc::new(msubsts), origin),
+                    });
+                }
+                VariantsReply::GaveUp => proved_gave_up = true,
+                VariantsReply::Unencodable => {}
+            }
+        }
+        let started = std::time::Instant::now();
+        let reply = generator()?;
+        if trace {
+            eprintln!(
+                "[variants] Maude's listing: {} after {} ms; query {t}",
+                listed(&reply),
+                started.elapsed().as_millis()
+            );
+        }
+        let verdict = match reply {
+            VariantsReply::Variants(msubsts) => MaudeVariants::Proposed(Arc::new(msubsts)),
+            VariantsReply::GaveUp => MaudeVariants::GaveUp,
+            VariantsReply::Unencodable => MaudeVariants::Declined,
+        };
+        Ok(MaudeVariantsMemo {
+            proved_gave_up,
+            verdict,
+        })
     }
 
     /// Native's own route for a request no specialised solver and no bounded
@@ -4551,6 +4685,19 @@ fn trace_unifiers(eqs: &[Equal<LNTerm>], answers: &[Vec<(crate::lterm::LVar, LNT
         text.push('\n');
     }
     eprint!("{text}");
+}
+
+/// The Maude backend's decoding of a `get variants` reply: each variant on
+/// its own clone of the request's context `ctx`.
+#[cfg(feature = "lean-unification")]
+fn decode_variants(
+    msubsts: &[MSubst],
+    ctx: &ConvCtx,
+) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    msubsts
+        .iter()
+        .map(|ms| msubst_to_lnsubst_unify(ms, &mut ctx.clone()))
+        .collect()
 }
 
 /// `TAM_DBG_VARIANTS=1` prints every variant family as it is handed to the
