@@ -1328,6 +1328,9 @@ struct TheoryPipeline<'a> {
     /// `Arc::make_mut` while this pipeline holds the only reference.
     elaborated: std::sync::Arc<tamarin_theory::theory::Theory>,
     wf_report: Vec<tamarin_theory::wellformedness::WfError>,
+    /// Whether `wf_report` holds the theory's wellformedness report, which
+    /// [`Self::check_translated_theory`] adds once the rule variants exist.
+    wf_checked: bool,
     /// The theory's `MaudeSig`, cloned from `elaborated` before SAPIC
     /// translation runs; drives the per-file Maude spawns.
     maude_sig: tamarin_term::maude_sig::MaudeSig,
@@ -1421,6 +1424,61 @@ impl TheoryPipeline<'_> {
         self.file_maude.clone().ok_or_else(|| {
             RunError::Regular(format!("failed to start maude at {:?}", self.maude_path))
         })
+    }
+
+    /// Print on stderr, before `error` stops the run, the Subterm
+    /// Convergence and AC Coherence warnings of the theory when `error` says
+    /// that native's variant computation did not finish or failed: its
+    /// message points at them, and the wellformedness report that holds them
+    /// is printed only with the theory. The warnings are the report's own
+    /// entries once it exists. Before that (the rule variants failed) they
+    /// are computed here: the subterm convergence check reads the signature,
+    /// and the AC coherence check asks a new session of the backend, which
+    /// matches and reduces without variants; it is left out if that session
+    /// fails too. Nothing reaches stdout, and any other error passes through
+    /// unchanged.
+    fn with_equation_warnings(&self, error: RunError) -> RunError {
+        use tamarin_theory::wellformedness::equations;
+        if self.args.algebra_backend.uses_maude()
+            || !tamarin_term::maude_proc::is_variant_failure(&error.to_string())
+        {
+            return error;
+        }
+        let warnings: Vec<_> = if self.wf_checked {
+            self.wf_report
+                .iter()
+                .filter(|e| {
+                    [
+                        equations::SUBTERM_CONVERGENCE_TOPIC,
+                        equations::AC_COHERENCE_TOPIC,
+                    ]
+                    .contains(&e.topic.as_str())
+                })
+                .cloned()
+                .collect()
+        } else {
+            let mut warnings = equations::subterm_convergence_report(&self.elaborated.signature);
+            if let Ok(maude) = MaudeHandle::start_for_tamarin_theory(
+                self.maude_path,
+                self.maude_sig.clone(),
+                self.args.algebra_backend,
+                std::sync::Arc::new(SharedMaudeCaches::default()),
+            ) {
+                let coherence = equations::ac_coherence_report(&maude);
+                if maude.check_backend_status().is_ok() {
+                    warnings.extend(coherence);
+                }
+            }
+            warnings
+        };
+        if !warnings.is_empty() {
+            let mut rep = tamarin_theory::pretty_theory::render_wf_error_report(&warnings);
+            while rep.ends_with('\n') {
+                rep.pop();
+            }
+            eprintln!("\nWARNING: the following wellformedness checks failed!\n\n{rep}\n");
+        }
+        error
     }
 
     fn check_backend_status(&self) -> Result<(), RunError> {
@@ -1726,6 +1784,7 @@ impl TheoryPipeline<'_> {
                     None,
                 ));
         }
+        self.wf_checked = true;
 
         // `showSaturation` is the last argument of `closeTheoryWithMaude`
         // (CloseRule.hs), and exactly two closes pass `False`: the NDC
@@ -2345,6 +2404,7 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             translate_module,
             elaborated: std::sync::Arc::new(elaborated),
             wf_report: Vec::new(),
+            wf_checked: false,
             maude_sig,
             cut,
             auto_sources,
@@ -2360,8 +2420,11 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             return Ok(code);
         }
 
-        st.check_translated_theory()?;
-        st.check_backend_status()?;
+        // A variant computation that did not finish stops the run here or
+        // in the close, before the report that explains it is printed.
+        st.check_translated_theory()
+            .and_then(|()| st.check_backend_status())
+            .map_err(|e| st.with_equation_warnings(e))?;
 
         // `--quit-on-warning` (HS `withVersionAndReport`, TheoryLoader.hs): a non-empty report throws `WarningError`
         // once the full `preReport ++ postReport` exists — i.e. right here,
@@ -2428,8 +2491,10 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
                 results
             }
             None => {
-                let closed = st.close_translated_theory()?;
-                st.check_backend_status()?;
+                let closed = st
+                    .close_translated_theory()
+                    .and_then(|closed| st.check_backend_status().map(|()| closed))
+                    .map_err(|e| st.with_equation_warnings(e))?;
 
                 if opts.precompute_only_mode {
                     // HS `--precompute-only` (Batch.hs): the file's
@@ -2443,8 +2508,9 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
                     let maude = st.require_maude()?;
                     let session = st
                         .build_prover_session(maude, tamarin_theory::prove::CliHeuristic::default())
-                        .map_err(RunError::from)?;
-                    st.check_backend_status()?;
+                        .map_err(RunError::from)
+                        .and_then(|session| st.check_backend_status().map(|()| session))
+                        .map_err(|e| st.with_equation_warnings(e))?;
                     let wf_len = st.wf_report.len();
                     precompute_pending.push((session, wf_len));
                 } else {

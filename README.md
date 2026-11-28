@@ -107,9 +107,12 @@ variants exists and the search would never end. Native and proved-only
 therefore stop it after 65536 narrowing sites (12 s on `f(s(x)) = s(f(x))`;
 `TAM_RS_NATIVE_VARIANTS_WORK` sets the bound, `0` removes it). The run then
 fails with an error that names the term and says that variant computation
-did not finish. No incomplete set of variants is used, and Maude is not
-asked. On native the generator of Maude's listings runs first and gives
-up after 1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
+did not finish. Before the error it prints on stderr the theory's Subterm
+Convergence and AC Coherence warnings, in the words of the wellformedness
+report, which such a run does not reach. No incomplete set of variants is
+used, Maude is not asked, and nothing is written to standard output. On
+native the generator of Maude's listings runs first and gives up after 1024
+narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
 `f(s(x)) = s(f(x))`, so native fails there after 28 s. The heaviest variant
 queries of the regression corpus need at most 48 layers. On the Maude
 backend, Maude's variant computation does not return on such a theory.

@@ -1253,13 +1253,20 @@ after 17 s (534000 questions; 512 takes 2 s, 2048 takes 122 s), and the run
 fails after 28 s in all. Fuel 48 keeps every listing of idbased/BP_IBS_2,
 sp14/group_joux, sp14/TAK1 and sp14/Joux and their output; at 32 the first
 two have listings that give up (2 and 5), at 16 sp14/TAK1 too, and at 8
-sp14/Joux, so the default leaves a margin of more than 21. The
+sp14/Joux, so the default leaves a margin of more than 21. When a session
+fails with either error, the run prints on stderr, before the error, the
+Subterm Convergence and AC Coherence warnings of the theory as the
+wellformedness report words them: the report's own entries once it exists,
+and otherwise (the rule variants failed) the subterm convergence check of the
+signature and the AC coherence check on a new session of the backend, whose
+matches and reductions need no variants. Nothing is written to stdout. The
 corpus never takes this route (`general_export=0` and `checked_export=0` over
 all 449 theories on native and proved-only). A kind-level query, and a table
 outside the folding search, still go to the general export
 (`tamarin_general_variants`, `solver general_export`), which has no work
 bound and cannot be interrupted. Regressions:
-`variants_without_a_finite_family_stop_the_run_with_an_error`
+`variants_without_a_finite_family_stop_the_run_with_an_error` and
+`unfinished_rule_variants_print_the_equation_warnings_first`
 (`tamarin-prover/tests/native_backend.rs`) and
 `ac_idempotence_variants_prove_what_maude_proves`
 (`tamarin-prover/tests/lean_unification.rs`), on whose idempotence equations

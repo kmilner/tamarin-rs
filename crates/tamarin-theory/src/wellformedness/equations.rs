@@ -21,6 +21,11 @@ use crate::pretty_hpj::{self as hpj, Doc};
 
 use super::{underline_topic, WfError, WF_LINE_LENGTH, WF_RIBBON};
 
+/// The topic of [`subterm_convergence_report`].
+pub const SUBTERM_CONVERGENCE_TOPIC: &str = "Subterm Convergence Warning";
+/// The topic of [`ac_coherence_report`].
+pub const AC_COHERENCE_TOPIC: &str = "AC Coherence Warning";
+
 /// Port of HS `checkEquationsSubtermConvergence` (Wellformedness.hs).
 ///
 /// HS works on `thyEquations thy = S.toList (stRules sig S.\\
@@ -83,7 +88,7 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
     // Assemble the full message block: topic header, intro, equations,
     // footer.
     let mut msg = String::new();
-    msg.push_str(&underline_topic("Subterm Convergence Warning"));
+    msg.push_str(&underline_topic(SUBTERM_CONVERGENCE_TOPIC));
     msg.push('\n'); // blank line before intro (HS `$-$`)
     msg.push_str("  User-defined equations must be convergent and have the finite variant property. The following equations are not subterm convergent. If you are sure that the set of equations is nevertheless convergent and has the finite variant property, you can ignore this warning and continue \n");
     msg.push('\n'); // blank line after intro (HS `$-$` before vcat)
@@ -91,7 +96,7 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
     // HS: `$-$ text " \n For more information..."` — note the leading space.
     msg.push_str("   \n For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html ");
 
-    vec![WfError::new("Subterm Convergence Warning", msg)]
+    vec![WfError::new(SUBTERM_CONVERGENCE_TOPIC, msg)]
 }
 
 /// Port of HS `acCoherenceReport` (Wellformedness.hs): the equations that
@@ -187,7 +192,7 @@ pub fn ac_coherence_report(maude: &MaudeHandle) -> Vec<WfError> {
             equation.above_g(extension.nest(2))
         })
         .collect();
-    let topic = "AC Coherence Warning";
+    let topic = AC_COHERENCE_TOPIC;
     let mut msg = underline_topic(topic);
     msg.push('\n');
     // HS `text "...'equations [convergent]:'.\n" $-$ vcat [...]`: the text's

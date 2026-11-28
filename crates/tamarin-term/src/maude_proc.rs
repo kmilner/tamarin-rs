@@ -1060,6 +1060,21 @@ pub const NATIVE_VARIANTS_WORK: &str = "TAM_RS_NATIVE_VARIANTS_WORK";
 #[cfg(feature = "lean-unification")]
 const NATIVE_VARIANTS_WORK_DEFAULT: u64 = 1 << 16;
 
+/// The start of the error that fails a native or proved-only session whose
+/// own variant search did not finish within its bounds.
+pub const VARIANTS_UNFINISHED: &str = "variant computation did not finish for";
+
+/// The start of the error that fails a native or proved-only session whose
+/// checker rejected the family listed on the theory author's premise that the
+/// equations are convergent and have the finite variant property.
+pub const VARIANTS_FAILED: &str = "variant computation failed for";
+
+/// Whether `message` reports one of the two failures above, whose text
+/// points at the Subterm Convergence and AC Coherence warnings.
+pub fn is_variant_failure(message: &str) -> bool {
+    message.contains(VARIANTS_UNFINISHED) || message.contains(VARIANTS_FAILED)
+}
+
 /// The fuel of the port of Maude's unification algorithm: a bound on the
 /// depth of its recursion, far above what a protocol's unification needs.
 /// The work bound of the call ([`SEARCH_WORK`]) bounds its time.
@@ -4338,7 +4353,7 @@ impl MaudeHandle {
             Err(refused @ crate::lean_unification::Error::RejectedVariants { .. }) => {
                 Err(self.caches.fail(|| {
                     NativeFailure::Runtime(format!(
-                        "variant computation failed for {t}: {refused}, family of {} members \
+                        "{VARIANTS_FAILED} {t}: {refused}, family of {} members \
                          listed on the premise that the equations are convergent and have the \
                          finite variant property. The equations may not be convergent or \
                          AC-coherent; check the equations that Tamarin flags with a Subterm \
@@ -4379,7 +4394,7 @@ impl MaudeHandle {
         };
         self.caches.fail(|| {
             NativeFailure::Runtime(format!(
-                "variant computation did not finish for {t}: {stopped}. The equational theory \
+                "{VARIANTS_UNFINISHED} {t}: {stopped}. The equational theory \
                  may lack the finite variant property; check the equations that Tamarin flags \
                  with a Subterm Convergence or AC Coherence warning. No incomplete set of \
                  variants was used"

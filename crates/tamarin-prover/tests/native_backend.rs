@@ -637,7 +637,8 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// and points at the equations, without using an incomplete family or
 /// asking Maude. On native the generator of Maude's listings gives up first,
 /// when its fuel (here a small one, and no bound on its questions) runs out
-/// of layers.
+/// of layers. The Subterm Convergence warning that the error points at is
+/// printed on stderr before it, and nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn variants_without_a_finite_family_stop_the_run_with_an_error() {
@@ -673,6 +674,88 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
             backend == "native",
             "{backend}: {all}"
         );
+        let warning = all
+            .find(SUBTERM_WARNING)
+            .unwrap_or_else(|| panic!("{backend}: {all}"));
+        assert!(warning < all.find("error:").unwrap(), "{backend}: {all}");
+        assert!(!all.contains("AC Coherence Warning"), "{backend}: {all}");
+    }
+}
+
+/// The Subterm Convergence warning of `f(s(x)) = s(f(x))`, as the
+/// wellformedness report prints it.
+#[cfg(feature = "lean-unification")]
+const SUBTERM_WARNING: &str = "WARNING: the following wellformedness checks failed!
+
+Subterm Convergence Warning
+===========================
+
+  User-defined equations must be convergent and have the finite variant property. The following \
+equations are not subterm convergent. If you are sure that the set of equations is nevertheless \
+convergent and has the finite variant property, you can ignore this warning and continue 
+
+    f(s(x)) = s(f(x))
+";
+
+/// A protocol rule whose variants do not finish fails the run before the
+/// wellformedness report exists. The Subterm Convergence and AC Coherence
+/// warnings that the error points at are then computed for the error
+/// (the latter by a new session of the backend) and printed on stderr
+/// before it, in the report's words; nothing reaches stdout.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn unfinished_rule_variants_print_the_equation_warnings_first() {
+    let fixture = Fixture::new(
+        "theory Both begin\n\
+         functions: f/1, s/1, merge/2 [AC]\n\
+         equations: f(s(x)) = s(f(x))\n\
+         equations [convergent]: merge(x, x) = x\n\
+         rule Apply: [In(x)] --[ Seen(f(x)) ]-> [Out(f(x))]\n\
+         lemma seen: exists-trace \"Ex z #i. Seen(z) @ i\"\n\
+         end\n",
+    );
+    for backend in ["native", "proved-only"] {
+        let output = fixture
+            .command_on(backend)
+            .env("TAM_RS_NATIVE_VARIANTS_WORK", "8192")
+            .env("TAM_RS_MAUDE_VARIANTS_FUEL", "64")
+            .args(["--no-ndc", "--prove"])
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(
+            !fixture.dir.join("called").exists(),
+            "{backend} invoked Maude"
+        );
+        let all = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(output.status.code(), Some(0), "{backend}: {all}");
+        assert!(output.stdout.is_empty(), "{backend}: {all}");
+        let error = all
+            .find(
+                "error: Maude error: native algebra backend failed: variant computation did not \
+                   finish for LIST(x, f(x)):",
+            )
+            .unwrap_or_else(|| panic!("{backend}: {all}"));
+        let subterm = all
+            .find(SUBTERM_WARNING)
+            .unwrap_or_else(|| panic!("{backend}: {all}"));
+        let coherence = all
+            .find(
+                "AC Coherence Warning
+====================
+
+  The following equations rewrite at an AC operator,",
+            )
+            .unwrap_or_else(|| panic!("{backend}: {all}"));
+        assert!(
+            all[coherence..].contains(
+                "    (x merge x) = x
+    extension: (x merge x merge r.1) = (x merge r.1)
+"
+            ),
+            "{backend}: {all}"
+        );
+        assert!(subterm < coherence && coherence < error, "{backend}: {all}");
     }
 }
 
