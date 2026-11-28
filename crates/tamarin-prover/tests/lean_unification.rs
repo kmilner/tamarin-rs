@@ -303,7 +303,18 @@ fn run_corpus(example: &str, backend: &str, args: &[&str]) -> (String, String) {
 }
 
 fn run_model(example: &std::path::Path, backend: &str, args: &[&str]) -> (String, String) {
+    run_model_with(example, backend, args, &[])
+}
+
+/// [`run_model`] with the variables `env` set.
+fn run_model_with(
+    example: &std::path::Path,
+    backend: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
+        .envs(env.iter().copied())
         .env_remove("TAM_RS_VARIANT_CHECK_WORK")
         .arg(format!("--algebra-backend={backend}"))
         .arg(if backend == "proved-only" {
@@ -350,11 +361,12 @@ fn native_prints_what_maude_prints_on_xor_and_bilinear_protocols() {
 }
 
 /// On native, a `get variants` command the Maude backend sends to Maude goes
-/// to the generator of Maude's listings, and its family, once the
-/// certificate checker accepted it, is decoded by that backend's code. On a
+/// to the contract export of Maude's listings, whose family is decoded by
+/// that backend's code and used without the certificate checker. On a
 /// bilinear protocol whose rule variants native used to list in another
 /// order and with other witnesses, native prints what the Maude backend
-/// prints.
+/// prints, every listing comes from the contract export, and the checker
+/// sees none of them.
 #[test]
 fn native_prints_what_maude_prints_on_a_bilinear_protocol_with_many_variants() {
     if !common::maude_available() {
@@ -362,12 +374,51 @@ fn native_prints_what_maude_prints_on_a_bilinear_protocol_with_many_variants() {
     }
     let example = "sp14/TAK1.spthy";
     let (reference, _) = run_corpus(example, "maude", &["--prove"]);
-    let (native, _) = run_corpus(example, "native", &["--prove"]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tamarin-prover/examples")
+        .join(example);
+    let (native, stderr) = run_model_with(
+        &path,
+        "native",
+        &["--prove"],
+        &[
+            ("TAM_MAUDE_CACHE_STATS", "1"),
+            ("TAM_DBG_VARIANT_CHECK", "1"),
+        ],
+    );
     assert!(
         reference.contains("Session_Key_Secrecy (all-traces): verified"),
         "{reference}"
     );
     assert_parity(Parity::Output, &native, &reference, example);
+    let count = |key: &str| {
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+            .flat_map(|line| line.split(' '))
+            .filter_map(|cell| cell.split_once('='))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, count)| count.parse::<u64>().unwrap())
+            .sum::<u64>()
+    };
+    assert!(count("maude_variants_proved") > 0, "{stderr}");
+    for key in [
+        "maude_variants_proved_gave_up",
+        "maude_variants",
+        "maude_variants_gave_up",
+        "maude_variants_refused",
+        "maude_variants_declined",
+    ] {
+        assert_eq!(count(key), 0, "{key}: {stderr}");
+    }
+    // The checker still sees the families of the free applications
+    // (`fst(x)`, `snd(x)`) that native narrows itself, but no rule's.
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with("[variant check]") && line.contains("query LIST(")),
+        "{stderr}"
+    );
 }
 
 #[test]

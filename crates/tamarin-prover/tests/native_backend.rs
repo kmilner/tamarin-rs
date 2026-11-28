@@ -246,6 +246,60 @@ fn ac_marker_variant_preserves_the_reachable_trace() {
     );
 }
 
+/// The marker theory's `merge(red, red) = red` is not AC-coherent, so on
+/// native the contract export of Maude's listings gives up on every request.
+/// The generator of Maude's listings is asked instead: the checker accepts
+/// its family on most requests and refuses it on two, which native's own
+/// route answers. Native prints what proved-only prints.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn native_falls_back_where_the_contract_export_gives_up() {
+    let fixture = Fixture::new(include_str!("fixtures/native_ac_marker_trace.spthy"));
+    let prove = |backend: &str| {
+        let output = fixture
+            .command_on(backend)
+            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .args(["--processors=1", "--prove"])
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(
+            !fixture.dir.join("called").exists(),
+            "{backend} invoked Maude"
+        );
+        let (code, stdout, error) = outcome(&output);
+        assert_eq!(code, Some(0), "{backend}: {stdout}\n{error}");
+        let lines: Vec<String> = stdout
+            .lines()
+            .filter(|line| !line.contains("processing time"))
+            .map(|line| line.replace("not used (native)", "not used (proved-only)"))
+            .collect();
+        (lines, String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (native, stderr) = prove("native");
+    let count = |key: &str| {
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+            .flat_map(|line| line.split(' '))
+            .filter_map(|cell| cell.split_once('='))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, count)| count.parse::<u64>().unwrap())
+            .sum::<u64>()
+    };
+    assert_eq!(count("maude_variants_proved"), 0, "{stderr}");
+    assert!(count("maude_variants_proved_gave_up") > 0, "{stderr}");
+    assert!(count("maude_variants") > 0, "{stderr}");
+    assert!(count("maude_variants_refused") > 0, "{stderr}");
+    assert!(
+        native
+            .iter()
+            .any(|line| line.contains("possible (exists-trace): verified (3 steps)")),
+        "{native:?}"
+    );
+    assert_eq!(native, prove("proved-only").0);
+}
+
 /// Rules whose variants no specialised solver covers: a destructor or an
 /// inverse above an exponentiation or an exclusive-or of two received
 /// messages. Proved-only used to hand these to a Lean search that did not
@@ -635,9 +689,9 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// interrupt, and the run did not return. Now the search stops at its bound
 /// (here a small one) and the run fails with an error that names the term
 /// and points at the equations, without using an incomplete family or
-/// asking Maude. On native the generator of Maude's listings gives up first,
-/// when its fuel (here a small one, and no bound on its questions) runs out
-/// of layers. The Subterm Convergence warning that the error points at is
+/// asking Maude. On native the contract export of Maude's listings and then
+/// the generator give up first, when their fuel (here a small one, and no
+/// bound on their questions) runs out of layers. The Subterm Convergence warning that the error points at is
 /// printed on stderr before it, and nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
@@ -669,11 +723,18 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
             assert!(stderr.contains(part), "{backend}: {stderr}");
         }
         let all = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            all.contains("[variants] Maude's listing: GaveUp"),
-            backend == "native",
-            "{backend}: {all}"
-        );
+        // On native the contract export of Maude's listings gives up, and
+        // then the generator, each when its fuel runs out.
+        for listing in [
+            "[variants] proved Maude listing: GaveUp",
+            "[variants] Maude's listing: GaveUp",
+        ] {
+            assert_eq!(
+                all.contains(listing),
+                backend == "native",
+                "{backend}: {all}"
+            );
+        }
         let warning = all
             .find(SUBTERM_WARNING)
             .unwrap_or_else(|| panic!("{backend}: {all}"));

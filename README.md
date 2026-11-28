@@ -75,13 +75,20 @@ every other query is answered exactly as on the Maude backend, by its Rust
 front ends. Its AC and C unifications run a proved port of Maude's own
 unification algorithm under Maude's term order on the theory's module, so
 they list Maude's unifiers in Maude's order. Its variant queries go first to
-a generator of Maude's `get variants` listings in the same library, which
-lists Maude's variants in Maude's order and numbering; that family is used
-only once the proved certificate checker has accepted it, and where the
-generator gives up or the checker refuses it, native's own variant solvers
-answer. Native therefore prints what the Maude backend prints on every theory
-of the regression corpus but one, whose equation is not AC-coherent: there
-Maude's listing misses a variant and the checker refuses it. All three
+a proved export of the same library that lists Maude's `get variants`
+reply, Maude's variants in Maude's order and numbering. Its family is a
+complete set of variants whenever the equations are convergent, as Maude
+assumes and as the certifier below establishes for the tables it accepts;
+that is proved, so the family is used without a further check. The export
+gives up on a theory whose AC equations are not AC-coherent, on a query
+with a kind-level product, and when its fuel runs out. Native then asks the
+unproved generator of Maude's listings behind that export, and uses its
+family only once the proved certificate checker has accepted it; where that
+generator gives up too or the checker refuses its family, native's own
+variant solvers answer. Native therefore prints what the Maude backend prints
+on every theory of the regression corpus but one, whose equation is not
+AC-coherent: there Maude's listing misses a variant and the checker refuses
+it. All three
 backends print the AC coherence warning described below for that theory. It is faster
 than proved-only on theories with many unification queries.
 
@@ -111,10 +118,12 @@ did not finish. Before the error it prints on stderr the theory's Subterm
 Convergence and AC Coherence warnings, in the words of the wellformedness
 report, which such a run does not reach. No incomplete set of variants is
 used, Maude is not asked, and nothing is written to standard output. On
-native the generator of Maude's listings runs first and gives up after 1024
-narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
-`f(s(x)) = s(f(x))`, so native fails there after 28 s. The heaviest variant
-queries of the regression corpus need at most 48 layers. On the Maude
+native the proved export of Maude's listings runs first and gives up after
+1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
+`f(s(x)) = s(f(x))`. Its reply does not say why it gave up, so the generator
+behind it is asked next and runs the same search to the same end, another
+17 s, and native fails there after 46 s. The heaviest variant queries of the
+regression corpus need at most 48 layers. On the Maude
 backend, Maude's variant computation does not return on such a theory.
 
 The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
