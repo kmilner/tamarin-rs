@@ -120,9 +120,9 @@ report, which such a run does not reach. No incomplete set of variants is
 used, Maude is not asked, and nothing is written to standard output. On
 native the proved export of Maude's listings runs first and gives up after
 1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
-`f(s(x)) = s(f(x))`. Its reply does not say why it gave up, so the generator
-behind it is asked next and runs the same search to the same end, another
-17 s, and native fails there after 46 s. The heaviest variant queries of the
+`f(s(x)) = s(f(x))`. Its reply says that its search ran out, so the
+generator behind it, which would run the same search to the same end, is not
+asked, and native fails there after 29 s. The heaviest variant queries of the
 regression corpus need at most 48 layers. On the Maude
 backend, Maude's variant computation does not return on such a theory.
 
