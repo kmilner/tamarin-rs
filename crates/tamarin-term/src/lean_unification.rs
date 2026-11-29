@@ -94,20 +94,8 @@ pub(crate) fn match_in(
         .solve(|rows| whole::total_match(theory, rows, bindable))
 }
 
-/// Decide whether [`match_modulo_attributes`] would return an answer, without
-/// listing the answers. `None` when the request is outside the module.
-pub fn has_match_modulo_attributes(
-    sig: &crate::maude_sig::MaudeSig,
-    patterns_and_subjects: &[Equal<LNTerm>],
-    bindable: impl Fn(&LVar) -> bool,
-) -> Result<Option<bool>, Error> {
-    match Theory::new(sig) {
-        Some(theory) => has_match_in(&Arc::new(theory), patterns_and_subjects, bindable),
-        None => Ok(None),
-    }
-}
-
-/// [`has_match_modulo_attributes`] over the description of the signature.
+/// Decide whether [`match_in`] would return an answer, without listing the
+/// answers. `None` when the request is outside the module.
 pub(crate) fn has_match_in(
     theory: &Arc<Theory>,
     patterns_and_subjects: &[Equal<LNTerm>],
