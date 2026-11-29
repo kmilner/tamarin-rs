@@ -325,6 +325,66 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
     assert_eq!(native, proved_only);
 }
 
+/// On proved-only the constraint solver takes no normal-form verdict from
+/// the Rust check `norm::go_nf`: every one is the proved normalizer's reply
+/// compared with the term, on a certified table (Diffie-Hellman) and on one
+/// the certifier does not accept (user equations, where the verdicts rest on
+/// the author's convergence premise). The proofs are native's, which still
+/// asks `go_nf`.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_takes_no_normal_form_verdict_from_rust() {
+    for theory in [
+        include_str!("fixtures/native_dh_agreement.spthy"),
+        include_str!("fixtures/native_user_equations_pairing.spthy"),
+    ] {
+        let fixture = Fixture::new(theory);
+        let prove = |backend: &str| {
+            let output = fixture
+                .command_on(backend)
+                .env("TAM_MAUDE_CACHE_STATS", "1")
+                .args(["--processors=1", "--prove"])
+                .arg(fixture.dir.join("input.spthy"))
+                .output()
+                .unwrap();
+            assert!(!fixture.dir.join("called").exists());
+            let (code, stdout, error) = outcome(&output);
+            assert_eq!(code, Some(0), "{backend}: {stdout}\n{error}");
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            // The normal-form cells of the solver's tally: `go_nf`'s
+            // verdicts, decided structurally or after asking the matcher.
+            let go_nf: u64 = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("[ALGEBRA_PROVENANCE] solver ("))
+                .filter_map(|line| {
+                    line.split(" | ")
+                        .find(|part| part.starts_with("normal_form "))
+                })
+                .flat_map(|part| part.split(' ').skip(1))
+                .filter_map(|cell| cell.split_once('='))
+                .map(|(_, count)| count.parse::<u64>().unwrap())
+                .sum();
+            let asked: u64 = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("[NORMAL_FORMS] proved_asked="))
+                .map(|line| line.split(' ').next().unwrap().parse::<u64>().unwrap())
+                .sum();
+            let lines: Vec<String> = stdout
+                .lines()
+                .map(|line| line.replace("not used (native)", "not used (proved-only)"))
+                .collect();
+            (lines, go_nf, asked, stderr)
+        };
+        let (proved_only, rust, asked, stderr) = prove("proved-only");
+        assert_eq!(rust, 0, "{stderr}");
+        assert!(asked > 0, "{stderr}");
+        let (native, rust, asked, stderr) = prove("native");
+        assert!(rust > 0, "{stderr}");
+        assert_eq!(asked, 0, "{stderr}");
+        assert_eq!(native, proved_only);
+    }
+}
+
 /// Rules whose variants no specialised solver covers: a destructor or an
 /// inverse above an exponentiation or an exclusive-or of two received
 /// messages. Proved-only used to hand these to a Lean search that did not

@@ -214,7 +214,8 @@ fn has_non_normal_terms(ctx: &ProofContext, sys: &System) -> bool {
     // early-exit still helps for pair-only theories with no subterm
     // rewrite rules.
     let sig = ctx.maude.maude_sig();
-    if sig.reducible_fun_syms.is_empty() {
+    // Proved-only asks the proved normalizer even here.
+    if sig.reducible_fun_syms.is_empty() && ctx.maude.backend().may_decide_normal_forms_in_rust() {
         return false;
     }
     let irreducible = &sig.irreducible_fun_syms_fast;
@@ -271,7 +272,7 @@ fn nf_memoized(
     if let Some(&hit) = memo.get(t) {
         return hit;
     }
-    let is_nf = tamarin_term::norm::nf_via_haskell_maude_with_sig(msig, maude, t);
+    let is_nf = tamarin_term::norm::is_normal_on_backend(msig, maude, t);
     memo.insert(t.clone(), is_nf);
     is_nf
 }
@@ -299,8 +300,9 @@ fn any_non_nf(
     match t {
         Term::Lit(Lit::Con(_)) => false,
         // Bare variables are always in normal form (`go_nf` returns true
-        // for every `Lit`), so skip the NF-check call.
-        Term::Lit(Lit::Var(_)) => false,
+        // for every `Lit`), so skip the NF-check call, except on
+        // proved-only, which takes no verdict from Rust.
+        Term::Lit(Lit::Var(_)) if maude.backend().may_decide_normal_forms_in_rust() => false,
         Term::App(sym, args) if irreducible.contains(sym) => args
             .iter()
             .any(|a| any_non_nf(maude, msig, irreducible, memo, a)),
@@ -2038,8 +2040,7 @@ impl SubstNfChecker {
             // arguments (multiset / mult / xor / nat-plus), so
             // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
             // representations but both in NF.
-            let is_nf =
-                tamarin_term::norm::nf_via_haskell_maude_with_sig(&sig, &self.maude, &t_prime);
+            let is_nf = tamarin_term::norm::is_normal_on_backend(&sig, &self.maude, &t_prime);
             if !is_nf {
                 return true;
             }

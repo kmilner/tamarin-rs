@@ -352,6 +352,14 @@ struct MaudeCacheStats {
     match_nanos: AtomicU64,
     #[cfg(feature = "lean-unification")]
     match_fresh_nanos: AtomicU64,
+    /// On proved-only, the solver's normal-form questions
+    /// [`MaudeHandle::is_normal_form`] was asked, those it answered from its
+    /// memo, and the time its other answers took. (What `norm::go_nf`
+    /// decides on the other backends is counted among the solver's answers
+    /// of the provenance tally.)
+    normal_asked: AtomicU64,
+    normal_memo_hits: AtomicU64,
+    normal_nanos: AtomicU64,
 }
 
 /// Adds the time from its creation to its drop to a counter of nanoseconds.
@@ -474,6 +482,11 @@ pub struct SharedMaudeCaches {
     /// every search step — so the same subterm gets reduced repeatedly
     /// during a single proof.  Caching cuts those repeat round-trips.
     reduce: Mutex<tamarin_utils::FastMap<LNTerm, (LNTerm, Origin)>>,
+    /// Proved-only's normal-form verdicts by term
+    /// ([`MaudeHandle::is_normal_form`]): each is the proved normalizer's
+    /// reply on that term compared with it, a function of the term and the
+    /// session's table.
+    normal_forms: Mutex<tamarin_utils::FastMap<LNTerm, bool>>,
     /// The session's rewrite table in wire form with the certifier's verdict,
     /// built on the first normalization that needs it. `Some(None)` records
     /// that the module's rules cannot be encoded.
@@ -767,6 +780,21 @@ impl Drop for SharedMaudeCaches {
                     None => "unencodable",
                 };
                 eprintln!("[ALGEBRA_PROVENANCE] rewrite table: {verdict}");
+            }
+            let asked = count(&s.normal_asked);
+            if asked != 0 {
+                let hits = count(&s.normal_memo_hits);
+                eprintln!(
+                    "[NORMAL_FORMS] proved_asked={asked} memo_hits={hits} decided={} ms_decided={:.1}",
+                    asked - hits,
+                    count(&s.normal_nanos) as f64 / 1e6,
+                );
+            }
+            #[cfg(feature = "lean-unification")]
+            if let Some(Some(table)) = &*self.reduction_table.lock().unwrap() {
+                if let Some(line) = table.timing_report() {
+                    eprintln!("{line}");
+                }
             }
             #[cfg(feature = "lean-unification")]
             {
@@ -3049,6 +3077,82 @@ impl MaudeHandle {
         }
         self.caches.provenance.record(Asked::Reduce, Origin::Maude);
         Ok(result)
+    }
+
+    /// Whether `t` is in normal form, decided by the proved normalizer alone:
+    /// `t` is normal exactly when the reply on its canonical form is that
+    /// form, which is the equality of the two modulo AC and C.
+    ///
+    /// On a table the certifier accepted the reply is the unique normal form
+    /// (`theoryReduce_certified`), so a different reply refutes normality
+    /// and an equal one proves it. On any other table the reply is an
+    /// irreducible reduct of `t` along one rewrite path
+    /// (`theoryPathReduce_correct`): an equal reply still proves `t` normal;
+    /// a different one is a rewrite of `t`, which refutes normality as long
+    /// as rewriting a normal term only rearranges it modulo AC and C, and
+    /// under the author's premise that the equations are convergent. A
+    /// refusal of either export is an error, never a verdict.
+    ///
+    /// No Rust shortcut answers first, not even for a variable. Verdicts are
+    /// memoised per term for the session.
+    pub fn is_normal_form(&self, t: &LNTerm) -> Result<bool, MaudeError> {
+        self.check_backend_status()?;
+        cancellation::check()?;
+        let stats = &self.caches.stats;
+        stats.normal_asked.fetch_add(1, Ordering::Relaxed);
+        if let Some(&hit) = self.caches.normal_forms.lock().unwrap().get(t) {
+            stats.normal_memo_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+        let start = std::time::Instant::now();
+        let normal = self.proved_normal_form(t)?;
+        stats
+            .normal_nanos
+            .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        if self.intact() {
+            self.caches
+                .normal_forms
+                .lock()
+                .unwrap()
+                .insert(t.clone(), normal);
+        }
+        Ok(normal)
+    }
+
+    /// [`Self::is_normal_form`] without the memo.
+    #[cfg(feature = "lean-unification")]
+    fn proved_normal_form(&self, t: &LNTerm) -> Result<bool, MaudeError> {
+        use crate::lean_unification::Normality;
+        let canonical = self.canonical_command_term(t, "normalization")?;
+        let sent = canonical.as_ref().unwrap_or(t);
+        let Some(table) = self.reduction_table()? else {
+            return Err(self.unsupported_native_operation("normalization"));
+        };
+        let follow_path = self.theory_fallback || self.reference.reduce;
+        let (verdict, cached) = table
+            .normal(sent, follow_path, self.reference.search_work)
+            .map_err(|error| self.lean_error(error))?;
+        let (normal, origin) = match verdict {
+            Normality::Certified(normal) => (normal, Origin::Proved),
+            Normality::Path(normal) => (normal, Origin::Assumed),
+            Normality::Unsupported => {
+                return Err(self.unsupported_native_operation("normalization"))
+            }
+            Normality::Undecided => {
+                return Err(self.unsupported_native_operation(UNCERTIFIED_TABLE))
+            }
+        };
+        if cached {
+            self.caches.provenance.record_cached(Asked::Reduce, origin);
+        } else {
+            self.caches.provenance.record(Asked::Reduce, origin);
+        }
+        Ok(normal)
+    }
+
+    #[cfg(not(feature = "lean-unification"))]
+    fn proved_normal_form(&self, _: &LNTerm) -> Result<bool, MaudeError> {
+        Err(self.unsupported_native_operation("normalization"))
     }
 
     /// The session's rewrite table in wire form with the certifier's verdict,

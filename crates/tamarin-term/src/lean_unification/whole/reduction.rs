@@ -49,6 +49,21 @@ pub(crate) enum Reduced {
     Unsupported,
 }
 
+/// Whether a term is its own normal form, by [`ReductionTable::normal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Normality {
+    /// The reply of the export on a table the certifier accepted is (true)
+    /// or is not (false) the term.
+    Certified(bool),
+    /// The reply of the single-path export on any other table is (true) or
+    /// is not (false) the term.
+    Path(bool),
+    /// As [`Reduced::Undecided`].
+    Undecided,
+    /// As [`Reduced::Unsupported`].
+    Unsupported,
+}
+
 /// The session's rewrite table in wire form, with the certifier's verdict.
 ///
 /// The table is the theory description and the user rules: their node rows,
@@ -62,6 +77,30 @@ pub(crate) enum Reduced {
 pub(crate) struct ReductionTable {
     packet: Packet,
     certified: bool,
+    /// Time spent by [`Self::reduce`], for the session summary.
+    timing: ReduceTiming,
+    /// The verdicts of [`Self::normal`] by the words of their request.
+    normal_words: std::sync::Mutex<rustc_hash::FxHashMap<Box<[u64]>, Normality>>,
+}
+
+/// The calls of [`ReductionTable::reduce`] and the nanoseconds they spent
+/// encoding the term, in the exports and decoding the reply.
+#[derive(Default)]
+struct ReduceTiming {
+    calls: std::sync::atomic::AtomicU64,
+    word_hits: std::sync::atomic::AtomicU64,
+    encode: std::sync::atomic::AtomicU64,
+    export: std::sync::atomic::AtomicU64,
+    decode: std::sync::atomic::AtomicU64,
+}
+
+impl ReduceTiming {
+    fn add(counter: &std::sync::atomic::AtomicU64, since: std::time::Instant) {
+        counter.fetch_add(
+            since.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
 
 /// The rules of `sig` that are not rules of an enabled builtin theory
@@ -166,7 +205,12 @@ impl ReductionTable {
         }
         let certified =
             certify(&packet, CERTIFIER_DEPTH)? || certify(&packet, CERTIFIER_RETRY_DEPTH)?;
-        Ok(Some(Self { packet, certified }))
+        Ok(Some(Self {
+            packet,
+            certified,
+            timing: ReduceTiming::default(),
+            normal_words: Default::default(),
+        }))
     }
 
     /// The certifier's verdict on this table at rewrite depth `fuel`.
@@ -177,6 +221,23 @@ impl ReductionTable {
 
     pub(crate) fn certified(&self) -> bool {
         self.certified
+    }
+
+    /// One line on the time [`Self::reduce`] spent, if it was called.
+    pub(crate) fn timing_report(&self) -> Option<String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = &self.timing;
+        let calls = t.calls.load(Relaxed);
+        let ms = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed) as f64 / 1e6;
+        (calls != 0).then(|| {
+            format!(
+                "[REDUCE_EXPORT] calls={calls} word_hits={} ms_encode={:.1} ms_export={:.1} ms_decode={:.1}",
+                t.word_hits.load(Relaxed),
+                ms(&t.encode),
+                ms(&t.export),
+                ms(&t.decode),
+            )
+        })
     }
 
     /// The table words, as the certifier saw them.
@@ -200,10 +261,70 @@ impl ReductionTable {
         follow_path: bool,
         work: u64,
     ) -> Result<Reduced, Error> {
+        let started = std::time::Instant::now();
+        self.timing
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut term = self.packet.further();
         let Some(root) = term.encode_theory(input) else {
             return Ok(Reduced::Unsupported);
         };
+        ReduceTiming::add(&self.timing.encode, started);
+        self.reduce_encoded(&term, root, input, follow_path, work)
+    }
+
+    /// Whether `input`, which the caller built through the smart
+    /// constructors, is its own normal form: [`Self::reduce`] with the reply
+    /// compared with `input`, on the same exports and with the same
+    /// declines, and whether the verdict came from the memo. A reply is a function of the words of the request, so the
+    /// verdict is memoised by those words: the rows of the term and its root,
+    /// in which variables and names are numbered by first occurrence. Two
+    /// terms with the same words are the same term up to an injective
+    /// renaming of variables and names that keeps their sorts, and the reply
+    /// on either decodes to the other's under the same renaming, so the
+    /// comparison has the same outcome.
+    pub(crate) fn normal(
+        &self,
+        input: &LNTerm,
+        follow_path: bool,
+        work: u64,
+    ) -> Result<(Normality, bool), Error> {
+        let started = std::time::Instant::now();
+        let mut term = self.packet.further();
+        let Some(root) = term.encode_theory(input) else {
+            return Ok((Normality::Unsupported, false));
+        };
+        let key = term.term_words(root);
+        ReduceTiming::add(&self.timing.encode, started);
+        if let Some(&verdict) = self.normal_words.lock().unwrap().get(&key) {
+            self.timing
+                .word_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok((verdict, true));
+        }
+        self.timing
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let verdict = match self.reduce_encoded(&term, root, input, follow_path, work)? {
+            Reduced::Certified(reply) => Normality::Certified(reply == *input),
+            Reduced::Path(reply) => Normality::Path(reply == *input),
+            Reduced::Undecided => return Ok((Normality::Undecided, false)),
+            Reduced::Unsupported => return Ok((Normality::Unsupported, false)),
+        };
+        self.normal_words.lock().unwrap().insert(key, verdict);
+        Ok((verdict, false))
+    }
+
+    /// [`Self::reduce`] on the term at `root` of `term`, a block of rows that
+    /// follows the table, which encodes `input`.
+    fn reduce_encoded(
+        &self,
+        term: &Packet,
+        root: u64,
+        input: &LNTerm,
+        follow_path: bool,
+        work: u64,
+    ) -> Result<Reduced, Error> {
         initialize()?;
         let theory = self.packet.theory()?;
         // The table rows are word for word the rows the certifier saw; the
@@ -221,6 +342,7 @@ impl ReductionTable {
         let mut fuel = PATH_DEPTH;
         LEAN_THREAD.with(|_| loop {
             cancellation::check().map_err(|_| Error::Cancelled)?;
+            let exported = std::time::Instant::now();
             let mut watch = Watch::new("reduction", work);
             // SAFETY: all slices and the watch live through the call.
             // MatchRows owns the returned array. `table` is at most the
@@ -246,6 +368,7 @@ impl ReductionTable {
             };
             // A stopped call returned no reply.
             watch.finish()?;
+            ReduceTiming::add(&self.timing.export, exported);
             let reply = MatchRows::new(raw)?;
             match (total::header(&reply)?, reply.rows(0), kernel) {
                 // More depth always settles a certified table; the reply is
@@ -257,7 +380,9 @@ impl ReductionTable {
                 // The table is not range restricted, or the reduct lost a sort.
                 (2, 1, Kernel::Path) => return Ok(Reduced::Unsupported),
                 (1, 2, _) => {
-                    let result = read_normal_form(&term, &reply, input)?;
+                    let decoded = std::time::Instant::now();
+                    let result = read_normal_form(term, &reply, input)?;
+                    ReduceTiming::add(&self.timing.decode, decoded);
                     return Ok(match kernel {
                         Kernel::Certified => Reduced::Certified(result),
                         Kernel::Path => Reduced::Path(result),

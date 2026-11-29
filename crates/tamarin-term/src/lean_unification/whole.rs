@@ -14,7 +14,7 @@ mod packed;
 pub(crate) use packed::{unpack_conjunction, Conjunction};
 mod reduction;
 pub use reduction::reduction_for_convergent_theory;
-pub(crate) use reduction::{FamilyCheck, Reduced, ReductionTable};
+pub(crate) use reduction::{FamilyCheck, Normality, Reduced, ReductionTable};
 mod total;
 mod unify_check;
 pub(crate) use total::Unifiers;
@@ -419,6 +419,19 @@ impl Packet {
 
     fn rows(&self) -> Vec<WordSlice> {
         self.nodes.rows().map(WordSlice::new).collect()
+    }
+
+    /// The words a single-term request adds to its table: the node rows in
+    /// order, each behind its length, and the root.
+    fn term_words(&self, root: u64) -> Box<[u64]> {
+        let mut words = Vec::with_capacity(2 + self.nodes.words.len() + self.nodes.len());
+        words.push(self.nodes.len() as u64);
+        for row in self.nodes.rows() {
+            words.push(row.len() as u64);
+            words.extend(row);
+        }
+        words.push(root);
+        words.into_boxed_slice()
     }
 }
 

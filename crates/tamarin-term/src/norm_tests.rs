@@ -207,7 +207,7 @@ fn normal_form_check_uses_existence_for_ambiguous_compound_rule() {
     assert!(!nf_via_haskell_maude(&native, &subject));
     assert!(oracle.stats().match_count > 0);
     // Proved-only decides the same match through the proved existence export.
-    use crate::algebra_provenance::{Command, Origin};
+    use crate::algebra_provenance::{Command, Origin, SolverAnswer};
     let tally = native.provenance();
     assert_eq!(tally.total(Command::Match), 1);
     assert_eq!(tally.fresh(Command::Match, Origin::Proved), 1);
@@ -429,4 +429,102 @@ fn go_nf_reads_each_rule_s_own_lhs_flag() {
     );
     assert!(!nf_via_haskell(&sig, &reducible));
     assert!(nf_via_haskell(&sig, &normal));
+}
+
+/// On proved-only the solver's normal-form predicate is the proved
+/// normalizer's reply compared with the term, and `go_nf` is never asked: on
+/// terms of every reducibility pattern `go_nf` knows (Diffie-Hellman,
+/// exclusive or, bilinear pairing, subterm rules) and their normal
+/// counterparts the two verdicts agree, the handle's count of `go_nf`
+/// verdicts stays zero, and a renamed copy of a term is answered from the
+/// memo of request words with the same verdict. Native still asks `go_nf`.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_normal_forms_agree_with_go_nf_without_asking_it() {
+    use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_provenance::{Command, Origin, SolverAnswer};
+    use crate::builtin::{
+        dh_neutral, emap, exp, fresh_var, fst, inv, msg_var, mult, one_const, pair, pmult, sdec,
+        senc, xor, zero_const,
+    };
+    use crate::maude_sig::{bp_maude_sig, sym_enc_maude_sig, xor_maude_sig};
+    let sig = pair_maude_sig()
+        .merge(sym_enc_maude_sig())
+        .merge(bp_maude_sig())
+        .merge(xor_maude_sig())
+        .refresh();
+    let start = |backend| {
+        MaudeHandle::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
+    };
+    let (proved, native) = (
+        start(AlgebraBackend::ProvedOnly),
+        start(AlgebraBackend::Native),
+    );
+    let terms = |i: u64| -> Vec<LNTerm> {
+        let (x, y, z) = (msg_var("x", i), msg_var("y", i), msg_var("z", i));
+        let (k, n) = (fresh_var("k", i), fresh_var("n", i));
+        vec![
+            x.clone(),
+            k.clone(),
+            exp(exp(x.clone(), y.clone()), z.clone()),
+            exp(x.clone(), mult(y.clone(), z.clone())),
+            exp(x.clone(), one_const()),
+            exp(dh_neutral(), y.clone()),
+            inv(inv(x.clone())),
+            inv(mult(inv(x.clone()), y.clone())),
+            mult(x.clone(), inv(x.clone())),
+            mult(inv(x.clone()), inv(y.clone())),
+            inv(mult(x.clone(), y.clone())),
+            pair(mult(x.clone(), one_const()), k.clone()),
+            xor(x.clone(), x.clone()),
+            xor(x.clone(), zero_const()),
+            xor(k.clone(), n.clone()),
+            pmult(x.clone(), pmult(y.clone(), z.clone())),
+            pmult(one_const(), z.clone()),
+            pmult(mult(x.clone(), y.clone()), z.clone()),
+            emap(pmult(x.clone(), y.clone()), z.clone()),
+            emap(x.clone(), y.clone()),
+            fst(pair(x.clone(), y.clone())),
+            sdec(senc(x.clone(), k.clone()), k.clone()),
+            sdec(senc(x.clone(), k.clone()), n.clone()),
+            senc(fst(x.clone()), k.clone()),
+            pair(x, senc(y, n)),
+        ]
+    };
+    let mut verdicts = Vec::new();
+    for t in terms(100) {
+        let expected = nf_via_haskell(&sig, &t);
+        assert_eq!(
+            is_normal_on_backend(&sig, &proved, &t),
+            expected,
+            "proved normalizer disagrees with go_nf on {t}"
+        );
+        verdicts.push(expected);
+    }
+    assert!(verdicts.contains(&true) && verdicts.contains(&false));
+    // Renamed copies: same verdicts, from the memo of request words.
+    for (t, expected) in terms(200).iter().zip(&verdicts) {
+        assert_eq!(is_normal_on_backend(&sig, &proved, t), *expected, "{t}");
+    }
+    proved.check_backend_status().unwrap();
+    let go_nf_verdicts = |h: &MaudeHandle| {
+        h.solver_count(SolverAnswer::NormalFormStructural)
+            + h.solver_count(SolverAnswer::NormalFormSentOn)
+    };
+    assert_eq!(go_nf_verdicts(&proved), 0);
+    // Every term was decided by the certified export once, and its renamed
+    // copy from the memo.
+    let seen = proved.provenance();
+    let (fresh, cached) = (
+        seen.fresh(Command::Reduce, Origin::Proved),
+        seen.cached(Command::Reduce, Origin::Proved),
+    );
+    assert_eq!(
+        (fresh, cached),
+        (verdicts.len() as u64, verdicts.len() as u64)
+    );
+    for t in terms(100) {
+        is_normal_on_backend(&sig, &native, &t);
+    }
+    assert_eq!(go_nf_verdicts(&native) as usize, verdicts.len());
 }

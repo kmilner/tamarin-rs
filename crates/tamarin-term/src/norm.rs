@@ -30,8 +30,8 @@ use crate::term::Term;
 /// it to Maude's `reduce` operator.
 pub fn norm(maude: &MaudeHandle, t: &LNTerm) -> Result<LNTerm, MaudeError> {
     // Variable / constant literals are already normal — skip the
-    // Maude round-trip for them.
-    if matches!(t, Term::Lit(_)) {
+    // Maude round-trip for them, except on proved-only.
+    if matches!(t, Term::Lit(_)) && maude.backend().may_decide_normal_forms_in_rust() {
         return Ok(t.clone());
     }
     maude.reduce(t)
@@ -84,9 +84,10 @@ pub fn nf_via_haskell_maude(maude: &MaudeHandle, t: &LNTerm) -> bool {
 /// As [`nf_via_haskell_maude`], for callers that already hold the handle's
 /// [`MaudeSig`] — skips the per-call `Arc` clone.
 ///
-/// The check is trusted Rust on every backend: only the matches of
+/// The check is trusted Rust on maude and native: only the matches of
 /// `rule_applies_ac` that need AC/C reach the handle. The handle's tally of
-/// the solver counts each check as decided structurally or as sent on.
+/// the solver counts each check as decided structurally or as sent on. The
+/// solver does not call it on proved-only ([`is_normal_on_backend`]).
 pub fn nf_via_haskell_maude_with_sig(msig: &MaudeSig, maude: &MaudeHandle, t: &LNTerm) -> bool {
     use crate::algebra_provenance::SolverAnswer;
     let before = SENT_ON.with(std::cell::Cell::get);
@@ -103,6 +104,19 @@ thread_local! {
     /// The matches [`rule_applies_ac`] sent to the handle on this thread, so
     /// that a normal-form check can tell whether it asked the handle.
     static SENT_ON: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The normal-form verdict the constraint solver acts on: HS's `nf'`
+/// ([`nf_via_haskell_maude_with_sig`]) where the backend may decide normal
+/// forms in Rust, and otherwise (proved-only) the proved normalizer's reply
+/// compared with the term ([`MaudeHandle::is_normal_form`]). A failure of
+/// the normalizer is latched on the handle, so that no result is published,
+/// and reads as "not normal" meanwhile: never as "normal".
+pub fn is_normal_on_backend(msig: &MaudeSig, maude: &MaudeHandle, t: &LNTerm) -> bool {
+    if maude.backend().may_decide_normal_forms_in_rust() {
+        return nf_via_haskell_maude_with_sig(msig, maude, t);
+    }
+    maude.absorb(maude.is_normal_form(t), || false)
 }
 
 fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> bool {

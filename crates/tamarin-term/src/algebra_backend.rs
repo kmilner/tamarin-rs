@@ -60,6 +60,15 @@ impl AlgebraBackend {
         self != Self::ProvedOnly
     }
 
+    /// Whether the constraint solver may take its normal-form verdicts
+    /// from the trusted Rust check `norm::nf_via_haskell`, or from any other
+    /// Rust shortcut such as "a variable is normal". On proved-only every
+    /// such verdict is the proved normalizer's reply compared with the term
+    /// ([`crate::maude_proc::MaudeHandle::is_normal_form`]).
+    pub fn may_decide_normal_forms_in_rust(self) -> bool {
+        self != Self::ProvedOnly
+    }
+
     /// The value of `--algebra-backend` that selects this backend.
     pub fn name(self) -> &'static str {
         match self {
