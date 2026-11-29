@@ -2349,14 +2349,6 @@ impl MaudeHandle {
         self.reference.maude_variants_work = work;
     }
 
-    /// Let native's own variant search on a table the certifier did not
-    /// accept visit `work` narrowing sites (zero for no bound), as
-    /// [`NATIVE_VARIANTS_WORK`] does for a whole process.
-    #[cfg(feature = "lean-unification")]
-    pub fn set_native_variants_work(&mut self, work: u64) {
-        self.reference.native_variants_work = work;
-    }
-
     /// Replace the family the generator of Maude's listings proposes before
     /// it is checked.
     #[cfg(all(test, feature = "lean-unification"))]
