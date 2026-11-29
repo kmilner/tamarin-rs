@@ -139,6 +139,8 @@ fn user_equation_chain_and_pairing_prove_both_traces_without_maude() {
 /// the certifier accepts and as assumed on any other table, and never as
 /// native Rust. A family that does not fit in the checker's work bound fails
 /// the run instead of being used, and the bound changes no result otherwise.
+/// A work bound of one question makes the contract export of Maude's
+/// listings give up on every request, so that these solvers answer.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn rust_variants_are_checked_and_count_as_proved_or_assumed() {
@@ -156,6 +158,7 @@ fn rust_variants_are_checked_and_count_as_proved_or_assumed() {
                 command.env("TAM_RS_VARIANT_CHECK_WORK", work);
             }
             let output = command
+                .env("TAM_RS_MAUDE_VARIANTS_WORK", "1")
                 .env("TAM_MAUDE_CACHE_STATS", "1")
                 .args(["--processors", "1"])
                 .arg("--prove")
@@ -325,8 +328,10 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
 /// Rules whose variants no specialised solver covers: a destructor or an
 /// inverse above an exponentiation or an exclusive-or of two received
 /// messages. Proved-only used to hand these to a Lean search that did not
-/// return. Folding variant narrowing proposes the families, the certificate
-/// checker accepts them, and the proofs are those of the Maude backend.
+/// return. Where the contract export of Maude's listings gives up (here
+/// after one question), folding variant narrowing proposes the families, the
+/// certificate checker accepts them, and the proofs are those of the Maude
+/// backend.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn folded_rule_variants_prove_the_traces_without_maude() {
@@ -338,6 +343,7 @@ fn folded_rule_variants_prove_the_traces_without_maude() {
         let fixture = Fixture::new(theory);
         let output = fixture
             .command()
+            .env("TAM_RS_MAUDE_VARIANTS_WORK", "1")
             .env("TAM_MAUDE_CACHE_STATS", "1")
             .env("TAM_DBG_VARIANTS", "1")
             .arg("--prove")
