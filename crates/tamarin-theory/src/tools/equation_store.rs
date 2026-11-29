@@ -592,7 +592,10 @@ impl EquationStore {
         } else if tamarin_term::maude_proc::has_kind_sum(&maude.maude_sig(), &applied) {
             // An open natural sum the free unifier cannot sort goes to the
             // backend whole, as the backend's own factoring sends it.
-            (Some((tamarin_term::subst::Subst::empty(), applied.clone())), None)
+            (
+                Some((tamarin_term::subst::Subst::empty(), applied.clone())),
+                None,
+            )
         } else {
             let local = tamarin_term::unification::unify_lnterm_factored(applied.clone());
             (local, None)
@@ -2649,11 +2652,13 @@ fn equal_subst_up_to_renaming(
     // construction, so that is structural `==` — the same argument
     // `match_eqs`' all-ground short-circuit rests on.  `substFixing` freezes
     // every non-msg range variable to an index-bearing constant, which leaves
-    // most candidate pairs differing in a ground position.
-    if subst1_fixed
-        .iter()
-        .zip(renamed2)
-        .any(|((_, t1), t2)| is_ground_vterm(t2) && t1 != t2)
+    // most candidate pairs differing in a ground position. Only Maude and
+    // native take this verdict from Rust; proved-only asks the matcher.
+    if maude.backend().may_settle_matches_in_rust()
+        && subst1_fixed
+            .iter()
+            .zip(renamed2)
+            .any(|((_, t1), t2)| is_ground_vterm(t2) && t1 != t2)
     {
         return Ok(false);
     }

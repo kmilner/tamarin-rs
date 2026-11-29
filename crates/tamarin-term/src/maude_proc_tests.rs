@@ -2692,11 +2692,10 @@ mod certified_unifiers {
         assert_eq!(counts(&h), [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
-    /// Rust, memo, none, equal, checked and whole of `[STORE_UNIFY]`.
-    fn store(h: &MaudeHandle) -> [u64; 6] {
+    /// Memo, none, equal, checked and whole of `[STORE_UNIFY]`.
+    fn store(h: &MaudeHandle) -> [u64; 5] {
         let s = &h.caches.stats.store_split;
-        [&s.rust, &s.memo, &s.none, &s.equal, &s.checked, &s.whole]
-            .map(|n| n.load(Ordering::Relaxed))
+        [&s.memo, &s.none, &s.equal, &s.checked, &s.whole].map(|n| n.load(Ordering::Relaxed))
     }
 
     /// The equation store's request on proved-only: the free unifier's split
@@ -2714,17 +2713,17 @@ mod certified_unifiers {
         let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
         assert_eq!(split.free, free);
         assert!(split.residual.is_empty() && split.unifiers.is_empty());
-        assert_eq!(store(&h), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(store(&h), [0, 0, 1, 0, 0]);
         let again = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
         assert_eq!(again.free, free);
-        assert_eq!(store(&h), [0, 1, 0, 1, 0, 0]);
+        assert_eq!(store(&h), [1, 0, 1, 0, 0]);
         // Two names never unify.
         let clash = vec![Equal::new(
             crate::lterm::pub_term("p"),
             crate::lterm::pub_term("q"),
         )];
         assert!(h.certified_unify_split(&clash).unwrap().is_none());
-        assert_eq!(store(&h), [0, 1, 1, 1, 0, 0]);
+        assert_eq!(store(&h), [1, 1, 1, 0, 0]);
         // An AC equation is left whole, and the handle's unifiers of it,
         // native's family in Maude's order, are not the proved family as it
         // stands: the check accepts their compositions.
@@ -2737,7 +2736,7 @@ mod certified_unifiers {
             start(AlgebraBackend::Native).unify(&eqs).unwrap()
         );
         assert_ne!(split.unifiers, proved(&eqs));
-        assert_eq!(store(&h), [0, 1, 1, 1, 1, 0]);
+        assert_eq!(store(&h), [1, 1, 1, 1, 0]);
         h.check_backend_status().unwrap();
     }
 
@@ -2752,6 +2751,6 @@ mod certified_unifiers {
         assert!(split.free.is_empty());
         assert_eq!(split.residual, eqs);
         assert_eq!(split.unifiers, proved(&eqs));
-        assert_eq!(store(&h), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(store(&h), [0, 0, 0, 0, 1]);
     }
 }

@@ -396,9 +396,8 @@ impl Drop for Timed<'_> {
     }
 }
 
-/// The unifications of the equation store (`EquationStore::add_eqs`): on
-/// Maude and native those its free unifier settled or split alone (`rust`);
-/// on proved-only ([`MaudeHandle::certified_unify_split`]) those with no
+/// The unifications of the equation store (`EquationStore::add_eqs`) on
+/// proved-only ([`MaudeHandle::certified_unify_split`]): those with no
 /// unifier, those whose split lists the proved unifier's family as it
 /// stands (`equal`) or once the unify check accepted it (`checked`), and
 /// those the store took as the proved family whole (`whole`), all afresh,
@@ -406,7 +405,6 @@ impl Drop for Timed<'_> {
 /// spent on the proved family, on the split and in the memo.
 #[derive(Default)]
 struct StoreSplitStats {
-    rust: AtomicU64,
     memo: AtomicU64,
     none: AtomicU64,
     equal: AtomicU64,
@@ -811,14 +809,13 @@ impl Drop for SharedMaudeCaches {
                 }
             }
             let t = &s.store_split;
-            if [&t.rust, &t.memo, &t.none, &t.equal, &t.checked, &t.whole]
+            if [&t.memo, &t.none, &t.equal, &t.checked, &t.whole]
                 .iter()
                 .any(|n| count(n) != 0)
             {
                 let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                 eprintln!(
-                    "[STORE_UNIFY] rust={} memo={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
-                    count(&t.rust),
+                    "[STORE_UNIFY] memo={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
                     count(&t.memo),
                     count(&t.none),
                     count(&t.equal),
@@ -3560,16 +3557,6 @@ impl MaudeHandle {
             memo.insert(key, &answers, origin);
         }
         Ok(answers)
-    }
-
-    /// Count a unification of the equation store that its free unifier
-    /// settled or split without the handle answering the whole request,
-    /// which only Maude and native allow
-    /// ([`AlgebraBackend::may_settle_unification_in_rust`]). Proved-only
-    /// must count none (`rust=` of `[STORE_UNIFY]`).
-    pub fn record_store_split_in_rust(&self) {
-        let rust = &self.caches.stats.store_split.rust;
-        rust.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Proved-only's answer to the equation store's unification request
