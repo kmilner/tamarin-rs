@@ -318,54 +318,84 @@ pub(crate) fn proved_maude_variants(
 /// row the (variable, image) node pairs of the query's variables, in Maude's
 /// order. A node is read as [`read_unifiers`] reads a token, so that a
 /// variant reads as the generator's listing of it.
+///
+/// `theoryMaudeVariants_correct` is about the members as the export writes
+/// them, read literally: a variable of the query inside an image is that
+/// variable, and a variable the member does not key keeps itself. The prover
+/// reads a member as a substitution with a fresh range, and keeps the last
+/// binding of a repeated variable. The two readings agree when every member
+/// keys each variable of the query exactly once and no image has a variable
+/// of the query, so a reply with any other member is malformed. The pinned
+/// export writes every member so (`TheoryMaudeVariants.emitD`); this reading
+/// does not rely on it.
 fn read_family<'a>(
     theory: &Theory,
     nodes: &[&[u64]],
     family: impl Iterator<Item = Option<&'a [u64]>>,
     scope: &Scope,
 ) -> Result<Vec<MSubst>, Error> {
-    // Children precede their parents.
+    // Children precede their parents. `open[i]` says whether the term of
+    // node `i` has a variable of the query.
     let mut terms: Vec<MTerm> = Vec::with_capacity(nodes.len());
+    let mut open: Vec<bool> = Vec::with_capacity(nodes.len());
     for row in nodes {
-        let term = match **row {
-            [0, id, s] => scope.variable(id, s)?,
-            [1, id, s] => Term::Lit(MaudeLit::MaudeConst(id, sort(s)?)),
+        let (term, has_query_variable) = match **row {
+            [0, id, s] => {
+                let variable = scope.variable(id, s)?;
+                let query = matches!(variable, Term::Lit(MaudeLit::MaudeVar(..)));
+                (variable, query)
+            }
+            [1, id, s] => (Term::Lit(MaudeLit::MaudeConst(id, sort(s)?)), false),
             [kind, id, ref children @ ..] => {
+                let mut query = false;
                 let args = children
                     .iter()
                     .map(|&child| {
-                        usize::try_from(child)
+                        let child = usize::try_from(child)
                             .ok()
-                            .and_then(|child| terms.get(child))
-                            .cloned()
-                            .ok_or(Error::InvalidStatus(255))
+                            .filter(|child| *child < terms.len())
+                            .ok_or(Error::InvalidStatus(255))?;
+                        query |= open[child];
+                        Ok(terms[child].clone())
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                application(theory, kind, id, args)?
+                (application(theory, kind, id, args)?, query)
             }
             _ => return Err(Error::InvalidStatus(255)),
         };
         terms.push(term);
+        open.push(has_query_variable);
     }
+    let node = |at: u64| {
+        usize::try_from(at)
+            .ok()
+            .filter(|at| *at < terms.len())
+            .ok_or(Error::InvalidStatus(255))
+    };
     let mut variants = Vec::new();
+    let mut keyed = rustc_hash::FxHashSet::default();
     for row in family {
         tamarin_utils::cancellation::check().map_err(|_| Error::Cancelled)?;
         let (pairs, []) = row.ok_or(Error::InvalidStatus(255))?.as_chunks::<2>() else {
             return Err(Error::InvalidStatus(255));
         };
+        keyed.clear();
         let mut variant = Vec::with_capacity(pairs.len());
         for &[key, image] in pairs {
-            let node = |at: u64| {
-                usize::try_from(at)
-                    .ok()
-                    .and_then(|at| Some((*nodes.get(at)?, terms.get(at)?)))
-                    .ok_or(Error::InvalidStatus(255))
-            };
-            let key = match node(key)?.0 {
-                &[0, id, s] if scope.query.contains(&(id, s)) => (sort(s)?, id),
+            let key = match *nodes[node(key)?] {
+                [0, id, s] if scope.query.contains(&(id, s)) && keyed.insert((id, s)) => {
+                    (sort(s)?, id)
+                }
                 _ => return Err(Error::InvalidStatus(255)),
             };
-            variant.push((key, node(image)?.1.clone()));
+            let image = node(image)?;
+            if open[image] {
+                return Err(Error::InvalidStatus(255));
+            }
+            variant.push((key, terms[image].clone()));
+        }
+        if keyed.len() != scope.query.len() {
+            return Err(Error::InvalidStatus(255));
         }
         variants.push(variant);
     }
@@ -506,6 +536,65 @@ mod tests {
             proved_maude_variants(&table, &ranks, &equations, &foreign, 1 << 20, 0),
             Ok(VariantsReply::Unencodable)
         );
+    }
+
+    /// A reply of the contract export is read only if each member keys every
+    /// variable of the query exactly once and no image has a variable of the
+    /// query, the members on which the export's literal reading and the
+    /// prover's agree.
+    #[test]
+    fn a_member_is_read_only_where_both_readings_agree() {
+        use crate::function_symbols::pair_sym;
+        let sig = minimal_maude_sig(false).merge(pair_maude_sig()).refresh();
+        let theory = Theory::new(&sig).unwrap();
+        // The request: the observations x0 and x1.
+        let mut rows = Rows::default();
+        let x0 = rows.term(&theory, &var(0)).unwrap();
+        let x1 = rows.term(&theory, &var(1)).unwrap();
+        let scope = Scope {
+            fresh: VARIANT_VARIABLES,
+            ..Scope::of(&rows)
+        };
+        // The reply's rows: #1, #2, pair(#1, #2), pair(x0, #1).
+        let fresh = |k: u64| var(VARIANT_VARIABLES + k);
+        let f1 = rows.term(&theory, &fresh(0)).unwrap();
+        let f2 = rows.term(&theory, &fresh(1)).unwrap();
+        let pair = |a, b| app(FunSym::NoEq(pair_sym()), vec![a, b]);
+        let closed = rows.term(&theory, &pair(fresh(0), fresh(1))).unwrap();
+        let open = rows.term(&theory, &pair(var(0), fresh(0))).unwrap();
+        let nodes: Vec<&[u64]> = rows.nodes.iter().map(Vec::as_slice).collect();
+        let read = |family: &[Vec<u64>]| {
+            read_family(
+                &theory,
+                &nodes,
+                family.iter().map(|row| Some(row.as_slice())),
+                &scope,
+            )
+        };
+        let fresh_var = |k| Term::Lit(MaudeLit::FreshVar(k, LSort::Msg));
+        let key = |id| (LSort::Msg, id);
+        assert_eq!(
+            read(&[vec![x0, f1, x1, f2], vec![x1, closed, x0, f1]]),
+            Ok(vec![
+                vec![(key(0), fresh_var(1)), (key(1), fresh_var(2))],
+                vec![
+                    (key(1), pair(fresh_var(1), fresh_var(2))),
+                    (key(0), fresh_var(1))
+                ],
+            ])
+        );
+        let malformed = Err(Error::InvalidStatus(255));
+        // A repeated key: the export reads the first binding, the prover
+        // the last.
+        assert_eq!(read(&[vec![x0, f1, x1, f2, x0, closed]]), malformed);
+        // A query variable left out: the export reads it as kept, the
+        // prover as fresh.
+        assert_eq!(read(&[vec![x0, f1]]), malformed);
+        // A query variable inside an image, at the top or below it.
+        assert_eq!(read(&[vec![x0, f1, x1, x0]]), malformed);
+        assert_eq!(read(&[vec![x0, f1, x1, open]]), malformed);
+        // A key that is no variable of the query.
+        assert_eq!(read(&[vec![x0, f1, x1, f2, f1, f2]]), malformed);
     }
 
     /// `LIST(em(x, pmult(y, z)))` over bilinear pairing: the contract export
