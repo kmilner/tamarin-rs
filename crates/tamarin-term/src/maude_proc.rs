@@ -345,6 +345,32 @@ struct MaudeCacheStats {
     /// On proved-only, what became of native's families of unifiers.
     #[cfg(feature = "lean-unification")]
     unify_check: UnifyCheckStats,
+    /// On native and proved-only, the time spent in the proved matcher and
+    /// existence export, memo lookups included, and the part of it spent on
+    /// requests the memo did not answer (encoding, export, decoding).
+    #[cfg(feature = "lean-unification")]
+    match_nanos: AtomicU64,
+    #[cfg(feature = "lean-unification")]
+    match_fresh_nanos: AtomicU64,
+}
+
+/// Adds the time from its creation to its drop to a counter of nanoseconds.
+#[cfg(feature = "lean-unification")]
+struct Timed<'a>(&'a AtomicU64, std::time::Instant);
+
+#[cfg(feature = "lean-unification")]
+impl<'a> Timed<'a> {
+    fn new(counter: &'a AtomicU64) -> Self {
+        Self(counter, std::time::Instant::now())
+    }
+}
+
+#[cfg(feature = "lean-unification")]
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let nanos = u64::try_from(self.1.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.0.fetch_add(nanos, Ordering::Relaxed);
+    }
 }
 
 /// On proved-only, the unification requests answered afresh (not from the
@@ -720,6 +746,13 @@ impl Drop for SharedMaudeCaches {
                         count(&u.gave_up),
                         ms(&u.nanos_proposal),
                         ms(&u.nanos_check),
+                    );
+                }
+                if count(&s.match_nanos) != 0 {
+                    eprintln!(
+                        "[MATCH_COST] ms={:.1} ms_fresh={:.1}",
+                        count(&s.match_nanos) as f64 / 1e6,
+                        count(&s.match_fresh_nanos) as f64 / 1e6,
                     );
                 }
             }
@@ -4095,6 +4128,7 @@ impl MaudeHandle {
         oriented: &[Equal<LNTerm>],
         bindable: Bindable<'_>,
     ) -> Result<Option<crate::lean_unification::Substitutions>, MaudeError> {
+        let _timed = Timed::new(&self.caches.stats.match_nanos);
         let key = bindable.key(oriented);
         let origin = match_origin(oriented);
         cancellation::check()?;
@@ -4103,6 +4137,7 @@ impl MaudeHandle {
             self.caches.provenance.record_cached(Asked::Match, origin);
             return Ok(Some(answers));
         }
+        let _fresh = Timed::new(&self.caches.stats.match_fresh_nanos);
         let Some(theory) = self.native_theory() else {
             return Ok(None);
         };
@@ -4139,6 +4174,7 @@ impl MaudeHandle {
         bindable: Bindable<'_>,
         operation: &'static str,
     ) -> Result<bool, MaudeError> {
+        let _timed = Timed::new(&self.caches.stats.match_nanos);
         let key = bindable.key(oriented);
         let origin = match_origin(oriented);
         cancellation::check()?;
@@ -4156,6 +4192,7 @@ impl MaudeHandle {
             self.caches.provenance.record_cached(Asked::Match, origin);
             return Ok(found);
         }
+        let _fresh = Timed::new(&self.caches.stats.match_fresh_nanos);
         let found = match self.native_theory() {
             Some(theory) => {
                 crate::lean_unification::has_match_in(theory, oriented, |v| bindable.contains(v))
