@@ -220,7 +220,7 @@ fn the_rows_read_back_to_the_family_whatever_its_range_is_called() {
         if *tokens == [0, *id, *s] {
             continue;
         }
-        for token in tokens.chunks_exact_mut(3) {
+        for token in tokens.as_chunks_mut::<3>().0 {
             if token[0] == 0 {
                 // A variable of the request of that sort other than the
                 // row's own, so the row is not read as unbound.
