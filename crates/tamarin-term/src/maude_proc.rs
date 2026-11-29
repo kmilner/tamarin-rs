@@ -419,8 +419,10 @@ struct StoreSplitStats {
 /// memo of answers) and what became of the family native lists for each
 /// ([`MaudeHandle::certified_unifiers`]): it was the proved unifier's family
 /// (`equal`), it could not be listed (`unavailable`) or written for the check
-/// (`unencodable`), it has more rows than the check takes (`too_large`), the
-/// check ran out of its work bound (`over_budget`), or the check ran (`checked`, of which `reused` took the
+/// (`unencodable`: a member binds a variable outside the request, or has a
+/// term outside the theory), it has more rows than the check takes
+/// (`too_large`), the check ran out of its work bound (`over_budget`), or the
+/// check ran (`checked`, of which `reused` took the
 /// verdict from the store of verdicts) and accepted it, refused it for one of
 /// four reasons, found the rows malformed or gave up. Also the time spent
 /// listing native's families and in the check, and whether a refusal was
@@ -3735,6 +3737,18 @@ impl MaudeHandle {
     /// Whether the unify check accepts `composed` as a complete family of
     /// unifiers of `eqs`, with the proved unifier's family `whole` as its
     /// hints.
+    ///
+    /// `composed` is what the store's answer means. The store applies the
+    /// free unifier `free` literally and keeps each unifier `u` of the
+    /// residual as a fresh substitution; the composition `composeVFresh u
+    /// free` read as a fresh substitution (as the check's rows are written)
+    /// is `u` after `free` with every variable of `free`'s range that `u`
+    /// leaves unbound renamed to a fresh one, which the composition also
+    /// binds that variable to. The two are instances of each other by that
+    /// renaming, so they have the same instances, and the family of
+    /// compositions is a complete set of unifiers exactly when the store's
+    /// answer is. Dropping a renaming from `u` first (`removeRenamings`)
+    /// changes no instance either.
     #[cfg(feature = "lean-unification")]
     fn split_accepted(
         &self,
@@ -3986,8 +4000,10 @@ impl MaudeHandle {
     /// domain-restricted set of unifiers of `request` (`theoryUnifyCheck_correct`).
     /// The rows sent are read back to the family used
     /// ([`crate::lean_unification::Proposal`] says how they are written so
-    /// that the export and the prover read them alike), so an accepted answer
-    /// is a proved one and counts as `proved` does.
+    /// that the export's literal reading of a member is the member as the
+    /// prover reads it, with the variables of its range fresh whatever their
+    /// names), so an accepted answer is a proved one and counts as `proved`
+    /// does.
     ///
     /// Where native's family is `proved` itself, nothing needs checking.
     /// Where it cannot be listed or written, or the export refuses it, finds
@@ -5688,7 +5704,9 @@ fn trace_variant_family(query: &LNTerm, family: &[Vec<(crate::lterm::LVar, LNTer
 /// Why proved-only did not ask the check about native's family of unifiers.
 #[cfg(feature = "lean-unification")]
 enum Unchecked {
-    /// It cannot be written so that the export and the prover read it alike.
+    /// A member binds a variable outside the request or has a term outside
+    /// the theory, or the rows do not read back to the family
+    /// ([`crate::lean_unification::Proposal`]).
     Unencodable,
     /// It has more rows than [`crate::lean_unification::UNIFY_CHECK_ROWS`].
     TooLarge,

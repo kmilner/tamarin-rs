@@ -2669,15 +2669,102 @@ mod certified_unifiers {
         let h = tampered(Vec::clear);
         assert_eq!(h.unify(&eqs).unwrap(), alone);
         assert_eq!(counts(&h), [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
-        // A member that sends a variable of the request to another one is
-        // not written for the check: the prover would read that variable as
-        // fresh, and the export as the request's.
+        // `{c ↦ a, d ↦ b}` reads literally as a unifier, but the prover
+        // reads `a` and `b` in its range as fresh variables, so `c + d` goes
+        // to a sum unrelated to `a + b`: the check sees that reading and
+        // refuses the member as no unifier.
         let h = tampered(|family| {
-            let (shared, _) = family[0][0];
-            family[0][1].1 = Term::Lit(Lit::Var(shared));
+            let v = |name, sort| Term::Lit(Lit::Var(LVar::new(name, sort, 0)));
+            family[0] = vec![
+                (LVar::new("c", LSort::Msg, 0), v("a", LSort::Fresh)),
+                (LVar::new("d", LSort::Msg, 0), v("b", LSort::Fresh)),
+            ];
         });
         assert_eq!(h.unify(&eqs).unwrap(), alone);
-        assert_eq!(counts(&h), [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        h.check_backend_status().unwrap();
+    }
+
+    /// `x + y =? x + z`, whose one unifier equates `y` and `z` and leaves
+    /// `x` free.
+    fn shared_summand() -> Vec<Equal<LNTerm>> {
+        let xor = |l, r| f_app_ac(AcSym::Xor, vec![l, r]);
+        vec![Equal::new(
+            xor(var("x", LSort::Msg), var("y", LSort::Msg)),
+            xor(var("x", LSort::Msg), var("z", LSort::Msg)),
+        )]
+    }
+
+    /// A family whose range is spelled like a variable of the request that
+    /// the member leaves unbound is checked as the prover reads it, with that
+    /// variable fresh: `{y ↦ x, z ↦ x}` is accepted and returned as it came.
+    #[test]
+    fn a_range_spelled_like_an_unbound_request_variable_is_certified() {
+        let eqs = shared_summand();
+        let named_x = |family: &mut Substitutions| {
+            let v = |name| LVar::new(name, LSort::Msg, 0);
+            *family = vec![vec![
+                (v("y"), Term::Lit(Lit::Var(v("x")))),
+                (v("z"), Term::Lit(Lit::Var(v("x")))),
+            ]];
+        };
+        let mut expected = Vec::new();
+        named_x(&mut expected);
+        assert_ne!(proved(&eqs), expected);
+        let h = tampered(named_x);
+        assert_eq!(h.unify(&eqs).unwrap(), expected);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]);
+        h.check_backend_status().unwrap();
+    }
+
+    /// `~n =? x /\ ~n.1 =? y /\ h(<<~n, ~n.1>, ~n.3>) =? h(<<x, y>, ~n.3>)`,
+    /// the shape of a request of `stateverif_left_right` (which has `aenc`
+    /// and `pk` for `h`): the Maude backend's free unifier solves it alone, and its composition renames `~n` and `~n.1`
+    /// in its range to `~n.2` and `~n.3`, above what the free unifier binds
+    /// or names but onto the request's `~n.3`, which it leaves unbound.
+    fn renamed_onto_the_request() -> Vec<Equal<LNTerm>> {
+        let fresh = |idx| Term::Lit(Lit::Var(LVar::new("n", LSort::Fresh, idx)));
+        let (x, y) = (var("x", LSort::Msg), var("y", LSort::Msg));
+        let enc =
+            |a, b| crate::builtin::hash(crate::builtin::pair(crate::builtin::pair(a, b), fresh(3)));
+        vec![
+            Equal::new(fresh(0), x.clone()),
+            Equal::new(fresh(1), y.clone()),
+            Equal::new(enc(fresh(0), fresh(1)), enc(x, y)),
+        ]
+    }
+
+    /// Native's family for [`renamed_onto_the_request`], whose range names
+    /// the request's `~n.3`, is certified and answers on the handle's path
+    /// and in the equation store's split, which keeps the free unifier.
+    #[test]
+    fn a_composition_renamed_onto_an_unbound_request_variable_is_certified() {
+        let sig = crate::maude_sig::xor_maude_sig()
+            .merge(crate::maude_sig::hash_maude_sig())
+            .merge(pair_maude_sig());
+        let start = |backend| {
+            MaudeHandle::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
+        };
+        let eqs = renamed_onto_the_request();
+        let native = start(AlgebraBackend::Native).unify(&eqs).unwrap();
+        let n3 = LVar::new("n", LSort::Fresh, 3);
+        assert!(
+            native
+                .iter()
+                .flatten()
+                .any(|(_, t)| crate::vterm::vars_vterm(t).contains(&n3))
+                && native.iter().flatten().all(|(v, _)| *v != n3),
+            "{native:?}"
+        );
+        let h = start(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.unify(&eqs).unwrap(), native);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]);
+        let h = start(AlgebraBackend::ProvedOnly);
+        let (free, residual) = crate::unification::unify_lnterm_factored(eqs.clone()).unwrap();
+        assert!(residual.is_empty());
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert_eq!(split.free, free);
+        assert_eq!(store(&h), [0, 0, 0, 1, 0]);
         h.check_backend_status().unwrap();
     }
 

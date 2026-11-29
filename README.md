@@ -285,8 +285,10 @@ not proved:
   proved exports and the decoders of their replies
   (`crates/tamarin-term/src/lean_unification/whole/` and the term
   conversions of `maude_types.rs` they use). These include the rows of
-  native's family sent to the unify check and the reading of the family
-  those rows stand for, and the reading of the proved listing of variants
+  native's family sent to the unify check, which write each member as the
+  prover reads it (the variables of its range fresh, apart from the
+  request, whatever their names), and the reading of the family those rows
+  stand for, and the reading of the proved listing of variants
   through the Maude backend's variant decoder. Also trusted: the
   composition of the tuple unpacker with the total unifier and matcher,
   and the C bridge and Lean runtime boundary of tamarin-algebra.

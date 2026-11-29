@@ -1462,7 +1462,8 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   a complete, sound, domain-restricted family of unifiers of the request
   (`theoryUnifyCheck_correct`); it then counts as proved, as the total
   unifier's family does. Where it cannot be listed (`unavailable=`) or
-  written for the export (`unencodable=`), has more than 8192 rows
+  written for the export (`unencodable=`: a member binds a variable outside
+  the request, or has a term outside the theory), has more than 8192 rows
   (`too_large=`: the export reads the rows by a recursion as deep as their
   number, which overflowed a 2 MB thread stack at 46080 rows and not at
   21504, and its time grows faster than the family), or the export refuses it
@@ -1487,18 +1488,32 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   on. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
 
   The export reads a member literally, as a substitution of the request's
-  variables, applied simultaneously and without renaming; the prover reads
-  the variables of a member's range as fresh. Rust writes the rows so that
-  the two readings agree (`lean_unification/whole/unify_check.rs`): every
-  request variable has a row under its own identifier and sort in the
-  request's packet, a variable the member leaves unbound as itself; every
-  variable of a range gets an identifier above all of the request's; a member
-  whose range names a request variable, or whose domain has a variable
-  outside the request, is not written at all; and the family used is the one
-  the rows read back to, which must be the family proposed. The tests
-  `unify_check::tests::*` and `certified_unifiers::*` (in
-  `maude_proc_tests.rs`) hold the rows, the verdicts, the fallbacks and the
-  interruption of the export to that, and
+  variables, applied simultaneously and without renaming. The prover reads a
+  member as a fresh substitution (`SubstVFresh`): a request variable outside
+  its domain stays itself, and the variables of its range are fresh, apart
+  from the request, whatever their names. Its consumers rename them before
+  they apply a member (`freshToFree`, `composeVFresh`, the renaming in the
+  equation store's `applyBound`) or only ask which places of a range share a
+  variable (`isRenaming` in `equalRuleUpToRenaming`), so a range variable
+  spelled like a request variable is not that variable. The Maude backend
+  lists such members: `composeVFresh` renames the range of the free unifier
+  above the variables it binds or names, not above the request's others, so
+  a witness can land on the name of a variable the member leaves unbound.
+  Rust writes the rows of the prover's reading
+  (`lean_unification/whole/unify_check.rs`): every request variable has a
+  row under its own identifier and sort in the request's packet, a variable
+  the member leaves unbound as itself; every variable of a range, whatever
+  its name, gets an identifier above all of the request's; a member whose
+  domain has a variable outside the request is not written; and the family
+  used is the one the rows read back to, names and all (a row that names a
+  request variable anywhere but as its own unbound variable reads back to
+  nothing), which must be the family proposed. The names of the range
+  variables steer only the numbering of later witnesses and the printed
+  names. The tests `unify_check::tests::*` and `certified_unifiers::*` (in
+  `maude_proc_tests.rs`) hold the rows, the read-back, the verdicts (a
+  member whose literal reading is a unifier and whose fresh reading is not
+  is refused), the fallbacks and the interruption of the export to that,
+  and
   `proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers`
   (`tamarin-prover/tests/lean_unification.rs`) compares a whole proof with
   Maude's.
@@ -1512,8 +1527,11 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   could not be written, all of them
   families whose range names a request variable that the member leaves
   unbound (in the `csf26-ac/fast` copies of `KCL07`, `NSLPK3xor` and
-  `chaum_offline_anonymity`, and one in `SCADA/opc_ua_secure_conversation`);
-  those take the proved family and print what Maude prints anyway. The
+  `chaum_offline_anonymity`, and one in `SCADA/opc_ua_secure_conversation`),
+  which the rows did not yet write as fresh variables; those took the
+  proved family. They are written now: on each of the three `csf26-ac/fast`
+  theories `unencodable=` went from 62 to 0, with the 62 requests accepted
+  and nothing refused, and the output did not change. The
   check costs most on `features/xor/CRxor` (0.45 s without it, 1.32 s with
   it, best of three, `--processors=1`): 0.85 s in the export, nearly all in
   the three checks of a 106-member family (about 45000 questions each,
@@ -1528,7 +1546,12 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   every answer) only where their compositions, as `composeVFresh` composes
   them, are the proved family member for member or the unify check above
   accepts them; otherwise it keeps the proved family whole, under an empty
-  free unifier. A request with no unifier in the proved family is a
+  free unifier. What the check is sent is what the store's answer means:
+  the store applies the free unifier as it stands and reads the unifiers of
+  the rest as fresh substitutions, and a composition read as a fresh
+  substitution is that answer with each range variable of the free unifier
+  that the unifier leaves unbound renamed to a fresh one, so the two have
+  the same instances. A request with no unifier in the proved family is a
   contradiction, whatever the free unifier says. The answers are kept by
   the equations as sent. `[STORE_UNIFY]` in `TAM_MAUDE_CACHE_STATS=1`
   counts the store's requests answered from that memo (`memo=`), with no
@@ -1540,7 +1563,15 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   `contradiction`, which `proved_only_proof_rests_on_the_proved_exports_and_matches_maude`
   (`tamarin-prover/tests/lean_unification.rs`) holds it to. On
   `idbased/BP_IBS_2` that is 516354 requests, 440846 of them from the memo;
-  of the rest 68363 have no unifier, 6238 are equal and 907 checked. In
+  of the rest 68363 have no unifier, 6238 are equal and 907 checked. Until
+  the check was sent the fresh reading of a range variable spelled like a
+  request variable (above), 78 requests on each of the three
+  `csf26-ac/fast` theories named there were kept whole (none now), and so
+  was one in
+  `features/auto-sources/tamarin-repo/sapic/statVerifLeftRight/stateverif_left_right`
+  (`~n =? x /\ ~n.1 =? y /\ aenc(<~n,~n.1>,pk(~n.3)) =? aenc(<x,y>,pk(~n.3))`,
+  whose composition names the unbound `~n.3`), where proved-only then
+  printed `~n.1` for Maude's `~n.2`; it prints what Maude prints now. In
   November 2026, under load, best of three at `--processors=1`, it cost
   0.28 s against 0.30 s on `classic/NSLPK3`, 2.08 against 2.17 on
   `sp14/Joux`, 5.45 against 5.57 on `experiments/MTI_C0_eCK`, 8.22 against

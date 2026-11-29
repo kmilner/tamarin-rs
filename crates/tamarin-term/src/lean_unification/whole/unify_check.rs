@@ -9,34 +9,50 @@
 //! goes to the term of its row, simultaneously, every variable of a term is
 //! the variable of its identifier, and nothing is renamed. The prover reads a
 //! member of a unification answer ([`Substitutions`]) as a fresh
-//! substitution: a request variable outside its domain stays itself, and the
-//! variables of its range are fresh, in the member and apart from the
-//! request, whatever their names. The two readings agree on the rows
-//! [`propose`] writes, because it writes them so that
+//! substitution (`SubstVFresh`): a request variable outside its domain stays
+//! itself, and the variables of its range are fresh, in the member and apart
+//! from the request, whatever their names. The consumers of an answer
+//! rename them before they apply a member (`freshToFree`, or the uniform
+//! renaming of `composeVFresh` and of the equation store's `applyBound`), or
+//! only compare which places of the range share a variable (`isRenaming`).
+//! One piece of the store reads a name: `applyBound`'s lift of system
+//! variables takes a range variable spelled like an unbound variable of the
+//! left sides of its own request for that variable. It is given the same
+//! family, names and all, on every backend; that reading is its own and
+//! outside what is certified here. So a variable of a range that happens to be spelled like a variable of
+//! the request is not that variable: `{y ↦ x, z ↦ x}` with `x` unbound says
+//! `y` and `z` are one fresh variable and `x` is free. The Maude backend
+//! lists such members: `composeVFresh` renames the range of a free unifier
+//! above the variables it binds or names, not above the request's others,
+//! so a witness can land on the name of one of them.
+//!
+//! [`propose`] writes the rows of that fresh reading, so that the export's
+//! literal reading of them is the member as the prover applies it:
 //!
 //! * every variable of the request has a row, under its identifier and sort
 //!   in the request's packet, in the packet's order: its image where the
 //!   member binds it, and the variable itself (`x ↦ x`) where it does not;
-//! * every variable of a range gets an identifier above all of the request's
-//!   (the identifiers from the packet's number of variables on, one per
-//!   variable of the member), so no variable of a range is read as a
-//!   variable of the request. A member whose range names a variable of the
-//!   request, or whose domain has a variable outside the request, is not
-//!   written at all: the prover would read the first as fresh and the
-//!   export as that variable, and the export says nothing of the second.
-//!   Native lists such members: where the Maude backend drops a binding
-//!   `x ↦ #1` as a renaming, the witness can keep the name of `x`, and
-//!   `{y ↦ x, z ↦ x}` then means `y` and `z` equal to one fresh variable,
-//!   with `x` unbound;
-//! * the family the caller then uses is the one the rows read back to
-//!   ([`Proposal::family`]): the rows are read back, each row `x ↦ x` as no
-//!   binding and each identifier above the request's as the variable of the
-//!   member it was written for, and a family that does not read back to
-//!   itself is not proposed.
+//! * every variable of a range, whatever its name, gets an identifier above
+//!   all of the request's (the identifiers from the packet's number of
+//!   variables on, one per distinct variable of the member's range), so it is
+//!   read as a variable apart from the request, as the prover reads it. Only
+//!   the row of an unbound variable names a variable of the request.
 //!
-//! So an accepted proposal is, read as the prover reads it, a complete set of
-//! unifiers of the request: a renaming of the fresh variables of a member
-//! changes no instance.
+//! A member whose domain has a variable outside the request is not written:
+//! the export says nothing about that variable, and the prover would bind
+//! it. Nor is a term outside the theory.
+//!
+//! The family the caller then uses is the one the rows read back to
+//! ([`Proposal::family`]), compared with the family proposed, names and
+//! all: a row that names its own variable as no binding, any other row as a
+//! binding, each identifier above the request's as the variable of the
+//! member it was written for, and a row that names a variable of the request
+//! anywhere else as rows [`propose`] never writes. A family that does not
+//! read back to itself is not proposed. The names the range variables keep
+//! are the Maude backend's own: they decide the numbering of later
+//! witnesses and the printed names, never which instances a member has, so
+//! an accepted proposal is, read as the prover reads it, a complete set of
+//! unifiers of the request.
 use super::total::{reply_words, rows_of, UnifyReplies};
 use super::Packet;
 use crate::function_symbols::FunSym;
@@ -87,10 +103,10 @@ pub(crate) struct Proposal {
     family: Substitutions,
 }
 
-/// The rows of `family` for the request `eqs` of the total unifier, or `None`
-/// where the family cannot be written so that the export and the prover read
-/// it alike (see the module documentation), or the request is outside the
-/// theory.
+/// The rows of `family` for the request `eqs` of the total unifier, each
+/// member read as the prover reads it (see the module documentation), or
+/// `None` where a member binds a variable outside the request, a term is
+/// outside the theory, or the rows do not read back to `family`.
 pub(crate) fn propose(
     theory: &Arc<Theory>,
     eqs: &[Equal<LNTerm>],
@@ -125,6 +141,10 @@ pub(crate) fn propose(
 /// Append the rows of `member` and return the variables of its range by
 /// their identifiers above the request's, or `None` where it cannot be
 /// written.
+///
+/// A variable of the range gets an identifier above the request's even
+/// where it is spelled like a variable of the request: the prover reads it
+/// as fresh, so the export must too.
 fn write_member(
     packet: &Packet,
     theory: &Theory,
@@ -149,11 +169,6 @@ fn write_member(
             None => row.extend([0, id as u64, sort_word(x.sort)]),
             Some((_, image)) => {
                 let mut witness = |v: LVar| {
-                    if packet.variables.id(v).is_some() {
-                        // The prover would read it as fresh, the export as
-                        // the request's variable.
-                        return None;
-                    }
                     Some(*ids.entry(v).or_insert_with(|| {
                         witnesses.push(v);
                         first + witnesses.len() as u64 - 1
@@ -211,10 +226,13 @@ fn write_term(
     Some(())
 }
 
-/// The family the rows of [`propose`] read back to: the rows of each member,
-/// a row `x ↦ x` as no binding, an identifier above the request's as the
-/// variable of `witnesses` it was written for, each member's bindings in the
-/// order of their variables. `None` for rows that are not such rows.
+/// The family the rows of [`propose`] read back to, the inverse of
+/// [`write_member`]: the rows of each member, the row of `x` that names `x`
+/// itself as no binding and any other row as a binding, an identifier above
+/// the request's as the variable of `witnesses` it was written for, each
+/// member's bindings in the order of their variables. `None` for rows that
+/// are not such rows, among them a row that names a variable of the request
+/// other than as its own unbound variable.
 fn read_family(
     packet: &Packet,
     rows: &[Vec<u64>],
@@ -243,11 +261,14 @@ fn read_family(
         else {
             return Ok(None);
         };
+        // The row of an unbound variable, and the only row that names a
+        // variable of the request.
+        if tokens == [0, *id, *s] {
+            continue;
+        }
         let read = packet.read_image(tokens, theory.nat(), |kind, v, aux| {
-            let var = match v.checked_sub(first) {
-                None => packet.input_variable(kind, v, aux)?,
-                Some(at) => *names.get(at as usize).ok_or(Error::InvalidVariable(v))?,
-            };
+            let at = v.checked_sub(first).ok_or(Error::InvalidVariable(v))?;
+            let var = *names.get(at as usize).ok_or(Error::InvalidVariable(v))?;
             if kind == 0 && sort_word(var.sort) == aux {
                 Ok(var)
             } else {
@@ -259,9 +280,7 @@ fn read_family(
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(_) => return Ok(None),
         };
-        if image != Term::Lit(Lit::Var(x)) {
-            member.push((x, image));
-        }
+        member.push((x, image));
     }
     for member in &mut family {
         member.sort_unstable_by_key(|(v, _)| *v);
@@ -338,12 +357,11 @@ impl Proposal {
                         shape.extend([0, 0, sort_word(x.sort)]);
                     }
                     Some((_, t)) => {
+                        // Every variable of a range as a witness, as
+                        // `write_member` numbers it.
                         let mut number = |v: LVar| {
                             let next = first + numbered.len() as u64;
-                            Some(match self.packet.variables.id(v) {
-                                Some(id) => id,
-                                None => *numbered.entry(v).or_insert(next),
-                            })
+                            Some(*numbered.entry(v).or_insert(next))
                         };
                         fits &= write_term(&self.packet, theory, t, &mut number, &mut written)
                             .is_some()

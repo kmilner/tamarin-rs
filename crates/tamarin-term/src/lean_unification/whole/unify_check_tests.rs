@@ -2,7 +2,7 @@
 //! them.
 use super::*;
 use crate::function_symbols::AcSym;
-use crate::lterm::{pub_term, LSort};
+use crate::lterm::{pub_term, HasFrees, LSort};
 use crate::maude_sig::{nat_maude_sig, xor_maude_sig, MaudeSig};
 use crate::term::f_app_ac;
 use std::time::{Duration, Instant};
@@ -92,22 +92,176 @@ fn the_rows_sent_read_back_to_the_family_returned() {
     assert_eq!(proposal.into_family(), family);
 }
 
-/// A member whose range names a variable of the request, or whose domain
-/// has a variable outside it, is not written: the prover would read the
-/// first variable as fresh, and the export says nothing of the second.
+/// A member whose domain has a variable outside the request is not written:
+/// the export says nothing of that variable, and the prover would bind it.
 #[test]
-fn a_family_the_two_readings_disagree_on_is_not_proposed() {
+fn a_member_that_binds_a_variable_outside_the_request_is_not_proposed() {
+    let theory = theory(&xor_maude_sig());
+    let eqs = sums();
+    let outside: Substitutions = vec![vec![(lvar("z", LSort::Msg, 0), var("w", LSort::Fresh, 7))]];
+    assert!(propose(&theory, &eqs, &outside).unwrap().is_none());
+}
+
+/// `x + y =? x + z` over messages: its one unifier equates `y` and `z` and
+/// leaves `x` free.
+fn shared_summand() -> Vec<Equal<LNTerm>> {
+    vec![Equal::new(
+        xor(vec![var("x", LSort::Msg, 0), var("y", LSort::Msg, 0)]),
+        xor(vec![var("x", LSort::Msg, 0), var("z", LSort::Msg, 0)]),
+    )]
+}
+
+/// A variable of a range spelled like a variable of the request is written
+/// as a fresh one, as the prover reads it: `{y ↦ x, z ↦ x}` with `x`
+/// unbound is the unifier `y = z = w` with `x` free, which the check
+/// accepts, and the proposal hands out the family with the names it came
+/// with.
+#[test]
+fn a_range_variable_spelled_as_a_request_variable_is_written_as_fresh() {
+    let theory = theory(&xor_maude_sig());
+    let eqs = shared_summand();
+    let (x, y, z) = (
+        lvar("x", LSort::Msg, 0),
+        lvar("y", LSort::Msg, 0),
+        lvar("z", LSort::Msg, 0),
+    );
+    let family: Substitutions = vec![vec![
+        (y, Term::Lit(Lit::Var(x))),
+        (z, Term::Lit(Lit::Var(x))),
+    ]];
+    let proposal = propose(&theory, &eqs, &family).unwrap().unwrap();
+    // The request's variables are x (0), y (1) and z (2); the x of the
+    // range is 3, the first identifier above them, and only x's own row
+    // names x.
+    assert_eq!(
+        proposal.rows(),
+        &[
+            vec![],
+            vec![0, 2, 0, 0, 2],
+            vec![1, 2, 0, 3, 2],
+            vec![2, 2, 0, 3, 2],
+        ]
+    );
+    assert_eq!(proposal.family(), &family);
+    let hints = proposal.hints(&total(&theory, &eqs)).unwrap();
+    assert_eq!(
+        proposal.check(&hints, None, 0).unwrap().0,
+        UnifyCheck::Accepted
+    );
+    assert_eq!(proposal.into_family(), family);
+    // The literal reading, y = z = x, is a unifier too but not a complete
+    // set: written as a request variable it would be refused for the
+    // proved member it does not cover. That is not what is sent.
+}
+
+/// The rows depend on a member only as the prover reads it: renaming the
+/// variables of the ranges of the total unifier's family onto names of the
+/// request's variables changes no row, the check accepts the renamed
+/// family, and the rows read back to it, names and all.
+#[test]
+fn the_rows_read_back_to_the_family_whatever_its_range_is_called() {
+    let theory = theory(&xor_maude_sig());
+    let eqs = sums();
+    let proved = total(&theory, &eqs);
+    // The request's variables are x.0, x.1 : Fresh and x.2, x.3 : Msg.
+    let renamed: Substitutions = proved
+        .iter()
+        .map(|member| {
+            let mut names: FxHashMap<LVar, LVar> = FxHashMap::default();
+            let (mut fresh, mut msg) = (0, 2);
+            member
+                .iter()
+                .map(|(v, t)| {
+                    let t = t.clone().map_free(&mut |w: LVar| {
+                        *names.entry(w).or_insert_with(|| {
+                            let next = if w.sort == LSort::Fresh {
+                                &mut fresh
+                            } else {
+                                &mut msg
+                            };
+                            *next += 1;
+                            lvar("x", w.sort, *next - 1)
+                        })
+                    });
+                    (*v, t)
+                })
+                .collect()
+        })
+        .collect();
+    assert_ne!(renamed, proved);
+    assert!(renamed
+        .iter()
+        .flatten()
+        .any(|(_, t)| crate::vterm::vars_vterm(t)
+            .iter()
+            .any(|w| w.idx < 4 && w.name == "x")));
+    let original = propose(&theory, &eqs, &proved).unwrap().unwrap();
+    let proposal = propose(&theory, &eqs, &renamed).unwrap().unwrap();
+    assert_eq!(proposal.rows(), original.rows());
+    assert_eq!(proposal.family(), &renamed);
+    assert_eq!(verdict(&theory, &eqs, &renamed), UnifyCheck::Accepted);
+    // The rows read back through the variables each member's rows were
+    // written for. A row that names a variable of the request inside an
+    // image is no row `propose` writes, and reads back to nothing.
+    let mut written = Vec::new();
+    let witnesses: Vec<Vec<LVar>> = renamed
+        .iter()
+        .map(|member| write_member(&proposal.packet, &theory, member, &mut written).unwrap())
+        .collect();
+    assert_eq!(written.as_slice(), proposal.rows());
+    let read = read_family(&proposal.packet, &written, &witnesses).unwrap();
+    assert_eq!(read.as_ref(), Some(&renamed));
+    let variables = proposal.packet.variables.values();
+    let mut tampered = false;
+    'rows: for row in written.iter_mut() {
+        let [id, s, tokens @ ..] = row.as_mut_slice() else {
+            continue;
+        };
+        if *tokens == [0, *id, *s] {
+            continue;
+        }
+        for token in tokens.chunks_exact_mut(3) {
+            if token[0] == 0 {
+                // A variable of the request of that sort other than the
+                // row's own, so the row is not read as unbound.
+                let request = (0..variables.len())
+                    .find(|&at| at as u64 != *id && sort_word(variables[at].sort) == token[2])
+                    .unwrap();
+                token[1] = request as u64;
+                tampered = true;
+                break 'rows;
+            }
+        }
+    }
+    assert!(tampered);
+    assert_eq!(
+        read_family(&proposal.packet, &written, &witnesses).unwrap(),
+        None
+    );
+}
+
+/// A member whose literal reading is a unifier but whose fresh reading is
+/// not is refused: `{x.2 ↦ x.0, x.3 ↦ x.1}` with `x.0` and `x.1` unbound
+/// reads literally as `x.0 + x.1 = x.0 + x.1`, but as the prover reads it,
+/// `x.2` and `x.3` go to two fresh variables unrelated to `x.0` and `x.1`.
+#[test]
+fn a_member_whose_fresh_reading_is_no_unifier_is_refused() {
     let theory = theory(&xor_maude_sig());
     let eqs = sums();
     let request = |idx| lvar("x", if idx < 2 { LSort::Fresh } else { LSort::Msg }, idx);
-    let w = var("w", LSort::Fresh, 7);
-    let shared_range: Substitutions = vec![vec![
+    let literal: Substitutions = vec![vec![
         (request(2), var("x", LSort::Fresh, 0)),
         (request(3), var("x", LSort::Fresh, 1)),
     ]];
-    assert!(propose(&theory, &eqs, &shared_range).unwrap().is_none());
-    let outside: Substitutions = vec![vec![(lvar("z", LSort::Msg, 0), w)]];
-    assert!(propose(&theory, &eqs, &outside).unwrap().is_none());
+    let proposal = propose(&theory, &eqs, &literal).unwrap().unwrap();
+    assert_eq!(proposal.family(), &literal);
+    assert_eq!(
+        verdict(&theory, &eqs, &literal),
+        UnifyCheck::Refused {
+            reason: 3,
+            member: 0
+        }
+    );
 }
 
 /// The total unifier's own family is accepted, in its order or another; a
