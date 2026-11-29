@@ -531,6 +531,40 @@ def resolve_bin(explicit):
     die("no prover binary: build with --features lean-unification and pass --bin (or set RS_PATH)")
 
 
+def algebra_build(binary):
+    """The `tamarin-algebra …` line of `<binary> --version`: which build of the
+    Lean library the binary links and whether that build checked the proofs.
+    None when the binary prints no such line."""
+    try:
+        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                              timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in done.stdout.splitlines():
+        if line.startswith("tamarin-algebra "):
+            return line.strip()
+    return None
+
+
+def refuse_unchecked(line, allow):
+    """The reason the gate refuses a binary whose algebra build `line` does
+    not say the proofs were checked, or None. `allow` (--allow-unchecked-proofs)
+    turns the refusal into a warning, for local development."""
+    if line is None:
+        reason = ("the binary does not report its tamarin-algebra build (`--version`), "
+                  "so nothing shows that the Lean proofs were checked")
+    elif line.endswith(", proofs checked"):
+        return None
+    else:
+        reason = (f"the binary's tamarin-algebra build did not check the Lean proofs: {line} "
+                  "(built with TAMARIN_ALGEBRA_SKIP_PROOFS?)")
+    if allow:
+        print(f"backend_gate: warning: {reason}; going on (--allow-unchecked-proofs)",
+              file=sys.stderr)
+        return None
+    return reason
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -568,6 +602,10 @@ def main():
                         help="reuse the runs already recorded in --out")
     parser.add_argument("--prover-arg", action="append", default=[],
                         help="extra argument for every prover run (repeatable)")
+    parser.add_argument("--allow-unchecked-proofs", action="store_true",
+                        help="run a binary whose tamarin-algebra build skipped the Lean proofs "
+                        "(TAMARIN_ALGEBRA_SKIP_PROOFS) or does not say; for local development "
+                        "only: such a binary is otherwise refused")
     parser.add_argument("--steps", action="store_true", help="list step-count differences")
     parser.add_argument("--verbose", "-v", action="store_true", help="print every run and every row")
     args = parser.parse_args()
@@ -591,6 +629,13 @@ def main():
         die("--jobs and --runs must be positive")
 
     args.bin = resolve_bin(args.bin)
+    build = algebra_build(args.bin)
+    refused = refuse_unchecked(build, args.allow_unchecked_proofs)
+    if refused:
+        print(f"backend gate ({name}): binary {args.bin}")
+        print(f"FAIL PROOFS_UNCHECKED: {refused}")
+        print("DONE_BACKEND_GATE verdict=FAIL theories=0 PROOFS_UNCHECKED=1")
+        sys.exit(1)
     maude = resolve_maude(args.maude)
     os.environ["PATH"] = os.path.dirname(maude) + os.pathsep + os.environ.get("PATH", "")
     theories = read_list(args.list, os.path.abspath(args.examples))
@@ -601,6 +646,7 @@ def main():
 
     print(f"backend gate ({name}): {len(theories)} theories from {os.path.relpath(args.list, REPO)}")
     print(f"binary {args.bin}\nMaude  {maude}")
+    print(f"algebra {build or 'unknown'}")
     print(f"caps   {args.mem} ({capper.mode}), {args.timeout:g}s per process, {args.jobs} at a time")
     sys.stdout.flush()
 

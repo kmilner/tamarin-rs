@@ -113,6 +113,32 @@ fn version_is_stdout_rc_zero() {
     );
 }
 
+/// A build with the Lean backends names, after the build provenance, the
+/// build of tamarin-algebra it links and whether that build checked the
+/// proofs; a build without them names none.
+#[test]
+fn version_names_the_algebra_build() {
+    let out = run(&["--version"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.starts_with("tamarin-algebra "));
+    if !cfg!(feature = "lean-unification") {
+        assert_eq!(line, None, "{text}");
+        return;
+    }
+    let line = line.unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(text.lines().last(), Some(line), "{text}");
+    let source = line.split_whitespace().nth(1).unwrap();
+    assert!(
+        source.starts_with("git:") || source.starts_with("sha256:"),
+        "{line}"
+    );
+    // A normal build checks the proofs.
+    if std::env::var_os("TAMARIN_ALGEBRA_SKIP_PROOFS").is_none() {
+        assert!(line.ends_with(", proofs checked"), "{line}");
+    }
+}
+
 #[test]
 fn unknown_flag_is_stderr_rc_two() {
     let out = run(&["--frobnicate", "x.spthy"]);

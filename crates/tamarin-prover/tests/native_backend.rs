@@ -423,6 +423,16 @@ fn pairing_and_bilinear_proofs_complete_without_probing_or_starting_maude() {
             "{stdout}"
         );
         assert!(!stderr.contains("Maude tool:"), "{stderr}");
+        // Which build of the Lean library answered, and that its proofs
+        // were checked, on stderr only.
+        let build = stderr
+            .lines()
+            .find(|line| line.starts_with("tamarin-algebra "))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        if std::env::var_os("TAMARIN_ALGEBRA_SKIP_PROOFS").is_none() {
+            assert!(build.ends_with(", proofs checked"), "{build}");
+        }
+        assert!(!stdout.contains("tamarin-algebra"), "{stdout}");
     }
 }
 

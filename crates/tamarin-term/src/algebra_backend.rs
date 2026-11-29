@@ -87,6 +87,84 @@ impl std::str::FromStr for AlgebraBackend {
     }
 }
 
+/// The revision of tamarin-algebra this crate's manifest pins
+/// (`Cargo.toml`, the `rev` of `tamarin-algebra-sys`). A `[patch]` or a
+/// local override may link another source; [`algebra_build`] says which.
+pub fn pinned_algebra_revision() -> Option<&'static str> {
+    const MANIFEST: &str = include_str!("../Cargo.toml");
+    let line = MANIFEST
+        .lines()
+        .find(|line| line.trim_start().starts_with("tamarin-algebra-sys"))?;
+    let (_, rest) = line.split_once("rev = \"")?;
+    let (revision, _) = rest.split_once('"')?;
+    Some(revision)
+}
+
+/// What the build of the Lean library linked into this binary checked, and
+/// of which source, as tamarin-algebra's build script records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlgebraBuild {
+    /// `git:<commit>`, `git:<commit>-dirty`, or `sha256:<hex>` of the Lean
+    /// manifests and roots where the source had no Git data; `unknown` for
+    /// a revision of tamarin-algebra that does not record it.
+    pub source: &'static str,
+    /// Whether the build elaborated the proof root and ran the export audit
+    /// before linking the runtime (not when `TAMARIN_ALGEBRA_SKIP_PROOFS`
+    /// was set). Without it nothing shows that the exports carry their
+    /// theorems. `false` where the build does not say.
+    pub proofs_checked: bool,
+}
+
+/// The Lean library linked into this binary, or `None` in a build without
+/// `lean-unification`.
+pub fn algebra_build() -> Option<AlgebraBuild> {
+    #[cfg(feature = "lean-unification")]
+    {
+        // tamarin-algebra's build script records both as Cargo metadata,
+        // which this crate's build script passes on (`build.rs`).
+        Some(AlgebraBuild {
+            source: env!("TAMARIN_ALGEBRA_SOURCE"),
+            proofs_checked: matches!(env!("TAMARIN_ALGEBRA_PROOFS_CHECKED"), "true"),
+        })
+    }
+    #[cfg(not(feature = "lean-unification"))]
+    {
+        None
+    }
+}
+
+impl AlgebraBuild {
+    /// One line for `--version` and for the stderr of a run on native or
+    /// proved-only: the source, whether it is the pinned revision where a
+    /// commit says so, and whether the proofs were checked. Scripts match
+    /// on `proofs checked` and `PROOFS NOT CHECKED`.
+    pub fn describe(&self, pinned: Option<&str>) -> String {
+        let pin = match (self.source.strip_prefix("git:"), pinned) {
+            (Some(commit), Some(pinned)) if commit == pinned => "the pinned revision".to_owned(),
+            (Some(_), Some(pinned)) => format!("NOT the pinned revision {pinned}"),
+            (None, Some(pinned)) if self.source.starts_with("sha256:") => {
+                format!("no Git data to compare with the pinned revision {pinned}")
+            }
+            (None, Some(pinned)) => format!("pinned revision {pinned}"),
+            (_, None) => "no pinned revision".to_owned(),
+        };
+        let proofs = if self.proofs_checked {
+            "proofs checked"
+        } else if self.source == "unknown" {
+            "PROOFS NOT CHECKED (the build does not say)"
+        } else {
+            "PROOFS NOT CHECKED"
+        };
+        format!("tamarin-algebra {} ({pin}), {proofs}", self.source)
+    }
+
+    /// Whether a user must be told even under `--quiet`: the proofs were
+    /// not checked, or the source is not the pinned revision.
+    pub fn is_unusual(&self, pinned: Option<&str>) -> bool {
+        !self.proofs_checked || self.source.strip_prefix("git:") != pinned
+    }
+}
+
 /// What a run on native or proved-only tells the user, once per theory, when its results
 /// rest on a rewrite table the Lean certifier did not accept. The wording is
 /// stable: tests and scripts match on it. See
@@ -95,3 +173,65 @@ pub const ASSUMED_CONVERGENT_NOTICE: &str =
     "the equational theory's convergence was not certified by the proved checker; \
      results assume the user-specified equations are convergent, \
      as Maude-based Tamarin also assumes";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_pins_a_full_revision() {
+        let pinned = pinned_algebra_revision().unwrap();
+        assert_eq!(pinned.len(), 40, "{pinned}");
+        assert!(pinned.bytes().all(|b| b.is_ascii_hexdigit()), "{pinned}");
+    }
+
+    #[test]
+    fn the_build_line_names_source_pin_and_proofs() {
+        let pin = "d76ec45188e28a8d4daef40565e9134ce3d0a60b";
+        let build = |source, proofs_checked| AlgebraBuild {
+            source,
+            proofs_checked,
+        };
+        let pinned = build("git:d76ec45188e28a8d4daef40565e9134ce3d0a60b", true);
+        assert_eq!(
+            pinned.describe(Some(pin)),
+            "tamarin-algebra git:d76ec45188e28a8d4daef40565e9134ce3d0a60b \
+             (the pinned revision), proofs checked"
+        );
+        assert!(!pinned.is_unusual(Some(pin)));
+        let dirty = build("git:d76ec45188e28a8d4daef40565e9134ce3d0a60b-dirty", false);
+        assert_eq!(
+            dirty.describe(Some(pin)),
+            format!(
+                "tamarin-algebra git:{pin}-dirty (NOT the pinned revision {pin}), \
+                 PROOFS NOT CHECKED"
+            )
+        );
+        assert!(dirty.is_unusual(Some(pin)));
+        let hashed = build("sha256:00ff", true);
+        assert!(hashed
+            .describe(Some(pin))
+            .contains("(no Git data to compare with the pinned revision"));
+        assert!(hashed.is_unusual(Some(pin)));
+        // A revision of tamarin-algebra that records neither.
+        let silent = build("unknown", false);
+        assert_eq!(
+            silent.describe(Some(pin)),
+            format!(
+                "tamarin-algebra unknown (pinned revision {pin}), \
+                 PROOFS NOT CHECKED (the build does not say)"
+            )
+        );
+        assert!(silent.is_unusual(Some(pin)));
+    }
+
+    #[cfg(feature = "lean-unification")]
+    #[test]
+    fn a_lean_build_reports_its_algebra_build() {
+        let build = algebra_build().unwrap();
+        assert!(
+            build.source.starts_with("git:") || build.source.starts_with("sha256:"),
+            "{build:?}"
+        );
+    }
+}

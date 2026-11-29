@@ -21,6 +21,11 @@ GATE = os.path.join(HERE, "backend_gate.py")
 # The stand-in prover: `<name>.spthy` selects the behaviour, the backend the
 # branch. It prints the part of the output the gate reads.
 PROVER = r"""#!/usr/bin/env bash
+if [ "$1" = --version ]; then
+    echo "tamarin-rs 0000000 (Rust port of tamarin-prover 1.13.0)"
+    [ -n "${STUB_ALGEBRA-x}" ] && echo "${STUB_ALGEBRA:-tamarin-algebra git:$(printf '0%.0s' {1..40}) (the pinned revision), proofs checked}"
+    exit 0
+fi
 backend=maude
 for arg in "$@"; do
     case "$arg" in --algebra-backend=*) backend=${arg#*=} ;; esac
@@ -87,8 +92,10 @@ class BackendGate(unittest.TestCase):
             handle.write("# comment\n\n" + "".join(line + "\n" for line in lines))
         return path
 
-    def gate(self, theories, pending=(), exceptions=(), extra=()):
-        """Run the gate; return (exit status, {theory: status}, output)."""
+    def gate(self, theories, pending=(), exceptions=(), extra=(), algebra=None):
+        """Run the gate; return (exit status, {theory: status}, output).
+        `algebra` replaces the stand-in's `tamarin-algebra` line of
+        `--version`; the empty string leaves the line out."""
         BackendGate.serial += 1
         out = os.path.join(self.tmp.name, f"out{BackendGate.serial}")
         command = [
@@ -100,7 +107,11 @@ class BackendGate(unittest.TestCase):
             "--out", out, "--timeout", "2", "--pending-timeout", "1", "--jobs", "4",
             "--mem", "2G", *extra,
         ]
-        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        env = dict(os.environ)
+        env.pop("STUB_ALGEBRA", None)
+        if algebra is not None:
+            env["STUB_ALGEBRA"] = algebra
+        done = subprocess.run(command, capture_output=True, text=True, check=False, env=env)
         statuses = {}
         summary = os.path.join(out, "summary.tsv")
         if os.path.isfile(summary):
@@ -134,6 +145,25 @@ class BackendGate(unittest.TestCase):
         # A pending entry never excuses a verdict.
         code, statuses, output = self.gate(["differs"], pending=["differs.spthy\thangs"])
         self.assertEqual((code, statuses), (1, {"differs": "VERDICT_DIFF"}), output)
+
+    def test_a_binary_whose_proofs_were_not_checked_is_refused(self):
+        unchecked = ("tamarin-algebra git:" + "0" * 40 + "-dirty "
+                     "(NOT the pinned revision " + "1" * 40 + "), PROOFS NOT CHECKED")
+        code, statuses, output = self.gate(["fine"], algebra=unchecked)
+        self.assertEqual((code, statuses), (1, {}), output)
+        self.assertIn("did not check the Lean proofs", output)
+        self.assertIn("DONE_BACKEND_GATE verdict=FAIL theories=0 PROOFS_UNCHECKED=1", output)
+        # A binary that does not say is refused too.
+        code, statuses, output = self.gate(["fine"], algebra="")
+        self.assertEqual((code, statuses), (1, {}), output)
+        self.assertIn("does not report its tamarin-algebra build", output)
+        # The override runs it, and says so.
+        code, statuses, output = self.gate(
+            ["fine"], algebra=unchecked, extra=["--allow-unchecked-proofs"]
+        )
+        self.assertEqual((code, statuses), (0, {"fine": "OK"}), output)
+        self.assertIn("--allow-unchecked-proofs", output)
+        self.assertIn("DONE_BACKEND_GATE verdict=OK", output)
 
     def test_stale_exception_fails(self):
         listed = ["fine.spthy\tlemma_a\tverified\tfalsified\tfixed since"]

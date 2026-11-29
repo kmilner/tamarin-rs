@@ -466,7 +466,7 @@ struct InteractiveOpts {
 #[command(
     name = "tamarin-rs",
     version = RUST_VERSION,
-    long_version = LONG_VERSION,
+    long_version = LONG_VERSION.as_str(),
     about = "Security protocol analysis and verification (Rust port of the Tamarin prover)",
     arg_required_else_help = true,
     // A repeated scalar flag is last-occurrence-wins, matching HS cmdargs
@@ -847,8 +847,20 @@ pub(crate) const GIT_BRANCH: &str = env!("TAMARIN_GIT_BRANCH");
 pub(crate) const BUILD_TIMESTAMP: &str = env!("TAMARIN_BUILD_TIMESTAMP");
 
 /// Keep the upstream version on the first line for batch-tamarin's detection,
-/// alongside the Rust revision and the build provenance `build.rs` records.
-const LONG_VERSION: &str = concat!(
+/// alongside the Rust revision and the build provenance `build.rs` records,
+/// and, in a build with the Lean backends, what the build of the linked
+/// tamarin-algebra checked and of which source.
+static LONG_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut text = BUILD_VERSION.to_owned();
+    if let Some(build) = tamarin_term::algebra_backend::algebra_build() {
+        let pinned = tamarin_term::algebra_backend::pinned_algebra_revision();
+        text.push('\n');
+        text.push_str(&build.describe(pinned));
+    }
+    text
+});
+
+const BUILD_VERSION: &str = concat!(
     env!("TAMARIN_RS_VERSION"),
     " (Rust port of tamarin-prover ",
     env!("CARGO_PKG_VERSION"),

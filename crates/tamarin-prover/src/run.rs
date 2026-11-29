@@ -227,6 +227,7 @@ pub(crate) struct FileResult {
 /// inside `parse_args`' error path.
 pub fn run(args: &Args) -> Result<i32, RunError> {
     args.algebra_backend.validate().map_err(RunError::Regular)?;
+    report_algebra_build(args);
     if !args.algebra_backend.uses_maude() && matches!(args.subcommand, Subcommand::Test) {
         return Err(RunError::Regular(format!(
             "{} supports batch, interactive and variants modes; the installation self-test is not yet supported",
@@ -240,6 +241,25 @@ pub fn run(args: &Args) -> Result<i32, RunError> {
         Subcommand::Variants => run_variants(args),
         Subcommand::Test => run_test(args),
         Subcommand::InputManifest => run_input_manifest(args),
+    }
+}
+
+/// On native and proved-only, one line on stderr saying which build of the
+/// Lean library answers and whether its proofs were checked when it was
+/// built (the line `--version` ends with). `--quiet` drops it, except when
+/// the proofs were not checked or the source is not the pinned revision.
+/// Standard output, and so every comparison of it, is unaffected.
+fn report_algebra_build(args: &Args) {
+    use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision};
+    if args.algebra_backend.uses_maude() || matches!(args.subcommand, Subcommand::InputManifest) {
+        return;
+    }
+    let Some(build) = algebra_build() else {
+        return;
+    };
+    let pinned = pinned_algebra_revision();
+    if !args.quiet || build.is_unusual(pinned) {
+        eprintln!("{}", build.describe(pinned));
     }
 }
 
