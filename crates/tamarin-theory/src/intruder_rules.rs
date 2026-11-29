@@ -1442,14 +1442,30 @@ pub fn variants_intruder(
 /// [`bp_variants_intruder`].
 fn variants_intruder_with(
     maude: &tamarin_term::maude_proc::MaudeHandle,
-    minimize_variants: &dyn Fn(
-        Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
-    ) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+    minimize_variants: &MinimizeVariants,
     apply_filters: bool,
     diff: bool,
     ru: &IntrRuleAC,
     // A complete family of variants of the rule's terms that the caller
     // already holds, in place of the `get variants` query.
+    family: Option<Vec<Vec<(LVar, LNTerm)>>>,
+) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let candidates = intruder_variant_candidates(maude, minimize_variants, ru, family)?;
+    filter_intruder_variants(maude, apply_filters, diff, ru, candidates)
+}
+
+/// HS `variantsIntruder`'s `minimizeVariants` hook.
+type MinimizeVariants = dyn Fn(
+    Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh>;
+
+/// One candidate rule per variant of `ru`'s terms, before
+/// [`filter_intruder_variants`]: the variant substitution applied to `ru`
+/// and every term normalized by `maude`.
+fn intruder_variant_candidates(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    minimize_variants: &MinimizeVariants,
+    ru: &IntrRuleAC,
     family: Option<Vec<Vec<(LVar, LNTerm)>>>,
 ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
     use tamarin_term::lterm::frees;
@@ -1589,7 +1605,7 @@ fn variants_intruder_with(
             new_vars: new_nvs,
         });
     }
-    filter_intruder_variants(maude, apply_filters, diff, ru, candidates)
+    Ok(candidates)
 }
 
 fn filter_intruder_variants(
@@ -1599,6 +1615,18 @@ fn filter_intruder_variants(
     ru: &IntrRuleAC,
     candidates: impl IntoIterator<Item = IntrRuleAC>,
 ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let produced = screen_intruder_variants(apply_filters, diff, ru, candidates);
+    dedup_intruder_variants(maude, produced)
+}
+
+/// The guards of HS `variantsIntruder` on each candidate rule, which look at
+/// the candidate alone (no algebra).
+fn screen_intruder_variants(
+    apply_filters: bool,
+    diff: bool,
+    ru: &IntrRuleAC,
+    candidates: impl IntoIterator<Item = IntrRuleAC>,
+) -> Vec<IntrRuleAC> {
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::lterm::frees;
     use tamarin_term::term::Term;
@@ -1668,7 +1696,15 @@ fn filter_intruder_variants(
 
         produced.push(ruvariant);
     }
+    produced
+}
 
+/// HS `variantsIntruder`'s `go [] $ reverse $ ...`: drop each rule that is
+/// equal up to renaming to a peer.
+fn dedup_intruder_variants(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    mut produced: Vec<IntrRuleAC>,
+) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
     // `go [] $ reverse $ ...` — HS walks the reversed-produced list and
     // prepends each kept rule via `r:checked`.  At walk-step `p` the peer
     // set is `checked ++ unchecked` = {kept so far} ∪ {rev[p+1..]}; a
@@ -1815,6 +1851,24 @@ pub fn dh_intruder_rules(
     diff: bool,
     maude: &tamarin_term::maude_proc::MaudeHandle,
 ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let (constrs, [exp_destr, inv_destr]) = dh_intruder_rule_bases();
+    // Destructor variants: `concatMap (variantsIntruder hnd id True diff)
+    // [exp-destr, inv-destr]`.  Note `applyFilters=True` here — this is
+    // the BUILD-time narrowing call, which expects the identity variant
+    // and ground-conc variants to be DROPPED.
+    let mut destr_variants: Vec<IntrRuleAC> = Vec::new();
+    destr_variants.extend(variants_intruder(maude, true, diff, &exp_destr)?);
+    destr_variants.extend(variants_intruder(maude, true, diff, &inv_destr)?);
+
+    // `minimizeIntruderRules diff hnd $ constrs ++ destr_variants`.
+    let mut all = constrs;
+    all.extend(destr_variants);
+    minimize_intruder_rules(diff, maude, all)
+}
+
+/// The rules [`dh_intruder_rules`] starts from: its five constructor rules
+/// and the `_exp` and `_inv` destructor rules whose variants it lists.
+fn dh_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
     use tamarin_term::builtin::{dh_neutral, exp, inv, mult, one_const};
     use tamarin_term::function_symbols::{
         dh_neutral_sym, exp_sym, inv_sym, one_sym, AcSym, DH_NEUTRAL_SYM_STRING, EXP_SYM_STRING,
@@ -1921,10 +1975,6 @@ pub fn dh_intruder_rules(
         ),
     ];
 
-    // Destructor variants: `concatMap (variantsIntruder hnd id True diff)
-    // [exp-destr, inv-destr]`.  Note `applyFilters=True` here — this is
-    // the BUILD-time narrowing call, which expects the identity variant
-    // and ground-conc variants to be DROPPED.
     let exp_destr = exp_rule(
         intr_destr_info(EXP_SYM_STRING, vec![FunSym::NoEq(exp_sym())]),
         kd_fact,
@@ -1935,15 +1985,7 @@ pub fn dh_intruder_rules(
         kd_fact,
         intr_mk_empty,
     );
-
-    let mut destr_variants: Vec<IntrRuleAC> = Vec::new();
-    destr_variants.extend(variants_intruder(maude, true, diff, &exp_destr)?);
-    destr_variants.extend(variants_intruder(maude, true, diff, &inv_destr)?);
-
-    // `minimizeIntruderRules diff hnd $ constrs ++ destr_variants`.
-    let mut all = constrs;
-    all.extend(destr_variants);
-    minimize_intruder_rules(diff, maude, all)
+    (constrs, [exp_destr, inv_destr])
 }
 
 // =============================================================================
@@ -2003,6 +2045,22 @@ pub fn bp_intruder_rules(
     diff: bool,
     maude: &tamarin_term::maude_proc::MaudeHandle,
 ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let (constrs, [pmult_destr, emap_destr]) = bp_intruder_rule_bases();
+    // pmult destructor variants — `variantsIntruder hnd id True diff`
+    // (like DH `exp`).
+    let mut all = constrs;
+    all.extend(variants_intruder(maude, true, diff, &pmult_destr)?);
+    // em destructor variants — `bpVariantsIntruder diff hnd`
+    // (canonicalised + KD→KU post-process).
+    all.extend(bp_variants_intruder(diff, maude, &emap_destr)?);
+
+    // `minimizeIntruderRules diff hnd $ ...`.
+    minimize_intruder_rules(diff, maude, all)
+}
+
+/// The rules [`bp_intruder_rules`] starts from: its two constructor rules
+/// and the `_pmult` and `_em` destructor rules whose variants it lists.
+fn bp_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
     use tamarin_term::builtin::{emap, pmult};
     use tamarin_term::function_symbols::{pmult_sym, CSym, EMAP_SYM_STRING, PMULT_SYM_STRING};
 
@@ -2054,27 +2112,17 @@ pub fn bp_intruder_rules(
         ),
     ];
 
-    // pmult destructor variants — `variantsIntruder hnd id True diff`
-    // (like DH `exp`).
     let pmult_destr = pmult_rule(
         intr_destr_info(PMULT_SYM_STRING, vec![FunSym::NoEq(pmult_sym())]),
         kd_fact,
         intr_mk_empty,
     );
-    let mut all = constrs;
-    all.extend(variants_intruder(maude, true, diff, &pmult_destr)?);
-
-    // em destructor variants — `bpVariantsIntruder diff hnd`
-    // (canonicalised + KD→KU post-process).
     let emap_destr = emap_rule(
         intr_destr_info(EMAP_SYM_STRING, vec![FunSym::C(CSym::EMap)]),
         kd_fact,
         intr_mk_empty,
     );
-    all.extend(bp_variants_intruder(diff, maude, &emap_destr)?);
-
-    // `minimizeIntruderRules diff hnd $ ...`.
-    minimize_intruder_rules(diff, maude, all)
+    (constrs, [pmult_destr, emap_destr])
 }
 
 /// `bpVariantsIntruder` — port of
@@ -2109,57 +2157,221 @@ fn bp_variants_intruder(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let variants = variants_intruder_with(maude, &bp_em_minimize_variants, true, diff, ru, None)?;
+    Ok(variants.into_iter().map(bp_em_premise_to_ku).collect())
+}
+
+/// `bpVariantsIntruder`'s `minimizeVariants = nub . map canonize`.
+///   canonize subst = canonizeSubst . substFromListVFresh $
+///                       zip doms (sort rngs)
+/// where (doms, rngs) = unzip (substToListVFresh subst), i.e. the
+/// domain keys in `to_list` order zipped with the SORTED range terms.
+fn bp_em_minimize_variants(
+    substs: Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh> {
     use tamarin_term::subst_vfresh::LNSubstVFresh;
     use tamarin_term::subsumption::canonize_subst;
+    let mut out: Vec<LNSubstVFresh> = Vec::new();
+    for s in substs {
+        let mappings = s.to_list();
+        let doms: Vec<LVar> = mappings.iter().map(|(d, _)| *d).collect();
+        let mut rngs: Vec<LNTerm> = mappings.iter().map(|(_, t)| t.clone()).collect();
+        // `sort rngs` — `Ord LNTerm`.
+        rngs.sort();
+        let rezipped = LNSubstVFresh::from_list(doms.into_iter().zip(rngs).collect::<Vec<_>>());
+        let canon = canonize_subst(&rezipped);
+        // `nub` — keep first occurrence, drop later duplicates
+        // (structural `Eq` on the canonicalised subst).
+        if !out.iter().any(|existing| existing == &canon) {
+            out.push(canon);
+        }
+    }
+    out
+}
+
+/// `bpVariantsIntruder`'s KD→KU post-process (IntruderRules.hs): if the
+/// first premise is a KD-fact whose single arg is a bare Var, rewrite that
+/// premise's tag KD→KU (keeping the same args/annotations); else the
+/// symmetric case where the SECOND premise is the bare-Var KD-fact.
+fn bp_em_premise_to_ku(mut rv: IntrRuleAC) -> IntrRuleAC {
     use tamarin_term::term::Term;
     use tamarin_term::vterm::Lit;
-
-    // `minimizeVariants = nub . map canonize`.
-    //   canonize subst = canonizeSubst . substFromListVFresh $
-    //                       zip doms (sort rngs)
-    // where (doms, rngs) = unzip (substToListVFresh subst), i.e. the
-    // domain keys in `to_list` order zipped with the SORTED range terms.
-    let minimize_variants = |substs: Vec<LNSubstVFresh>| -> Vec<LNSubstVFresh> {
-        let mut out: Vec<LNSubstVFresh> = Vec::new();
-        for s in substs {
-            let mappings = s.to_list();
-            let doms: Vec<LVar> = mappings.iter().map(|(d, _)| *d).collect();
-            let mut rngs: Vec<LNTerm> = mappings.iter().map(|(_, t)| t.clone()).collect();
-            // `sort rngs` — `Ord LNTerm`.
-            rngs.sort();
-            let rezipped = LNSubstVFresh::from_list(doms.into_iter().zip(rngs).collect::<Vec<_>>());
-            let canon = canonize_subst(&rezipped);
-            // `nub` — keep first occurrence, drop later duplicates
-            // (structural `Eq` on the canonicalised subst).
-            if !out.iter().any(|existing| existing == &canon) {
-                out.push(canon);
-            }
-        }
-        out
-    };
-
-    let variants = variants_intruder_with(maude, &minimize_variants, true, diff, ru, None)?;
-
-    // KD→KU post-process (IntruderRules.hs): if the first premise
-    // is a KD-fact whose single arg is a bare Var, rewrite that premise's
-    // tag KD→KU (keeping the same args/annotations); else the symmetric
-    // case where the SECOND premise is the bare-Var KD-fact.
     let is_bare_var_kd = |f: &LNFact| -> bool {
         f.tag == FactTag::Kd && f.terms.len() == 1 && matches!(f.terms[0], Term::Lit(Lit::Var(_)))
     };
-    Ok(variants
-        .into_iter()
-        .map(|mut rv| {
-            if rv.premises.len() == 2 {
-                if is_bare_var_kd(&rv.premises[0]) {
-                    rv.premises[0].tag = FactTag::Ku;
-                } else if is_bare_var_kd(&rv.premises[1]) {
-                    rv.premises[1].tag = FactTag::Ku;
-                }
-            }
-            rv
+    if rv.premises.len() == 2 {
+        if is_bare_var_kd(&rv.premises[0]) {
+            rv.premises[0].tag = FactTag::Ku;
+        } else if is_bare_var_kd(&rv.premises[1]) {
+            rv.premises[1].tag = FactTag::Ku;
+        }
+    }
+    rv
+}
+
+// =============================================================================
+// The rules of the two generators before they compare rules with each other.
+// =============================================================================
+
+/// The rules [`dh_intruder_rules`] (`bp` false) or [`bp_intruder_rules`]
+/// (`bp` true) builds in trace mode before its two passes that compare rules
+/// with each other (the deduplication of `variantsIntruder` and
+/// [`minimize_intruder_rules`]): the constructor rules, then for each
+/// destructor rule one rule per variant of its terms that `maude` lists,
+/// normalized by `maude` and kept by HS `variantsIntruder`'s guards.
+///
+/// The variants and normal forms are the only algebra in these rules, and
+/// both come from `maude`. Proved-only checks the precomputed files against
+/// them (`intruder_variants::certify_intruder_variant_rules`).
+pub fn intruder_rule_candidates(
+    bp: bool,
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    let (mut all, destrs) = if bp {
+        bp_intruder_rule_bases()
+    } else {
+        dh_intruder_rule_bases()
+    };
+    for (index, destr) in destrs.iter().enumerate() {
+        // The em destructor (the second of the BP bases) goes through
+        // `bpVariantsIntruder`, the other three through `variantsIntruder`.
+        let em = bp && index == 1;
+        let minimize: &MinimizeVariants = if em { &bp_em_minimize_variants } else { &|s| s };
+        let candidates = intruder_variant_candidates(maude, minimize, destr, None)?;
+        let screened = screen_intruder_variants(true, false, destr, candidates);
+        if em {
+            all.extend(screened.into_iter().map(bp_em_premise_to_ku));
+        } else {
+            all.extend(screened);
+        }
+    }
+    Ok(all)
+}
+
+/// The facts `general` are the facts `rule`, in order, up to an injective,
+/// sort-preserving renaming of the variables of `general`. Asks `maude` for
+/// the matches of `general`'s terms onto `rule`'s and looks for one that is
+/// such a renaming. Fact tags, annotations and arities must agree.
+fn renames_onto(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    general: &[&LNFact],
+    rule: &[&LNFact],
+) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+    use tamarin_term::rewriting::Equal;
+    use tamarin_term::subst_vfresh::LNSubstVFresh;
+    if general.len() != rule.len()
+        || general.iter().zip(rule).any(|(g, r)| {
+            g.tag != r.tag || g.annotations != r.annotations || g.terms.len() != r.terms.len()
         })
-        .collect())
+    {
+        return Ok(false);
+    }
+    let subject: Vec<LNTerm> = rule.iter().flat_map(|f| f.terms.iter().cloned()).collect();
+    let pattern: Vec<LNTerm> = general
+        .iter()
+        .flat_map(|f| f.terms.iter().cloned())
+        .collect();
+    // Match variables are bound only on the pattern side: rename it apart.
+    let pattern = tamarin_term::lterm::rename_avoiding(pattern, &subject);
+    let pattern_vars = tamarin_term::lterm::frees(&pattern);
+    let eqs: Vec<Equal<LNTerm>> = subject
+        .into_iter()
+        .zip(pattern)
+        .map(|(lhs, rhs)| Equal { lhs, rhs })
+        .collect();
+    for matcher in maude.match_eqs(&eqs)? {
+        let matcher = LNSubstVFresh::from_list(matcher).restrict(&pattern_vars);
+        if matcher.to_list().len() == pattern_vars.len() && matcher.is_renaming() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `a` and `b` are the same intruder rule up to a renaming of variables:
+/// the same info, and the same facts in the same order up to an injective,
+/// sort-preserving renaming of `a`'s variables (terms compared modulo the
+/// theory by `maude`'s matcher).
+pub fn same_intruder_rule_up_to_renaming(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    a: &IntrRuleAC,
+    b: &IntrRuleAC,
+) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+    if a.info != b.info
+        || a.premises.len() != b.premises.len()
+        || a.conclusions.len() != b.conclusions.len()
+        || a.actions.len() != b.actions.len()
+        || a.new_vars != b.new_vars
+    {
+        return Ok(false);
+    }
+    let (fa, fb) = (RuleFingerprint::of(a), RuleFingerprint::of(b));
+    if fa.facts.len() != fb.facts.len()
+        || fa
+            .facts
+            .iter()
+            .zip(&fb.facts)
+            .any(|(x, y)| !x.may_be_equal(y))
+    {
+        return Ok(false);
+    }
+    let a_facts: Vec<&LNFact> = rule_facts(a).collect();
+    let b_facts: Vec<&LNFact> = rule_facts(b).collect();
+    renames_onto(maude, &a_facts, &b_facts)
+}
+
+/// `general` makes `rule` redundant: up to an injective, sort-preserving
+/// renaming of `general`'s variables, the two have the same conclusions and
+/// every premise of `general` is a premise of `rule`. HS
+/// `minimizeIntruderRules` drops such a `rule` (`equalSubsetRuleUpToRenaming`).
+pub fn intruder_rule_subsumes(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    general: &IntrRuleAC,
+    rule: &IntrRuleAC,
+) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+    if general.conclusions.len() != rule.conclusions.len()
+        || general.premises.len() > rule.premises.len()
+    {
+        return Ok(false);
+    }
+    // Each premise of `general` against each choice of a premise of `rule`.
+    let k = general.premises.len();
+    let n = rule.premises.len();
+    let mut choice = vec![0usize; k];
+    loop {
+        let general_facts: Vec<&LNFact> = general
+            .conclusions
+            .iter()
+            .chain(general.premises.iter())
+            .collect();
+        let rule_facts: Vec<&LNFact> = rule
+            .conclusions
+            .iter()
+            .chain(choice.iter().map(|&i| &rule.premises[i]))
+            .collect();
+        if renames_onto(maude, &general_facts, &rule_facts)? {
+            return Ok(true);
+        }
+        // Next choice, as a k-digit number in base n.
+        let mut digit = 0;
+        loop {
+            if digit == k {
+                return Ok(false);
+            }
+            choice[digit] += 1;
+            if choice[digit] < n {
+                break;
+            }
+            choice[digit] = 0;
+            digit += 1;
+        }
+    }
+}
+
+/// Whether [`minimize_intruder_rules`] drops `r` on its own
+/// (`isDoublePremiseRule`).
+pub fn is_double_premise_intruder_rule(r: &IntrRuleAC) -> bool {
+    is_double_premise_rule(r)
 }
 
 #[cfg(test)]

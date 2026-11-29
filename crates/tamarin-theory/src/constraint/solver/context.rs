@@ -587,11 +587,20 @@ impl ProofContext {
         // subterm + special rules.  When BP is enabled HS adds DH
         // FIRST (the list `[mkDhIntruderVariants, mkBpIntruderVariants]`
         // — TheoryLoader.hs).
+        //
+        // Proved-only uses the rules of a file only once they were checked
+        // against the rules built from the proved variants, once per process
+        // (`intruder_variants::require_certified`).
+        use crate::intruder_variants::{require_certified, IntruderVariantsFile};
+        if sig.enable_dh || sig.enable_bp {
+            let dh = crate::intruder_variants::mk_dh_intruder_variants(sig);
+            require_certified(IntruderVariantsFile::Dh, &dh, maude.backend())?;
+            intruder_rules.extend(dh);
+        }
         if sig.enable_bp {
-            intruder_rules.extend(crate::intruder_variants::mk_dh_intruder_variants(sig));
-            intruder_rules.extend(crate::intruder_variants::mk_bp_intruder_variants(sig));
-        } else if sig.enable_dh {
-            intruder_rules.extend(crate::intruder_variants::mk_dh_intruder_variants(sig));
+            let bp = crate::intruder_variants::mk_bp_intruder_variants(sig);
+            require_certified(IntruderVariantsFile::Bp, &bp, maude.backend())?;
+            intruder_rules.extend(bp);
         }
         // HS `addIntrRuleACsAfterTranslate rs'` is `nub (rs ++ rs')`:
         // source-declared cache entries lead, generated rules follow, and the

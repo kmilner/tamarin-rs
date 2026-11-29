@@ -400,6 +400,255 @@ pub(crate) fn intr_rule_from_ast(msig: &MaudeSig, r: &p::Rule) -> Result<IntrRul
 }
 
 // =============================================================================
+// The precomputed rules on proved-only
+// =============================================================================
+
+/// One of the two files of precomputed intruder rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntruderVariantsFile {
+    Dh,
+    Bp,
+}
+
+impl IntruderVariantsFile {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Dh => DH_INTRUDER_VARIANTS_FILE,
+            Self::Bp => BP_INTRUDER_VARIANTS_FILE,
+        }
+    }
+
+    /// The signature the file was generated on (HS `Main.Mode.Intruder`).
+    fn signature(self) -> MaudeSig {
+        match self {
+            Self::Dh => tamarin_term::maude_sig::dh_maude_sig(),
+            Self::Bp => tamarin_term::maude_sig::bp_maude_sig(),
+        }
+    }
+}
+
+/// What [`certify_intruder_variant_rules`] compared.
+#[derive(Debug, Clone)]
+pub struct IntruderVariantsCertificate {
+    /// The rules built from the proved variants
+    /// ([`crate::intruder_rules::intruder_rule_candidates`]).
+    pub candidates: usize,
+    /// Of those, the ones that are a rule of the file up to renaming, that a
+    /// rule of the file makes redundant, and the double-premise rules HS
+    /// `minimizeIntruderRules` drops.
+    pub equal: usize,
+    pub subsumed: usize,
+    pub double_premise: usize,
+    /// The algebra answers of the proved-only session that built the rules.
+    pub provenance: tamarin_term::algebra_provenance::ProvenanceSnapshot,
+    /// The families of variants the contract export of Maude's listings
+    /// gave that session, without the certificate checker.
+    pub proved_listings: u64,
+}
+
+/// Check the precomputed rules `rules` of `file` against the rules built from
+/// the proved variants, in a proved-only session of its own on the file's
+/// signature: the variants of the generator's destructor rules (four
+/// queries: `exp` and `inv` for Diffie-Hellman, `pmult` and `em` for
+/// bilinear pairing) and the normal forms come from that session, which
+/// answers through the proved exports alone, with their default settings
+/// whatever the environment selects for the theory's own session.
+///
+/// Every rule of the file must be one of the built rules up to renaming,
+/// and every built rule must be a rule of the file up to renaming, be made
+/// redundant by one (`equalSubsetRuleUpToRenaming`'s sense), or be a
+/// double-premise rule. The comparison of rules is trusted Rust over the
+/// proved matcher's answers; so is the construction of the rules from the
+/// variants, as in the `variants` subcommand. A refusal is an error that
+/// names the rule.
+pub fn certify_intruder_variant_rules(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> Result<IntruderVariantsCertificate, tamarin_term::maude_proc::MaudeError> {
+    use crate::intruder_rules::{
+        intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
+        same_intruder_rule_up_to_renaming,
+    };
+    use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+    let maude = MaudeHandle::start_for_tamarin_theory(
+        "",
+        file.signature(),
+        tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )?
+    .with_default_settings();
+    let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &maude)?;
+    let refuse = |what: String| {
+        MaudeError::Other(format!(
+            "the precomputed intruder rules in {} are not certified by the proved variants: {what}; \
+             proved-only does not use them",
+            file.path()
+        ))
+    };
+    let pretty = |rule: &IntrRuleAC| {
+        crate::pretty_formula::pretty_intruder_variants(std::slice::from_ref(rule))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // Renaming keeps a rule's erased facts, so only rules with equal ones
+    // are compared.
+    let (candidate_facts, rule_facts) = (erased_facts(&candidates), erased_facts(rules));
+    let mut matched = vec![false; candidates.len()];
+    for (index, rule) in rules.iter().enumerate() {
+        let mut found = false;
+        for (c, candidate) in candidates.iter().enumerate() {
+            if candidate.info == rule.info
+                && candidate_facts[c] == rule_facts[index]
+                && same_intruder_rule_up_to_renaming(&maude, candidate, rule)?
+            {
+                matched[c] = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(refuse(format!(
+                "its rule {} (`{}`) is not built from the proved variants",
+                index + 1,
+                pretty(rule)
+            )));
+        }
+    }
+    let (mut equal, mut subsumed, mut double_premise) = (0, 0, 0);
+    'candidates: for (c, candidate) in candidates.iter().enumerate() {
+        if matched[c] {
+            equal += 1;
+            continue;
+        }
+        for (r, rule) in rules.iter().enumerate() {
+            if candidate.info == rule.info
+                && candidate_facts[c] == rule_facts[r]
+                && same_intruder_rule_up_to_renaming(&maude, candidate, rule)?
+            {
+                equal += 1;
+                continue 'candidates;
+            }
+        }
+        for (r, rule) in rules.iter().enumerate() {
+            let conclusions = rule.premises.len()..rule.premises.len() + rule.conclusions.len();
+            let candidate_conclusions =
+                candidate.premises.len()..candidate.premises.len() + candidate.conclusions.len();
+            if rule_facts[r].get(conclusions) == candidate_facts[c].get(candidate_conclusions)
+                && intruder_rule_subsumes(&maude, rule, candidate)?
+            {
+                subsumed += 1;
+                continue 'candidates;
+            }
+        }
+        if is_double_premise_intruder_rule(candidate) {
+            double_premise += 1;
+            continue;
+        }
+        return Err(refuse(format!(
+            "it lacks the rule `{}` built from the proved variants",
+            pretty(candidate)
+        )));
+    }
+    maude.check_backend_status()?;
+    Ok(IntruderVariantsCertificate {
+        candidates: candidates.len(),
+        equal,
+        subsumed,
+        double_premise,
+        provenance: maude.provenance(),
+        proved_listings: maude.variant_route_count(
+            tamarin_term::algebra_provenance::VariantRoute::ProvedMaudeListing,
+        ),
+    })
+}
+
+/// Each rule's premises, conclusions and actions, in this order, with every
+/// variable replaced by one of its sort: equal for two rules that are equal
+/// up to renaming.
+fn erased_facts(
+    rules: &[IntrRuleAC],
+) -> Vec<Vec<(crate::fact::FactTag, Vec<tamarin_term::lterm::LNTerm>)>> {
+    use tamarin_term::lterm::{frees, LVar};
+    use tamarin_term::subst::{apply_vterm, Subst};
+    rules
+        .iter()
+        .map(|rule| {
+            rule.premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+                .map(|fact| {
+                    let terms = fact
+                        .terms
+                        .iter()
+                        .map(|term| {
+                            let erase: Subst<_, _> =
+                                Subst::from_list(frees(term).into_iter().map(|v| {
+                                    (v, tamarin_term::vterm::var_term(LVar::new("_", v.sort, 0)))
+                                }));
+                            apply_vterm(&erase, term.clone())
+                        })
+                        .collect();
+                    (fact.tag, terms)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The verdicts of [`certify_intruder_variant_rules`] in this process, by
+/// file and by the rules read from it (the parse depends on the theory's
+/// signature, so a theory whose signature reads the file differently gets a
+/// verdict of its own). A cancelled check leaves no verdict.
+type Verdicts = Vec<(IntruderVariantsFile, Vec<IntrRuleAC>, Result<(), String>)>;
+static CERTIFIED: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Vec::new());
+
+/// The precomputed rules `rules` of `file` may be used on `backend`: always
+/// on Maude and native, which read them as upstream Tamarin does, and on
+/// proved-only once [`certify_intruder_variant_rules`] accepted them. The
+/// check runs once per process for each file and reading of it.
+pub(crate) fn require_certified(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+    backend: tamarin_term::algebra_backend::AlgebraBackend,
+) -> Result<(), tamarin_term::maude_proc::MaudeError> {
+    use tamarin_term::maude_proc::MaudeError;
+    if backend.may_supply_variants_in_rust() {
+        return Ok(());
+    }
+    // Held through the check: concurrent theory loads wait for the one
+    // verdict instead of repeating it.
+    let mut verdicts = CERTIFIED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, verdict)) = verdicts
+        .iter()
+        .find(|(seen, read, _)| *seen == file && read.as_slice() == rules)
+    {
+        return verdict.clone().map_err(MaudeError::Other);
+    }
+    let started = std::time::Instant::now();
+    let verdict = match certify_intruder_variant_rules(file, rules) {
+        Err(MaudeError::Cancelled) => return Err(MaudeError::Cancelled),
+        Ok(certificate) => {
+            if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
+                eprintln!(
+                    "[variants] {} certified in {} ms: {} rules, {certificate:?}",
+                    file.path(),
+                    started.elapsed().as_millis(),
+                    rules.len()
+                );
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    verdicts.push((file, rules.to_vec(), verdict.clone()));
+    verdict.map_err(MaudeError::Other)
+}
+
+// =============================================================================
 // Tests
 // =============================================================================
 
