@@ -2109,11 +2109,12 @@ fn constructor_variants_follow_the_active_rule_table_and_agree_with_maude() {
                     theory.variants(&packed).unwrap(),
                     Outcome::Complete(expected.clone())
                 );
-                assert_eq!(native.variants(&packed).unwrap(), expected);
                 // The Maude decoder spells out the identity with fresh range
                 // variables. Every observed variable must retain its own sort
                 // and remain independent of every other observed variable.
+                // Proved-only takes Maude's listing from the contract export.
                 let reference = maude.variants(&packed).unwrap();
+                assert_eq!(native.variants(&packed).unwrap(), reference);
                 assert_eq!(reference.len(), 1, "{packed:?}");
                 let arm = crate::subst_vfresh::LSubstVFresh::from_list(reference[0].clone());
                 assert!(arm.is_renaming(), "{packed:?}: {reference:?}");
@@ -3475,9 +3476,10 @@ fn dh_public_values_and_fresh_products_agree_with_maude_as_one_variant_tuple() {
                 ]);
                 assert_eq!(oracle.reduce(&tower).unwrap(), value);
                 assert_eq!(native.reduce(&tower).unwrap(), value);
-                let reference = canonical_variants(oracle.variants(&tuple).unwrap());
-                assert_eq!(reference, vec![vec![]]);
-                assert_eq!(native.variants(&tuple).unwrap(), reference);
+                let listed = oracle.variants(&tuple).unwrap();
+                assert_eq!(canonical_variants(listed.clone()), vec![vec![]]);
+                // Proved-only takes Maude's listing from the contract export.
+                assert_eq!(native.variants(&tuple).unwrap(), listed);
                 count += 1;
             }
         }

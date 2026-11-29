@@ -360,65 +360,68 @@ fn native_prints_what_maude_prints_on_xor_and_bilinear_protocols() {
     }
 }
 
-/// On native, a `get variants` command the Maude backend sends to Maude goes
-/// to the contract export of Maude's listings, whose family is decoded by
-/// that backend's code and used without the certificate checker. On a
-/// bilinear protocol whose rule variants native used to list in another
-/// order and with other witnesses, native prints what the Maude backend
-/// prints, every listing comes from the contract export, and the checker
-/// sees none of them.
+/// On native and proved-only, a `get variants` command the Maude backend
+/// sends to Maude goes to the contract export of Maude's listings, whose
+/// family is decoded by that backend's code and used without the certificate
+/// checker. On a bilinear protocol whose rule variants both backends used to
+/// list in another order and with other witnesses, each prints what the
+/// Maude backend prints, every listing comes from the contract export, and
+/// the checker sees none of them.
 #[test]
-fn native_prints_what_maude_prints_on_a_bilinear_protocol_with_many_variants() {
+fn native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_many_variants() {
     if !common::maude_available() {
         return;
     }
     let example = "sp14/TAK1.spthy";
     let (reference, _) = run_corpus(example, "maude", &["--prove"]);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tamarin-prover/examples")
-        .join(example);
-    let (native, stderr) = run_model_with(
-        &path,
-        "native",
-        &["--prove"],
-        &[
-            ("TAM_MAUDE_CACHE_STATS", "1"),
-            ("TAM_DBG_VARIANT_CHECK", "1"),
-        ],
-    );
     assert!(
         reference.contains("Session_Key_Secrecy (all-traces): verified"),
         "{reference}"
     );
-    assert_parity(Parity::Output, &native, &reference, example);
-    let count = |key: &str| {
-        stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
-            .flat_map(|line| line.split(' '))
-            .filter_map(|cell| cell.split_once('='))
-            .filter(|(name, _)| *name == key)
-            .map(|(_, count)| count.parse::<u64>().unwrap())
-            .sum::<u64>()
-    };
-    assert!(count("maude_variants_proved") > 0, "{stderr}");
-    for key in [
-        "maude_variants_proved_gave_up",
-        "maude_variants",
-        "maude_variants_gave_up",
-        "maude_variants_refused",
-        "maude_variants_declined",
-    ] {
-        assert_eq!(count(key), 0, "{key}: {stderr}");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tamarin-prover/examples")
+        .join(example);
+    for backend in ["native", "proved-only"] {
+        let (stdout, stderr) = run_model_with(
+            &path,
+            backend,
+            &["--prove"],
+            &[
+                ("TAM_MAUDE_CACHE_STATS", "1"),
+                ("TAM_DBG_VARIANT_CHECK", "1"),
+            ],
+        );
+        assert_parity(Parity::Output, &stdout, &reference, backend);
+        let count = |key: &str| {
+            stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+                .flat_map(|line| line.split(' '))
+                .filter_map(|cell| cell.split_once('='))
+                .filter(|(name, _)| *name == key)
+                .map(|(_, count)| count.parse::<u64>().unwrap())
+                .sum::<u64>()
+        };
+        assert!(count("maude_variants_proved") > 0, "{backend}: {stderr}");
+        for key in [
+            "maude_variants_proved_gave_up",
+            "maude_variants",
+            "maude_variants_gave_up",
+            "maude_variants_refused",
+            "maude_variants_declined",
+        ] {
+            assert_eq!(count(key), 0, "{backend} {key}: {stderr}");
+        }
+        // The checker still sees the families of the free applications
+        // (`fst(x)`, `snd(x)`) that each backend narrows itself, but no
+        // rule's.
+        assert!(
+            !stderr
+                .lines()
+                .any(|line| line.starts_with("[variant check]") && line.contains("query LIST(")),
+            "{backend}: {stderr}"
+        );
     }
-    // The checker still sees the families of the free applications
-    // (`fst(x)`, `snd(x)`) that native narrows itself, but no rule's.
-    assert!(
-        !stderr
-            .lines()
-            .any(|line| line.starts_with("[variant check]") && line.contains("query LIST(")),
-        "{stderr}"
-    );
 }
 
 #[test]

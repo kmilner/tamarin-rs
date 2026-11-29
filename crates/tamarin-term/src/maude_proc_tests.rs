@@ -1510,6 +1510,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             caches.total_match.lock().unwrap().len(),
             caches.has_match.lock().unwrap().len(),
             caches.variant_checks.lock().unwrap().len(),
+            caches.maude_variants.lock().unwrap().len(),
             caches.unify_replies.size().0,
             caches.unify_replies.existence_replies(),
             usize::from(caches.reduction_table.lock().unwrap().is_some()),
@@ -1540,13 +1541,19 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             assert!(error.to_string().contains("boom"), "{error}");
         }
         below_the_entry_points(&handle);
-        assert_eq!(stored(&handle), [0; 9]);
+        assert_eq!(stored(&handle), [0; 10]);
     }
     peer.check_backend_status().unwrap();
     below_the_entry_points(&peer);
     assert_eq!(peer.reduce(&term).unwrap(), var("a"));
     assert!(!peer.unify(&eqs).unwrap().is_empty());
+    // The contract export's listing fills its memo; the own route's family,
+    // of another query, the checker's.
     assert!(!peer.variants(&term).unwrap().is_empty());
+    let mut own_route = peer.clone();
+    own_route.set_proved_maude_variants(false);
+    let other = xor(var("x"), var("a"));
+    assert!(!own_route.variants(&other).unwrap().is_empty());
     let filled = stored(&peer);
     assert!(filled.iter().all(|entries| *entries > 0), "{filled:?}");
     peer.check_backend_status().unwrap();
@@ -1630,9 +1637,14 @@ mod variant_check {
         Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, idx)))
     }
 
+    /// A proved-only session whose variants come from its own route, the
+    /// one that runs the checker: the contract export is not asked.
     fn native(sig: MaudeSig) -> MaudeHandle {
-        MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
-            .unwrap()
+        let mut h =
+            MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
+                .unwrap();
+        h.set_proved_maude_variants(false);
+        h
     }
 
     fn tampered(sig: MaudeSig, tamper: fn(&mut Substitutions)) -> MaudeHandle {
@@ -1899,6 +1911,13 @@ mod maude_listing {
         h
     }
 
+    /// Proved-only's own route, which does not ask the contract export.
+    fn own_route() -> MaudeHandle {
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_proved_maude_variants(false);
+        h
+    }
+
     /// fst(x) and x: the identity and x := pair(y, z).
     fn projection() -> LNTerm {
         f_app_list(vec![fst(var("x", 0)), var("x", 0)])
@@ -1949,6 +1968,52 @@ mod maude_listing {
         h.check_backend_status().unwrap();
     }
 
+    /// Proved-only takes the contract export's listing as native does,
+    /// without the checker, and keeps it for the session.
+    #[test]
+    fn proved_only_takes_the_contract_exports_listing_without_the_checker() {
+        let h = start(AlgebraBackend::ProvedOnly);
+        let family = h.variants(&projection()).unwrap();
+        let native = start(AlgebraBackend::Native).variants(&projection());
+        assert_eq!(family, native.unwrap());
+        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(checks(&h), 0);
+        assert_eq!(
+            h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
+            1
+        );
+        assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(counts(&h), [2, 0, 0, 0, 0, 0]);
+        assert_eq!(h.provenance().cached(Command::Variants, Origin::Proved), 1);
+        h.check_backend_status().unwrap();
+    }
+
+    /// Where the contract export gives up, proved-only asks no generator:
+    /// its own route answers, through the checker, and the give-up is kept
+    /// for the session. A request the export does not take is answered by
+    /// that route as well.
+    #[test]
+    fn proved_only_answers_by_its_own_route_where_the_contract_export_gives_up() {
+        let reference = own_route();
+        let family = reference.variants(&projection()).unwrap();
+        assert_eq!(counts(&reference), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(checks(&reference), 1);
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_maude_variants_work(1);
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(counts(&h), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(checks(&h), 1);
+        assert_eq!(
+            h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
+            0
+        );
+        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(counts(&h), [0, 2, 0, 0, 0, 0]);
+        h.check_backend_status().unwrap();
+    }
+
     #[test]
     fn native_takes_maudes_listing_once_the_checker_accepts_it() {
         let h = generator();
@@ -1969,9 +2034,7 @@ mod maude_listing {
     /// not asked; native's own route answers.
     #[test]
     fn a_listing_whose_search_runs_out_is_answered_by_natives_own_route() {
-        let reference = start(AlgebraBackend::ProvedOnly)
-            .variants(&projection())
-            .unwrap();
+        let reference = own_route().variants(&projection()).unwrap();
         let mut h = start(AlgebraBackend::Native);
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), reference);
@@ -1999,9 +2062,7 @@ mod maude_listing {
     /// own route answers.
     #[test]
     fn a_listing_the_generator_gives_up_on_is_answered_by_natives_own_route() {
-        let reference = start(AlgebraBackend::ProvedOnly)
-            .variants(&projection())
-            .unwrap();
+        let reference = own_route().variants(&projection()).unwrap();
         let mut h = generator();
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), reference);
@@ -2017,9 +2078,7 @@ mod maude_listing {
         fn drop_last(family: &mut Substitutions) {
             family.pop();
         }
-        let reference = start(AlgebraBackend::ProvedOnly)
-            .variants(&projection())
-            .unwrap();
+        let reference = own_route().variants(&projection()).unwrap();
         let mut h = generator();
         h.set_maude_variants_tamper(Some(drop_last));
         assert_eq!(h.variants(&projection()).unwrap(), reference);
