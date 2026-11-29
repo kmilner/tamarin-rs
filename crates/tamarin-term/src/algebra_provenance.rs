@@ -56,7 +56,7 @@ pub enum VariantRoute {
     /// (`tamarin_maude_variants`) proposed the family and the certificate
     /// checker accepted it.
     MaudeListing,
-    /// On native, the contract export of Maude's listings
+    /// On native and proved-only, the contract export of Maude's listings
     /// (`tamarin_theory_maude_variants`) listed the family, which is
     /// complete without a run of the certificate checker.
     ProvedMaudeListing,

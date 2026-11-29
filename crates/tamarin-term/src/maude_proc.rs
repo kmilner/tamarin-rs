@@ -306,10 +306,11 @@ struct MaudeCacheStats {
     maude_port: AtomicU64,
     maude_port_gave_up: AtomicU64,
     maude_port_declined: AtomicU64,
-    /// On native, the families of variants the contract export of Maude's
-    /// listings answered without the checker, and the requests on which it
-    /// gave up, which then went to the generator below unless its search
-    /// had run out; and those give-ups by the export's reason: its search
+    /// On native and proved-only, the families of variants the contract
+    /// export of Maude's listings answered without the checker, and the
+    /// requests on which it gave up, which then went, on native, to the
+    /// generator below unless its search had run out, and on proved-only to
+    /// its own route; and those give-ups by the export's reason: its search
     /// ran out of fuel or work, the equations are not AC-coherent (or an
     /// observation has a kind-level product), the equations are not the
     /// table's rules, a check failed, anything else.
@@ -324,7 +325,9 @@ struct MaudeCacheStats {
     /// families of variants the generator of Maude's listings proposed and
     /// the checker accepted, and the requests on which native's own route
     /// answered instead: the generator gave up, the checker refused its
-    /// family, or a term was outside the theory.
+    /// family, or a term was outside the theory. Proved-only asks no
+    /// generator: it counts under `maude_variants_declined` the requests the
+    /// export did not take (a term outside the theory, a table with a name).
     maude_variants: AtomicU64,
     maude_variants_gave_up: AtomicU64,
     maude_variants_refused: AtomicU64,
@@ -419,9 +422,10 @@ pub struct SharedMaudeCaches {
     /// the generator of Maude's variant listings, built on first use.
     #[cfg(feature = "lean-unification")]
     maude_equations: std::sync::OnceLock<Vec<(MTerm, MTerm)>>,
-    /// What native made of each `get variants` command it sent the contract
-    /// export and the generator of Maude's listings, keyed by the command's
-    /// bytes: the reply it read, or why native's own route answered instead.
+    /// What native and proved-only made of each `get variants` command they
+    /// sent the contract export and (native) the generator of Maude's
+    /// listings, keyed by the command's bytes: the reply read, or why the
+    /// backend's own route answered instead.
     /// Both replies are functions of the command, the module and the table,
     /// and the checker's verdict of the family the generator's reply parses
     /// to, up to the names of the query's variables.
@@ -518,7 +522,7 @@ impl SharedMaudeCaches {
     }
 }
 
-/// What native made of a `get variants` command
+/// What native or proved-only made of a `get variants` command
 /// ([`MaudeHandle::variants_as_maude`]): the verdict, and why the contract
 /// export gave up on it, if it did.
 #[cfg(feature = "lean-unification")]
@@ -528,8 +532,9 @@ struct MaudeVariantsMemo {
     verdict: MaudeVariants,
 }
 
-/// What native made of a `get variants` command it sent the contract export
-/// and, where that gave up, the generator of Maude's listings.
+/// What native or proved-only made of a `get variants` command it sent the
+/// contract export and, on native where that gave up, the generator of
+/// Maude's listings.
 #[cfg(feature = "lean-unification")]
 #[derive(Clone)]
 enum MaudeVariants {
@@ -543,19 +548,23 @@ enum MaudeVariants {
     /// The contract export's search ran out of fuel or work. The generator
     /// was not asked: it would run the same search with the same bounds.
     Exhausted,
+    /// On proved-only, the contract export gave up for another reason. The
+    /// generator, a proposer, is not asked there.
+    Unproposed,
     /// The checker did not accept the family.
     Refused,
-    /// A term was outside the theory.
+    /// A term was outside the theory, or, on proved-only, the contract
+    /// export did not take the request (the table has a name).
     Declined,
 }
 
 #[cfg(feature = "lean-unification")]
 impl MaudeVariants {
-    /// Count a request that native's own route answers.
+    /// Count a request that the backend's own route answers.
     fn count(&self, stats: &MaudeCacheStats) {
         let counter = match self {
             // Counted among the export's give-ups.
-            Self::Proved(..) | Self::Proposed(_) | Self::Exhausted => return,
+            Self::Proved(..) | Self::Proposed(_) | Self::Exhausted | Self::Unproposed => return,
             Self::GaveUp => &stats.maude_variants_gave_up,
             Self::Refused => &stats.maude_variants_refused,
             Self::Declined => &stats.maude_variants_declined,
@@ -4226,10 +4235,15 @@ impl MaudeHandle {
     /// backend's own code, so the answer is the one the Maude backend returns
     /// whenever the listing is what Maude lists.
     ///
+    /// Proved-only asks the contract export in the same way and takes its
+    /// family in the same way. Where the export gives up or does not take the
+    /// request, it asks no generator: its own route answers.
+    ///
     /// `None` when the export's search ran out, the generator gave up as
-    /// well, the checker did not accept its family, or a term is outside the
-    /// theory: native's own route then answers. A verdict is kept for the
-    /// session by the command's bytes.
+    /// well (or, on proved-only, was not asked), the checker did not accept
+    /// its family, or a term is outside the theory: the backend's own route
+    /// then answers. A verdict is kept for the session by the command's
+    /// bytes.
     #[cfg(feature = "lean-unification")]
     fn variants_as_maude(
         &self,
@@ -4351,8 +4365,8 @@ impl MaudeHandle {
     }
 
     /// Ask the contract export of Maude's listings for the variants of the
-    /// command's term `mt` (of `t`), and where it gives up, the generator of
-    /// Maude's listings ([`Self::variants_as_maude`]). Both take the fuel
+    /// command's term `mt` (of `t`), and where it gives up, on native, the
+    /// generator of Maude's listings ([`Self::variants_as_maude`]). Both take the fuel
     /// [`MAUDE_VARIANTS_FUEL`] and the work bound [`MAUDE_VARIANTS_WORK`].
     /// Where the export's search ran out of fuel or work the generator is not
     /// asked: it runs the same search under the same bounds and would run out
@@ -4442,6 +4456,18 @@ impl MaudeHandle {
                 }
                 VariantsReply::Unencodable => {}
             }
+        }
+        // Proved-only takes no family the generator proposes: its own route
+        // answers instead.
+        if self.backend == AlgebraBackend::ProvedOnly {
+            return Ok(MaudeVariantsMemo {
+                proved_gave_up,
+                verdict: if proved_gave_up.is_some() {
+                    MaudeVariants::Unproposed
+                } else {
+                    MaudeVariants::Declined
+                },
+            });
         }
         let started = std::time::Instant::now();
         let reply = generator()?;
@@ -4589,9 +4615,10 @@ impl MaudeHandle {
         self.check_backend_status()?;
         cancellation::check()?;
         // Native hands every request to the same route: the Maude backend
-        // sends each one to Maude.
+        // sends each one to Maude. Proved-only asks the same contract export
+        // first, and nothing else on that route.
         #[cfg(feature = "lean-unification")]
-        if self.backend == AlgebraBackend::Native
+        if !self.backend.uses_maude()
             && !self.reference.variants
             && let Some(answers) = self.variants_as_maude(t)?
         {

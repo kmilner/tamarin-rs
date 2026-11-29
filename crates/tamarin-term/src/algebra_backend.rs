@@ -1,10 +1,11 @@
 //! Selection of the algebra backend: Maude, or the in-process Lean library.
 //!
 //! Proved-only starts no Maude process. Its unifier, matcher and normalizer
-//! are Lean exports that carry whole-command theorems, and it uses a family
-//! of variants only after the Lean certificate checker accepted it. The Rust
-//! encoding of requests and replies and the C/Lean runtime boundary remain
-//! trusted code.
+//! are Lean exports that carry whole-command theorems. Its families of
+//! variants come from the contract export of Maude's listings, whose family
+//! is complete by its theorem, or, where that export gives up, are used only
+//! after the Lean certificate checker accepted them. The Rust encoding of
+//! requests and replies and the C/Lean runtime boundary remain trusted code.
 //!
 //! Native starts no Maude process either. It runs the code of the Maude
 //! backend, whose Rust front ends answer most requests, and hands each
