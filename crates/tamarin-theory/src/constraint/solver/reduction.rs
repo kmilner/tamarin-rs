@@ -2315,7 +2315,11 @@ impl<'ctx> Reduction<'ctx> {
         // empty reducible signatures — pair-only theories never
         // produce non-normal subterms structurally so the check is
         // pure overhead.  See contradictions.rs::subst_creates_non_normal_terms.
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty();
+        // Proved-only builds the checker even without a reducible symbol and
+        // lets the proved normalizer answer its questions
+        // (`AlgebraBackend::may_decide_normal_forms_in_rust`).
+        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty()
+            || !maude.backend().may_decide_normal_forms_in_rust();
         // The checker is consumed ONLY by the `if has_reducible` arm of
         // `do_simp` below.  It snapshots the `maybeNonNormalTerms` walk
         // of `self.sys` ONCE here — mirroring HS's curried
@@ -5718,7 +5722,10 @@ impl<'ctx> Reduction<'ctx> {
         // Critical for SplitG variant filtering (e.g. drop verify=sign(...)
         // variants against a live Eq(verify, true) restriction).
         let maude = self.maude.clone();
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty();
+        // As in `solve_term_eqs`: proved-only builds the checker whatever
+        // the signature.
+        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty()
+            || !maude.backend().may_decide_normal_forms_in_rust();
         // One `maybeNonNormalTerms` walk of `self.sys`, shared across every
         // candidate probe below — HS's curried `substCheck` from Goals.hs
         // (`gets (substCreatesNonNormalTerms hnd)` captures the system once).

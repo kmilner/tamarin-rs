@@ -280,7 +280,8 @@ fn nf_memoized(
 /// Short-circuiting structural walk: the moment a candidate subterm — a
 /// variable or a reducible-headed `App` (the `_` arm of
 /// `maybe_not_nf_subterms`) — fails the NF check, the system has a
-/// non-normal term.  Constants are in NF; irreducible-headed apps recurse
+/// non-normal term.  Constants are in NF (on proved-only the proved
+/// normalizer is asked about them too); irreducible-headed apps recurse
 /// into their args.  This is the boolean OR of `maybeNonNormalTerms` ∘
 /// `maybeNotNfSubterms` (Norm.hs) over `nf'` (Norm.hs), but without
 /// building the `BTreeSet` of every candidate: the OR needs no ordered
@@ -296,13 +297,12 @@ fn any_non_nf(
     t: &tamarin_term::lterm::LNTerm,
 ) -> bool {
     use tamarin_term::term::Term;
-    use tamarin_term::vterm::Lit;
     match t {
-        Term::Lit(Lit::Con(_)) => false,
-        // Bare variables are always in normal form (`go_nf` returns true
-        // for every `Lit`), so skip the NF-check call, except on
-        // proved-only, which takes no verdict from Rust.
-        Term::Lit(Lit::Var(_)) if maude.backend().may_decide_normal_forms_in_rust() => false,
+        // Constants and bare variables are always in normal form (`go_nf`
+        // returns true for every `Lit`), so skip the NF-check call, except
+        // on proved-only, which takes no verdict from Rust and asks the
+        // proved normalizer about both.
+        Term::Lit(_) if maude.backend().may_decide_normal_forms_in_rust() => false,
         Term::App(sym, args) if irreducible.contains(sym) => args
             .iter()
             .any(|a| any_non_nf(maude, msig, irreducible, memo, a)),
@@ -313,7 +313,9 @@ fn any_non_nf(
 /// `maybeNotNfSubterms` — collect subterms that might not be in
 /// normal form.  Constants in NF; irreducible-headed apps recurse
 /// into args; anything else (variables OR reducible-headed apps)
-/// is returned as a candidate.
+/// is returned as a candidate.  Leaving a constant out decides nothing on
+/// any backend: [`SubstNfChecker`] asks only about a candidate the
+/// substitution changes, and no substitution changes a constant.
 ///
 /// Variables MUST be included — for `SubstNfChecker`'s nf check,
 /// a variable `z` becomes a reducible term after the variant subst
