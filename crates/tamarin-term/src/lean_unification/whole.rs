@@ -23,7 +23,9 @@ pub(crate) use total::{
     has_match as total_has_match, matches as total_match, unify as total_unify,
     unify_exists as total_unify_exists,
 };
-pub(crate) use unify_check::{propose as propose_unifiers, Proposal, UnifyCheck};
+pub(crate) use unify_check::{
+    propose as propose_unifiers, Proposal, UnifyCheck, MAX_ROWS as UNIFY_CHECK_ROWS,
+};
 
 use super::{initialize, sort_word, Error, RuleTable, Theory, WordSlice, LEAN_THREAD};
 use crate::function_symbols::FunSym;

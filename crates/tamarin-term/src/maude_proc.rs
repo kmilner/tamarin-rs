@@ -345,7 +345,8 @@ struct MaudeCacheStats {
 /// memo of answers) and what became of the family native lists for each
 /// ([`MaudeHandle::certified_unifiers`]): it was the proved unifier's family
 /// (`equal`), it could not be listed (`unavailable`) or written for the check
-/// (`unencodable`), or the check ran (`checked`, of which `reused` took the
+/// (`unencodable`), it has more rows than the check takes (`too_large`), or
+/// the check ran (`checked`, of which `reused` took the
 /// verdict from the store of verdicts) and accepted it, refused it for one of
 /// four reasons, found the rows malformed or gave up. Also the time spent
 /// listing native's families and in the check, and whether a refusal was
@@ -357,6 +358,7 @@ struct UnifyCheckStats {
     equal: AtomicU64,
     unavailable: AtomicU64,
     unencodable: AtomicU64,
+    too_large: AtomicU64,
     checked: AtomicU64,
     reused: AtomicU64,
     accepted: AtomicU64,
@@ -693,11 +695,12 @@ impl Drop for SharedMaudeCaches {
                 if count(&u.requests) != 0 {
                     let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                     eprintln!(
-                        "[UNIFY_CHECK] requests={} equal={} unavailable={} unencodable={} checked={} reused={} accepted={} refused_shape={} refused_sort={} refused_unsound={} refused_uncovered={} malformed={} gave_up={} ms_proposal={:.1} ms_check={:.1}",
+                        "[UNIFY_CHECK] requests={} equal={} unavailable={} unencodable={} too_large={} checked={} reused={} accepted={} refused_shape={} refused_sort={} refused_unsound={} refused_uncovered={} malformed={} gave_up={} ms_proposal={:.1} ms_check={:.1}",
                         count(&u.requests),
                         count(&u.equal),
                         count(&u.unavailable),
                         count(&u.unencodable),
+                        count(&u.too_large),
                         count(&u.checked),
                         count(&u.reused),
                         count(&u.accepted),
@@ -3546,28 +3549,17 @@ impl MaudeHandle {
         let started = std::time::Instant::now();
         let checked = self.check_unifiers(theory, request, &native, &proved);
         add(&stats.nanos_check, started);
-        let Some((proposal, verdict, reused)) = checked.map_err(|e| self.lean_error(e))? else {
-            bump(&stats.unencodable);
-            if tamarin_utils::env_gate!("TAM_DBG_UNIFY_CHECK") {
-                let family = |family: &crate::lean_unification::Substitutions| {
-                    family
-                        .iter()
-                        .map(|member| {
-                            let bindings: Vec<_> =
-                                member.iter().map(|(v, t)| format!("{v} ~> {t}")).collect();
-                            format!("{{{}}}", bindings.join(", "))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
-                eprintln!(
-                    "[UNIFY_CHECK] native's unifiers not written for the check: {} for {}; proved {}",
-                    family(&native),
-                    unify_request_text(eqs),
-                    family(&proved),
-                );
+        let (proposal, verdict, reused) = match checked.map_err(|e| self.lean_error(e))? {
+            Ok(checked) => checked,
+            Err(Unchecked::TooLarge) => {
+                bump(&stats.too_large);
+                return Ok(proved);
             }
-            return Ok(proved);
+            Err(Unchecked::Unencodable) => {
+                bump(&stats.unencodable);
+                report_unencodable(eqs, &native, &proved);
+                return Ok(proved);
+            }
         };
         bump(&stats.checked);
         if reused {
@@ -3592,7 +3584,8 @@ impl MaudeHandle {
 
     /// The verdict of the check on `native` for `request`, the proposal it
     /// was given and whether the verdict came from the session's store, or
-    /// `None` where `native` cannot be written for the check.
+    /// why the check was not asked: `native` cannot be written for it, or its
+    /// rows are more than [`crate::lean_unification::UNIFY_CHECK_ROWS`].
     #[cfg(feature = "lean-unification")]
     fn check_unifiers(
         &self,
@@ -3601,17 +3594,23 @@ impl MaudeHandle {
         native: &crate::lean_unification::Substitutions,
         proved: &crate::lean_unification::Substitutions,
     ) -> Result<
-        Option<(
-            crate::lean_unification::Proposal,
-            crate::lean_unification::UnifyCheck,
-            bool,
-        )>,
+        Result<
+            (
+                crate::lean_unification::Proposal,
+                crate::lean_unification::UnifyCheck,
+                bool,
+            ),
+            Unchecked,
+        >,
         crate::lean_unification::Error,
     > {
         let Some(proposal) = crate::lean_unification::propose_unifiers(theory, request, native)?
         else {
-            return Ok(None);
+            return Ok(Err(Unchecked::Unencodable));
         };
+        if proposal.row_count() > crate::lean_unification::UNIFY_CHECK_ROWS {
+            return Ok(Err(Unchecked::TooLarge));
+        }
         debug_assert_eq!(
             proposal.family(),
             native,
@@ -3620,7 +3619,7 @@ impl MaudeHandle {
         let hints = proposal.hints(proved)?;
         let (verdict, reused) =
             proposal.check(&hints, self.shared_replies(), self.reference.search_work)?;
-        Ok(Some((proposal, verdict, reused)))
+        Ok(Ok((proposal, verdict, reused)))
     }
 
     /// Say on stderr, under `TAM_MAUDE_CACHE_STATS` and for the first
@@ -5176,6 +5175,45 @@ fn trace_variant_family(query: &LNTerm, family: &[Vec<(crate::lterm::LVar, LNTer
         text.push('\n');
     }
     eprint!("{text}");
+}
+
+/// Why proved-only did not ask the check about native's family of unifiers.
+#[cfg(feature = "lean-unification")]
+enum Unchecked {
+    /// It cannot be written so that the export and the prover read it alike.
+    Unencodable,
+    /// It has more rows than [`crate::lean_unification::UNIFY_CHECK_ROWS`].
+    TooLarge,
+}
+
+/// Say on stderr, under `TAM_DBG_UNIFY_CHECK`, that native's family
+/// `native` of unifiers of `eqs` could not be written for the check, and
+/// which family answered instead.
+#[cfg(feature = "lean-unification")]
+fn report_unencodable(
+    eqs: &[Equal<LNTerm>],
+    native: &crate::lean_unification::Substitutions,
+    proved: &crate::lean_unification::Substitutions,
+) {
+    if !tamarin_utils::env_gate!("TAM_DBG_UNIFY_CHECK") {
+        return;
+    }
+    let family = |family: &crate::lean_unification::Substitutions| {
+        family
+            .iter()
+            .map(|member| {
+                let bindings: Vec<_> = member.iter().map(|(v, t)| format!("{v} ~> {t}")).collect();
+                format!("{{{}}}", bindings.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    eprintln!(
+        "[UNIFY_CHECK] native's unifiers not written for the check: {} for {}; proved {}",
+        family(native),
+        unify_request_text(eqs),
+        family(proved),
+    );
 }
 
 /// A unification request as one line, for a diagnostic.

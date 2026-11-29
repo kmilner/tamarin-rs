@@ -1398,7 +1398,10 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   a complete, sound, domain-restricted family of unifiers of the request
   (`theoryUnifyCheck_correct`); it then counts as proved, as the total
   unifier's family does. Where it cannot be listed (`unavailable=`) or
-  written for the export (`unencodable=`), or the export refuses it
+  written for the export (`unencodable=`), has more than 8192 rows
+  (`too_large=`: the export reads the rows by a recursion as deep as their
+  number, which overflowed a 2 MB thread stack at 46080 rows and not at
+  21504, and its time grows faster than the family), or the export refuses it
   (`refused_shape=`, `refused_sort=`, `refused_unsound=`,
   `refused_uncovered=`), finds its rows malformed or gives up, the proved
   family answers. `TAM_MAUDE_CACHE_STATS=1` prints these counters on a
@@ -1427,6 +1430,29 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   `proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers`
   (`tamarin-prover/tests/lean_unification.rs`) compares a whole proof with
   Maude's.
+
+  On the corpus (451 theories, `TAM_MAUDE_CACHE_STATS=1`) proved-only now
+  prints what the Maude backend prints on 450; the other is
+  `native_ac_marker_trace`, whose equation is not AC-coherent. Of 1941374
+  requests answered afresh, native's family was the proved one on 1928367,
+  12820 went to the check (10411 of them with a stored verdict) and all were
+  accepted, none was refused, and 187 could not be written, all of them
+  families whose range names a request variable that the member leaves
+  unbound (in the `csf26-ac/fast` copies of `KCL07`, `NSLPK3xor` and
+  `chaum_offline_anonymity`, and one in `SCADA/opc_ua_secure_conversation`);
+  those take the proved family and print what Maude prints anyway. The
+  changed outputs are 19 theories whose proofs now are Maude's; the only
+  summary changes are the six copies of `KCL07` whose `recentalive_tag`
+  proof takes Maude's step count (100 to 107, 290 to 297 in
+  `KCL07-manualproof`, 120 to 124 in the SAPIC copy). No exit code or
+  verdict changed. The cost (best of three, `--processors=1`): CRxor 0.45 s
+  to 1.32 s, 0.85 s of it in the export, nearly all in the three checks of
+  a 106-member family (about 45000 questions each, where the total
+  unifier's own call on the request asks under 2000, so the export's
+  recomputation of the proved family is not what costs); CH07 8.25 s and
+  8.01 s; MTI_C0_eCK 4.99 s and 5.31 s (0.38 s listing native's families);
+  BP_IBS_2 76.2 s and 76.5 s (2.2 s listing native's families); Joux
+  2.06 s and 2.14 s.
 
 On the native backend the delayed AC and C equations of a request, which the
 Maude backend sends to Maude, go to `tamarin_lean_theory_maude_unify`, the
@@ -1526,8 +1552,9 @@ prints what native prints, so the generator would change no output of
 proved-only on the corpus: over its 449 theories that finish within 300 s
 the export answers 10269 requests on proved-only, gives up on 17, all of
 them those of `native_ac_marker_trace` (not AC-coherent), and declines
-none. Proved-only then prints what the Maude backend prints on 431 of the
-451 theories (415 before it asked the export); every difference on the
+none. Proved-only then printed what the Maude backend prints on 431 of the
+451 theories (415 before it asked the export; 450 since it certifies
+native's unifiers, see "What Rust does with a unifier"); every difference on the
 others but `native_ac_marker_trace` is in a lemma proof (and the step
 counts of its summary), from the order of the proved AC unifier's
 unifiers, and no exit code, verdict or step count of proved-only changed.

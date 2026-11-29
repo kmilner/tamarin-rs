@@ -52,6 +52,14 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 use tamarin_algebra_sys::tamarin_lean_theory_unify_check;
 
+/// The most rows of a family that are proposed to the check. The export
+/// reads the rows by a recursion as deep as their number: 21504 rows (a
+/// family of 1024 members over 20 variables) were checked on a thread with
+/// the default 2 MB stack and 46080 overflowed it. Its time grows faster
+/// than the number of members, too (6.5 s for those 1024 without hints).
+/// The largest family the corpus proposes has under 1000 rows.
+pub(crate) const MAX_ROWS: usize = 8192;
+
 /// What the check made of a proposed family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnifyCheck {
@@ -262,6 +270,11 @@ fn read_family(
 }
 
 impl Proposal {
+    /// The number of rows written for the check.
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// The family the rows read back to: the family proposed.
     pub(crate) fn family(&self) -> &Substitutions {
         &self.family
@@ -303,6 +316,13 @@ impl Proposal {
                 _ => return Err(Error::InvalidStatus(255)),
             }
         }
+        // The first member with given rows, and with a given shape.
+        let mut by_rows: FxHashMap<&[u64], usize> = FxHashMap::default();
+        let mut by_shape: FxHashMap<&[u64], usize> = FxHashMap::default();
+        for (j, (member, shape)) in rows.iter().zip(&shapes).enumerate() {
+            by_rows.entry(member.as_slice()).or_insert(j);
+            by_shape.entry(shape.as_slice()).or_insert(j);
+        }
         let mut hints = Vec::with_capacity(proved.len());
         for (at, member) in proved.iter().enumerate() {
             let mut written = Vec::new();
@@ -332,16 +352,16 @@ impl Proposal {
                     }
                 }
             }
-            let renamed = |j: usize| fits && rows.get(j) == Some(&written);
-            let same = |j: usize| fits && shapes.get(j) == Some(&shape);
-            let hint = if renamed(at) {
+            let hint = if !fits {
                 at
-            } else if let Some(j) = (0..rows.len()).find(|&j| renamed(j)) {
+            } else if rows.get(at) == Some(&written) {
+                at
+            } else if let Some(&j) = by_rows.get(written.as_slice()) {
                 j
-            } else if same(at) {
+            } else if shapes.get(at) == Some(&shape) {
                 at
             } else {
-                (0..shapes.len()).find(|&j| same(j)).unwrap_or(at)
+                by_shape.get(shape.as_slice()).copied().unwrap_or(at)
             };
             hints.push(hint as u64);
         }
