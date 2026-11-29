@@ -190,7 +190,16 @@ not proved:
     equation, its most general unifier is the answer. Otherwise only the
     remaining AC and C equations go to the backend, and Rust composes the
     reply with the free unifier. A request with a natural-number sum that
-    the free unifier cannot sort goes to the backend whole.
+    the free unifier cannot sort goes to the backend whole. This is so on
+    `maude` and `native` (`AlgebraBackend::may_settle_unification_in_rust`).
+    On proved-only the free unifier only proposes: the handle answers the
+    whole request with the proved total unifier's family, and the store
+    keeps the free unifier and the handle's unifiers of the equations it
+    leaves only where their compositions are that family or the unify check
+    accepts them (`MaudeHandle::certified_unify_split`), and the proved
+    family whole otherwise. What stays trusted there is the reading of that
+    pair as its composition (`composeVFresh`, as the store reads it on every
+    backend) and the dropping of equations whose sides are the same term.
   - On `maude` and `native` only, the normal-form check behind the
     "non-normal terms" contradiction (`has_non_normal_terms` and
     `SubstNfChecker` in `constraint/solver/contradictions.rs`, through
@@ -230,7 +239,8 @@ not proved:
     sorted, C arguments sorted) read as equality modulo AC and C, wherever
     the solver compares terms. This covers the repeated-variable checks of
     the matchers above, the ground shortcut of `equal_subst_up_to_renaming`
-    in `EquationStore::remove_permutations`, the subterm store
+    in `EquationStore::remove_permutations` (on `maude` and `native` only,
+    `AlgebraBackend::may_settle_matches_in_rust`), the subterm store
     (`tools/subterm_store.rs`), the merging of nodes and facts with equal
     terms in `simplify.rs`, and the deduplication of goals, cases and
     formulas.

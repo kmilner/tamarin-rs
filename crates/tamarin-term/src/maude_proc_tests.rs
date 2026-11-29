@@ -2691,4 +2691,67 @@ mod certified_unifiers {
         assert_eq!(h.unify(&eqs).unwrap(), proved(&eqs));
         assert_eq!(counts(&h), [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
+
+    /// Rust, memo, none, equal, checked and whole of `[STORE_UNIFY]`.
+    fn store(h: &MaudeHandle) -> [u64; 6] {
+        let s = &h.caches.stats.store_split;
+        [&s.rust, &s.memo, &s.none, &s.equal, &s.checked, &s.whole]
+            .map(|n| n.load(Ordering::Relaxed))
+    }
+
+    /// The equation store's request on proved-only: the free unifier's split
+    /// is kept where its compositions are the proved family, as they stand
+    /// or once the check accepts them, a request with no unifier is `None`,
+    /// and a repeat is read from the memo.
+    #[test]
+    fn the_store_keeps_the_split_where_it_stands_for_the_proved_family() {
+        let h = start(AlgebraBackend::ProvedOnly);
+        // A request the free unifier solves alone: its unifier is the split.
+        let x = var("x", LSort::Msg);
+        let eqs = vec![Equal::new(x, crate::lterm::pub_term("p"))];
+        let (free, residual) = crate::unification::unify_lnterm_factored(eqs.clone()).unwrap();
+        assert!(residual.is_empty());
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert_eq!(split.free, free);
+        assert!(split.residual.is_empty() && split.unifiers.is_empty());
+        assert_eq!(store(&h), [0, 0, 0, 1, 0, 0]);
+        let again = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert_eq!(again.free, free);
+        assert_eq!(store(&h), [0, 1, 0, 1, 0, 0]);
+        // Two names never unify.
+        let clash = vec![Equal::new(
+            crate::lterm::pub_term("p"),
+            crate::lterm::pub_term("q"),
+        )];
+        assert!(h.certified_unify_split(&clash).unwrap().is_none());
+        assert_eq!(store(&h), [0, 1, 1, 1, 0, 0]);
+        // An AC equation is left whole, and the handle's unifiers of it,
+        // native's family in Maude's order, are not the proved family as it
+        // stands: the check accepts their compositions.
+        let eqs = sums();
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert!(split.free.is_empty());
+        assert_eq!(split.residual, eqs);
+        assert_eq!(
+            split.unifiers,
+            start(AlgebraBackend::Native).unify(&eqs).unwrap()
+        );
+        assert_ne!(split.unifiers, proved(&eqs));
+        assert_eq!(store(&h), [0, 1, 1, 1, 1, 0]);
+        h.check_backend_status().unwrap();
+    }
+
+    /// Without the proposal (`TAM_RS_NATIVE_REFERENCE=unify`) the store
+    /// keeps the proved family whole, with an empty free unifier.
+    #[test]
+    fn the_store_keeps_the_proved_family_whole_without_the_proposal() {
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_unify_reference(true, None);
+        let eqs = sums();
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert!(split.free.is_empty());
+        assert_eq!(split.residual, eqs);
+        assert_eq!(split.unifiers, proved(&eqs));
+        assert_eq!(store(&h), [0, 0, 0, 0, 0, 1]);
+    }
 }

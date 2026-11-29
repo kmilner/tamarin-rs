@@ -153,6 +153,7 @@ fn factor_unification(
 /// answer ([`MaudeHandle::certified_unify_split`]): the free unifier, the
 /// equations it leaves (with it applied), and their unifiers, which are
 /// composed with it. No unifiers are listed when no equation is left.
+#[derive(Clone)]
 pub struct UnifySplit {
     pub free: crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
     pub residual: Vec<Equal<LNTerm>>,
@@ -398,19 +399,22 @@ impl Drop for Timed<'_> {
 /// The unifications of the equation store (`EquationStore::add_eqs`): on
 /// Maude and native those its free unifier settled or split alone (`rust`);
 /// on proved-only ([`MaudeHandle::certified_unify_split`]) those with no
-/// unifier, those where its split lists the handle's answer as it stands
-/// (`equal`) or once the unify check accepted it (`checked`), and those the
-/// store took as the handle's whole family (`whole`), with the time spent
-/// answering the whole request and splitting it.
+/// unifier, those whose split lists the proved unifier's family as it
+/// stands (`equal`) or once the unify check accepted it (`checked`), and
+/// those the store took as the proved family whole (`whole`), all afresh,
+/// and those answered from the memo of these answers (`memo`), with the time
+/// spent on the proved family, on the split and in the memo.
 #[derive(Default)]
 struct StoreSplitStats {
     rust: AtomicU64,
+    memo: AtomicU64,
     none: AtomicU64,
     equal: AtomicU64,
     checked: AtomicU64,
     whole: AtomicU64,
     nanos_whole: AtomicU64,
     nanos_split: AtomicU64,
+    nanos_memo: AtomicU64,
 }
 
 /// On proved-only, the unification requests answered afresh (not from the
@@ -598,6 +602,11 @@ pub struct SharedMaudeCaches {
     /// the existence of AC matchers alone. Emptied when it outgrows
     /// [`PERMUTATION_MEMO_NODES`].
     permutations: Mutex<PermutationMemo>,
+    /// Memo for [`MaudeHandle::certified_unify_split`], by the equations as
+    /// the equation store sent them. Its answer is a function of the request
+    /// alone, as the answers of [`MaudeHandle::unify`] it is built from are.
+    #[cfg(feature = "lean-unification")]
+    store_splits: Mutex<SplitMemo>,
     stats: MaudeCacheStats,
 }
 
@@ -802,20 +811,22 @@ impl Drop for SharedMaudeCaches {
                 }
             }
             let t = &s.store_split;
-            if [&t.rust, &t.none, &t.equal, &t.checked, &t.whole]
+            if [&t.rust, &t.memo, &t.none, &t.equal, &t.checked, &t.whole]
                 .iter()
                 .any(|n| count(n) != 0)
             {
                 let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                 eprintln!(
-                    "[STORE_UNIFY] rust={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1}",
+                    "[STORE_UNIFY] rust={} memo={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
                     count(&t.rust),
+                    count(&t.memo),
                     count(&t.none),
                     count(&t.equal),
                     count(&t.checked),
                     count(&t.whole),
                     ms(&t.nanos_whole),
                     ms(&t.nanos_split),
+                    ms(&t.nanos_memo),
                 );
             }
             for line in self.provenance.report() {
@@ -1060,6 +1071,45 @@ impl UnifyMemo {
         }
         self.nodes += nodes;
         self.answers.insert(key, (answers.clone(), origin));
+    }
+}
+
+/// The answers of [`MaudeHandle::certified_unify_split`] by the equations as
+/// sent: `None` where the request has no unifier.
+#[cfg(feature = "lean-unification")]
+#[derive(Default)]
+struct SplitMemo {
+    splits: tamarin_utils::FastMap<EqsKey, Option<Arc<UnifySplit>>>,
+    /// The term nodes the keys and answers hold.
+    nodes: usize,
+}
+
+#[cfg(feature = "lean-unification")]
+impl SplitMemo {
+    /// Keep `split` for `key`, emptying the memo first where it would
+    /// outgrow [`UNIFY_MEMO_NODES`].
+    fn insert(&mut self, key: EqsKey, split: Option<Arc<UnifySplit>>) {
+        use crate::term::TermSize;
+        let pairs = |eqs: &mut dyn Iterator<Item = (&LNTerm, &LNTerm)>| {
+            eqs.map(|(l, r)| l.size() + r.size()).sum::<usize>()
+        };
+        let mut nodes = pairs(&mut key.eqs.iter().map(|(l, r)| (l, r)));
+        if let Some(split) = &split {
+            nodes += split.free.range().map(|t| t.size()).sum::<usize>();
+            nodes += pairs(&mut split.residual.iter().map(|e| (&e.lhs, &e.rhs)));
+            nodes += split
+                .unifiers
+                .iter()
+                .flatten()
+                .map(|(_, image)| image.size())
+                .sum::<usize>();
+        }
+        if self.nodes.saturating_add(nodes) > UNIFY_MEMO_NODES {
+            self.splits.clear();
+            self.nodes = 0;
+        }
+        self.nodes += nodes;
+        self.splits.insert(key, split);
     }
 }
 
@@ -3528,17 +3578,20 @@ impl MaudeHandle {
     /// their unifiers, whose compositions with the free unifier (as the Maude
     /// backend composes them, `composeVFresh`) are the answer.
     ///
-    /// The answer is the handle's family for the whole request
-    /// ([`Self::unify`]): the proved unifier's, or native's once the unify
-    /// check accepted it. The store's free unifier (`unify_lnterm_factored`)
-    /// only proposes the split, and the handle answers the equations it
-    /// leaves. The split is used where its compositions are that family
-    /// member for member, or where the unify check accepts them as a family
-    /// of unifiers of `eqs`; with it the store keeps what it keeps on the
-    /// Maude backend. Otherwise, and under `TAM_RS_NATIVE_REFERENCE=unify`,
-    /// the split has an empty free unifier and the whole family as the
-    /// unifiers of all of `eqs`. So the free unifier decides nothing: not
-    /// that there is no unifier, not the most general unifier, not the split.
+    /// The answer rests on the proved total unifier's family for the whole
+    /// request. The store's free unifier (`unify_lnterm_factored`) only
+    /// proposes the split, and the handle answers the equations it leaves
+    /// ([`Self::unify`]). The split is used where its compositions are the
+    /// proved family member for member, or where the unify check accepts
+    /// them as a family of unifiers of `eqs` (as [`Self::certified_unifiers`]
+    /// accepts native's family, which is these compositions wherever the
+    /// two free unifiers agree); with it the store keeps what it keeps on
+    /// the Maude backend. Otherwise, and under
+    /// `TAM_RS_NATIVE_REFERENCE=unify`, the split has an empty free unifier
+    /// and the proved family as the unifiers of all of `eqs`. So the free
+    /// unifier decides nothing: not that there is no unifier, not the most
+    /// general unifier, not the split. The answers are kept by the equations
+    /// as sent.
     pub fn certified_unify_split(
         &self,
         eqs: &[Equal<LNTerm>],
@@ -3557,12 +3610,54 @@ impl MaudeHandle {
     /// [`Self::certified_unify_split`] in a build with the proved exports.
     #[cfg(feature = "lean-unification")]
     fn proved_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
+        self.check_backend_status()?;
+        cancellation::check()?;
+        let stats = &self.caches.stats.store_split;
+        let started = std::time::Instant::now();
+        let key = EqsKey::new(eqs);
+        let hit = self
+            .caches
+            .store_splits
+            .lock()
+            .unwrap()
+            .splits
+            .get(&key)
+            .cloned();
+        if let Some(split) = hit {
+            // The answer of the whole request, from a memo.
+            let origin = if crate::lean_unification::is_single_export(eqs) {
+                Origin::Proved
+            } else {
+                Origin::NativeRust
+            };
+            self.caches.provenance.record_cached(Asked::Unify, origin);
+            let split = split.map(|split| UnifySplit::clone(&split));
+            stats.memo.fetch_add(1, Ordering::Relaxed);
+            stats
+                .nanos_memo
+                .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            return Ok(split);
+        }
+        let split = self.fresh_unify_split(eqs)?;
+        if self.intact() {
+            let kept = split.clone().map(Arc::new);
+            self.caches.store_splits.lock().unwrap().insert(key, kept);
+        }
+        Ok(split)
+    }
+
+    /// [`Self::certified_unify_split`] on a miss of its memo.
+    #[cfg(feature = "lean-unification")]
+    fn fresh_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
         let stats = &self.caches.stats.store_split;
         let add = |n: &AtomicU64, since: std::time::Instant| {
             n.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
         };
+        // The proved unifier's own family: where native's family differs
+        // from it, the split's compositions are that family (it is how
+        // native composes), and they go to the unify check below instead.
         let started = std::time::Instant::now();
-        let whole = self.unify(eqs)?;
+        let (whole, _) = self.proved_family(eqs, false)?;
         add(&stats.nanos_whole, started);
         if whole.is_empty() {
             stats.none.fetch_add(1, Ordering::Relaxed);
@@ -3586,8 +3681,8 @@ impl MaudeHandle {
 
     /// The split of `eqs` the store's free unifier proposes, with the
     /// handle's unifiers of the equations it leaves, where its compositions
-    /// are `whole`, the handle's nonempty family for `eqs`, or the unify
-    /// check accepts them as a family of unifiers of `eqs`.
+    /// are `whole`, the proved unifier's nonempty family for `eqs`, or the
+    /// unify check accepts them as a family of unifiers of `eqs`.
     #[cfg(feature = "lean-unification")]
     fn proposed_unify_split(
         &self,
@@ -3629,7 +3724,8 @@ impl MaudeHandle {
     }
 
     /// Whether the unify check accepts `composed` as a complete family of
-    /// unifiers of `eqs`, with the handle's family `whole` as its hints.
+    /// unifiers of `eqs`, with the proved unifier's family `whole` as its
+    /// hints.
     #[cfg(feature = "lean-unification")]
     fn split_accepted(
         &self,
@@ -3682,7 +3778,6 @@ impl MaudeHandle {
         &self,
         eqs: &[Equal<LNTerm>],
     ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
-        use crate::lean_unification::{unpack_conjunction, Conjunction};
         self.check_backend_status()?;
         cancellation::check()?;
         let key = EqsKey::new(eqs);
@@ -3699,6 +3794,29 @@ impl MaudeHandle {
             provenance.record_cached(Asked::Unify, origin);
             return Ok(answers);
         }
+        let (answers, origin) = self.proved_family(eqs, !self.reference.unify)?;
+        if self.intact() {
+            self.caches
+                .proved_unify
+                .lock()
+                .unwrap()
+                .insert(key, &answers, origin);
+        }
+        Ok(answers)
+    }
+
+    /// The answer of [`Self::proved_unify`] on a miss of its memo of
+    /// answers, counted, with the origin it counts under: the proved
+    /// unifier's family, or with `certify` native's family where the unify
+    /// check certifies it ([`Self::certified_unifiers`]).
+    #[cfg(feature = "lean-unification")]
+    fn proved_family(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        certify: bool,
+    ) -> Result<(crate::lean_unification::Substitutions, Origin), MaudeError> {
+        use crate::lean_unification::{unpack_conjunction, Conjunction};
+        let provenance = &self.caches.provenance;
         let origin = if crate::lean_unification::is_single_export(eqs) {
             Origin::Proved
         } else {
@@ -3767,7 +3885,9 @@ impl MaudeHandle {
                         self.spelled_as_maude(eqs, &family)?
                     }
                 };
-                if self.reference.unify {
+                // An empty family is proved to say that no unifier exists, so
+                // no other family can be accepted in its place.
+                if !certify || proved.is_empty() {
                     proved
                 } else {
                     self.certified_unifiers(theory, eqs, &rows, proved)?
@@ -3781,14 +3901,7 @@ impl MaudeHandle {
             self.caches.stats.lean_unify.fetch_add(1, Ordering::Relaxed);
             provenance.record(Asked::Unify, origin);
         }
-        if self.intact() {
-            self.caches
-                .proved_unify
-                .lock()
-                .unwrap()
-                .insert(key, &answers, origin);
-        }
-        Ok(answers)
+        Ok((answers, origin))
     }
 
     /// The family read through the tables of the naming export for the
