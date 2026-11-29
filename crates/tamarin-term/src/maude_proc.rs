@@ -354,11 +354,13 @@ struct MaudeCacheStats {
     match_fresh_nanos: AtomicU64,
     /// On proved-only, the solver's normal-form questions
     /// [`MaudeHandle::is_normal_form`] was asked, those it answered from its
-    /// memo, and the time its other answers took. (What `norm::go_nf`
-    /// decides on the other backends is counted among the solver's answers
-    /// of the provenance tally.)
+    /// memo, those of its other answers that were "not normal", and the time
+    /// its other answers took. (What `norm::go_nf` decides on the other
+    /// backends is counted among the solver's answers of the provenance
+    /// tally.)
     normal_asked: AtomicU64,
     normal_memo_hits: AtomicU64,
+    normal_refuted: AtomicU64,
     normal_nanos: AtomicU64,
 }
 
@@ -785,8 +787,9 @@ impl Drop for SharedMaudeCaches {
             if asked != 0 {
                 let hits = count(&s.normal_memo_hits);
                 eprintln!(
-                    "[NORMAL_FORMS] proved_asked={asked} memo_hits={hits} decided={} ms_decided={:.1}",
+                    "[NORMAL_FORMS] proved_asked={asked} memo_hits={hits} decided={} refuted={} ms_decided={:.1}",
                     asked - hits,
+                    count(&s.normal_refuted),
                     count(&s.normal_nanos) as f64 / 1e6,
                 );
             }
@@ -3106,6 +3109,9 @@ impl MaudeHandle {
         }
         let start = std::time::Instant::now();
         let normal = self.proved_normal_form(t)?;
+        if !normal {
+            stats.normal_refuted.fetch_add(1, Ordering::Relaxed);
+        }
         stats
             .normal_nanos
             .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);

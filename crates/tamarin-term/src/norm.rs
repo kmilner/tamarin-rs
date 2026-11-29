@@ -116,7 +116,16 @@ pub fn is_normal_on_backend(msig: &MaudeSig, maude: &MaudeHandle, t: &LNTerm) ->
     if maude.backend().may_decide_normal_forms_in_rust() {
         return nf_via_haskell_maude_with_sig(msig, maude, t);
     }
-    maude.absorb(maude.is_normal_form(t), || false)
+    let normal = maude.absorb(maude.is_normal_form(t), || false);
+    // Diagnostic: report where `go_nf` would have answered otherwise. Its
+    // verdict is printed and never used.
+    if tamarin_utils::env_gate!("TAM_DBG_NORMAL_FORMS") {
+        let rust = go_nf(t, msig, Some(maude));
+        if rust != normal {
+            eprintln!("[NORMAL_FORMS] disagree: go_nf={rust} proved={normal} term {t}");
+        }
+    }
+    normal
 }
 
 fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> bool {
