@@ -96,6 +96,7 @@ pub fn variants_proto_rule(
     // variants-call per rule.
     let Some(packed) = pack_rule_terms(rule) else {
         // No term arguments at all → no variants beyond the identity.
+        confirm_identity_variant(maude, rule)?;
         return Ok(Some(make_proto_rule_ac(
             rule,
             &LNSubst::default(),
@@ -294,6 +295,13 @@ pub fn populate_rule_variants(
     pool: Option<&MaudePool>,
 ) -> Result<(), VariantsError> {
     if maude.maude_sig().reducible_fun_syms.is_empty() {
+        // No rule has a reducible symbol: each is its own only variant,
+        // which proved-only asks the backend to confirm.
+        for item in &elaborated.items {
+            if let TheoryItem::Rule(opr) = item {
+                confirm_identity_variant(maude, &opr.rule)?;
+            }
+        }
         return Ok(());
     }
     let outs: Result<Vec<Option<(ProtoRuleE, Vec<LNSubstVFresh>)>>, VariantsError> =
@@ -389,6 +397,7 @@ fn prepared_rule_variant(
         .any(|term| term.any_fun_sym(|symbol| reducible.contains(symbol)));
     if !has_reducible {
         if let Some(renamed) = rename_precise_rule_if_changed(rule) {
+            confirm_identity_variant(maude, rule)?;
             return Ok(Some((Some(renamed), vec![LNSubstVFresh::empty()])));
         }
         let variants = variant_substs_for_rule(maude, rule)?;
@@ -627,6 +636,10 @@ pub fn abstract_rule_and_variants(
         // return `renamePrecise(rule)` with the trivial disjunction directly
         // (no Maude call).  This only diverges from the short-circuit for
         // rules renamePrecise actually rewrites (issue527's Register_pk).
+        //
+        // Proved-only asks the backend for the variants of the rule's terms
+        // and requires the identity before either answer.
+        confirm_identity_variant(maude, rule)?;
         if rule_renames_under_precise(rule) {
             let (ac, substs) =
                 rename_precise_rule_with_variants(rule.clone(), vec![LNSubstVFresh::empty()]);
@@ -971,6 +984,56 @@ pub fn abstract_rule_and_variants(
     Ok(Some((abstracted_rule, final_substs)))
 }
 
+/// The Rust shortcuts of this module take a rule without reducible function
+/// symbols as its own only variant, without asking the backend. Where the
+/// backend does not allow that
+/// ([`tamarin_term::algebra_backend::AlgebraBackend::may_supply_variants_in_rust`],
+/// proved-only), ask it for the variants of the rule's terms and require one
+/// variant whose substitution is an injective, sort-preserving renaming of
+/// variables: the identity up to the names of the variables, which the
+/// callers' representation (the rule itself with the empty substitution)
+/// denotes. The caller keeps that representation, so what it prints and
+/// stores does not change. Elsewhere this asks nothing.
+fn confirm_identity_variant(maude: &MaudeHandle, rule: &ProtoRuleE) -> Result<(), VariantsError> {
+    use tamarin_term::function_symbols::FunSym;
+    use tamarin_term::lterm::HasFrees;
+    if maude.backend().may_supply_variants_in_rust() {
+        return Ok(());
+    }
+    // The order of `pack_rule_terms`, whose query the solver's context
+    // asks for most of these rules too.
+    let terms: Vec<LNTerm> = rule
+        .premises
+        .iter()
+        .chain(&rule.actions)
+        .chain(&rule.conclusions)
+        .flat_map(|fact| fact.terms.iter().cloned())
+        .chain(rule.new_vars.iter().cloned())
+        .collect();
+    let mut max_idx = 0;
+    for term in &terms {
+        term.for_each_free(&mut |v: &LVar| max_idx = max_idx.max(v.idx));
+    }
+    // A counter of its own: the question leaves the caller's names alone.
+    let family = maude
+        .with_fresh_counter_from(max_idx)
+        .variants(&Term::App(FunSym::List, terms.into()))?;
+    match family.as_slice() {
+        [only] if LNSubstVFresh::from_list(only.clone()).is_renaming() => Ok(()),
+        _ => {
+            let name = match rule.info.name {
+                crate::rule::ProtoRuleName::Fresh => "Fresh",
+                crate::rule::ProtoRuleName::Stand(name) => name,
+            };
+            Err(VariantsError::Maude(format!(
+                "rule {name} has no reducible function symbol, but the backend's \
+                 {} variants of its terms are not the identity alone",
+                family.len()
+            )))
+        }
+    }
+}
+
 /// HS-faithful `renamePrecise` (RuleVariants.hs) applied to a protocol
 /// rule that has NO reducible-headed sub-terms (so no AC-variant narrowing).
 /// `variantsProtoRule` runs `renamePrecise` on EVERY closed rule, which
@@ -1151,6 +1214,12 @@ pub fn rule_has_no_variants_for_wf_with(
     };
 
     if !has_reducible {
+        // The identity is the rule's only variant, which proved-only asks
+        // the backend to confirm. This predicate has no error channel: a
+        // refusal latches the session's failure, as path 2 does.
+        if let Err(VariantsError::Maude(reason)) = confirm_identity_variant(maude, rule) {
+            maude.record_failure(&MaudeError::Other(reason));
+        }
         // Syntactic `isFreshRedundant {}` check.
         let freshly_introduced: Vec<&LNTerm> = rule
             .premises
