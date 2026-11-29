@@ -794,10 +794,10 @@ impl Drop for SharedMaudeCaches {
                 );
             }
             #[cfg(feature = "lean-unification")]
-            if let Some(Some(table)) = &*self.reduction_table.lock().unwrap() {
-                if let Some(line) = table.timing_report() {
-                    eprintln!("{line}");
-                }
+            if let Some(Some(table)) = &*self.reduction_table.lock().unwrap()
+                && let Some(line) = table.timing_report()
+            {
+                eprintln!("{line}");
             }
             #[cfg(feature = "lean-unification")]
             {

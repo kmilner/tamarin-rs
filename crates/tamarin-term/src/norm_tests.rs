@@ -207,7 +207,7 @@ fn normal_form_check_uses_existence_for_ambiguous_compound_rule() {
     assert!(!nf_via_haskell_maude(&native, &subject));
     assert!(oracle.stats().match_count > 0);
     // Proved-only decides the same match through the proved existence export.
-    use crate::algebra_provenance::{Command, Origin, SolverAnswer};
+    use crate::algebra_provenance::{Command, Origin};
     let tally = native.provenance();
     assert_eq!(tally.total(Command::Match), 1);
     assert_eq!(tally.fresh(Command::Match, Origin::Proved), 1);
