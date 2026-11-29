@@ -563,6 +563,50 @@ pub fn closed_rules_ac(r: &OpenProtoRule) -> Vec<crate::rule::ProtoRuleAC> {
     }
 }
 
+/// What a run on proved-only tells the user, once per theory, when the
+/// theory supplies variants of its own: rules with a `variants` block of
+/// `rule (modulo AC)` items (printed as `variants (modulo AC)`), whose rules [`closed_rules_ac`] uses as written, and top-level
+/// `rule (modulo AC)` intruder rules, which lead the intruder rules the
+/// prover builds. Every backend uses them as given, as upstream Tamarin
+/// does, so proved-only's results rest on them being right; `None` where
+/// the theory supplies none. The wording is stable: tests match on it.
+pub fn author_variants_notice(theory: &Theory) -> Option<String> {
+    let blocks = theory
+        .items
+        .iter()
+        .filter(|item| matches!(item, TheoryItem::Rule(rule) if !rule.rule_ac.is_empty()))
+        .count();
+    let declared = theory.intruder_rules.len();
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let parts: Vec<String> = [
+        (blocks != 0).then(|| {
+            plural(
+                blocks,
+                "rule's `variants` block",
+                "rules' `variants` blocks",
+            )
+        }),
+        (declared != 0).then(|| {
+            plural(
+                declared,
+                "declared `rule (modulo AC)` intruder rule",
+                "declared `rule (modulo AC)` intruder rules",
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "the theory's own variants are used as written, not computed or checked by \
+             proved code: {}; results assume they are right, as Maude-based Tamarin also assumes",
+            parts.join(" and ")
+        )
+    })
+}
+
 /// A rule's facts under a `ProtoRuleAC` info.  HS types both halves as one
 /// `Rule` over two infos (Theory/Model/Rule.hs), so only the info
 /// changes.

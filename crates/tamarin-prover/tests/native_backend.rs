@@ -1040,6 +1040,60 @@ fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
     }
 }
 
+/// A rule's own `variants` block is used as written on every backend; a
+/// proved-only run says so once on stderr, `--quiet` drops the line, and
+/// standard output is native's.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_notes_the_variants_a_theory_supplies() {
+    const NOTE: &str = "note: the theory's own variants are used as written, not computed or \
+                        checked by proved code: 1 rule's `variants` block; results assume they \
+                        are right, as Maude-based Tamarin also assumes";
+    let fixture = Fixture::new(
+        "theory ManualVariants\nbegin\n\nfunctions: f/1\n\nrule R:\n  [ In( x ) ] --[ R( f(x) ) ]-> \
+         [ Out( f(x) ) ]\n variants\n  rule (modulo AC) R___VARIANT_1:\n     [ In( x ) ] --[ R( \
+         f(x) ) ]-> [ Out( f(x) ) ]\n\nlemma reachable: exists-trace \"Ex x #i. R(x) @ i\"\n\nend\n",
+    );
+    let run = |backend: &str, quiet: bool| {
+        let mut command = fixture.command_on(backend);
+        if quiet {
+            command.arg("--quiet");
+        }
+        let output = command
+            .arg("--prove")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        let (code, stdout, error) = outcome(&output);
+        assert_eq!(code, Some(0), "{backend}: {stdout}\n{error}");
+        (stdout, String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (proved_only, stderr) = run("proved-only", false);
+    assert_eq!(stderr.matches(NOTE).count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!("[Theory ManualVariants] {NOTE}")),
+        "{stderr}"
+    );
+    assert!(!proved_only.contains("own variants"), "{proved_only}");
+    assert!(
+        proved_only.contains("reachable (exists-trace): verified"),
+        "{proved_only}"
+    );
+    let (quiet, stderr) = run("proved-only", true);
+    assert!(!stderr.contains("own variants"), "{stderr}");
+    let (native, stderr) = run("native", false);
+    assert!(!stderr.contains("own variants"), "{stderr}");
+    let strip = |text: &str| {
+        text.lines()
+            .filter(|line| !line.contains("processing time") && !line.contains("not used ("))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(strip(&proved_only), strip(&native));
+    assert_eq!(strip(&quiet), strip(&proved_only));
+    assert!(!fixture.dir.join("called").exists());
+}
+
 /// The certification of a precomputed file accepts only a session whose
 /// every answer came from a proved export alone: an answer that rests on the
 /// convergence premise of an uncertified table counts against it.

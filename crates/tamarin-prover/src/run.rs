@@ -1419,6 +1419,21 @@ impl TheoryPipeline<'_> {
         }
     }
 
+    /// Tell the user, once per theory and on stderr only, that a proved-only
+    /// run uses the theory's own `variants` blocks of rules and declared
+    /// `rule (modulo AC)` intruder rules as written
+    /// (`theory::author_variants_notice`). Maude and native use them as
+    /// given too, as upstream Tamarin does, and do not print it. Like the
+    /// convergence note, `--quiet` drops it and nothing reaches stdout.
+    fn note_author_variants(&self, backend: tamarin_term::algebra_backend::AlgebraBackend) {
+        if self.args.quiet || backend != tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly {
+            return;
+        }
+        if let Some(note) = tamarin_theory::theory::author_variants_notice(&self.elaborated) {
+            self.marker(&format!("note: {note}"));
+        }
+    }
+
     /// `[Theory X] MSG` stderr marker for this file's theory.
     fn marker(&self, msg: &str) {
         theory_marker(&self.elaborated.name, msg);
@@ -1796,6 +1811,7 @@ impl TheoryPipeline<'_> {
                     self.file_maude_pool.as_deref(),
                     !translate_mode,
                 )?);
+            self.note_author_variants(m.backend());
             self.note_assumed_convergence();
         } else {
             self.wf_report

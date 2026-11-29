@@ -270,6 +270,13 @@ pub(crate) fn load_from_source(
                 tamarin_term::algebra_backend::ASSUMED_CONVERGENT_NOTICE
             );
         }
+        // Proved-only uses the theory's own variants as written, like the
+        // other backends: say so, as the batch pipeline does.
+        if maude.backend() == tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly
+            && let Some(note) = tamarin_theory::theory::author_variants_notice(&typed)
+        {
+            eprintln!("[Theory {}] note: {note}", typed.name);
+        }
         if auto_sources {
             tamarin_theory::auto_sources::apply_auto_sources(
                 &mut typed,
