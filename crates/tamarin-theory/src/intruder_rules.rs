@@ -2337,14 +2337,18 @@ pub fn same_intruder_rule_up_to_renaming(
 
 /// `general` makes `rule` redundant: up to an injective, sort-preserving
 /// renaming of `general`'s variables, the two have the same conclusions and
-/// every premise of `general` is a premise of `rule`. HS
-/// `minimizeIntruderRules` drops such a `rule` (`equalSubsetRuleUpToRenaming`).
+/// the same actions, and every premise of `general` is a premise of `rule`.
+/// HS `minimizeIntruderRules` drops such a `rule`
+/// (`equalSubsetRuleUpToRenaming`). The intruder rules built from variants
+/// have no actions; comparing them anyway keeps a rule whose actions differ
+/// from being taken as redundant.
 pub fn intruder_rule_subsumes(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     general: &IntrRuleAC,
     rule: &IntrRuleAC,
 ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
     if general.conclusions.len() != rule.conclusions.len()
+        || general.actions.len() != rule.actions.len()
         || general.premises.len() > rule.premises.len()
     {
         return Ok(false);
@@ -2357,11 +2361,13 @@ pub fn intruder_rule_subsumes(
         let general_facts: Vec<&LNFact> = general
             .conclusions
             .iter()
+            .chain(general.actions.iter())
             .chain(general.premises.iter())
             .collect();
         let rule_facts: Vec<&LNFact> = rule
             .conclusions
             .iter()
+            .chain(rule.actions.iter())
             .chain(choice.iter().map(|&i| &rule.premises[i]))
             .collect();
         if renames_onto(maude, &general_facts, &rule_facts)? {

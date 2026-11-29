@@ -1040,6 +1040,58 @@ fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
     }
 }
 
+/// The certification of a precomputed file accepts only a session whose
+/// every answer came from a proved export alone: an answer that rests on the
+/// convergence premise of an uncertified table counts against it.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn an_answer_on_the_convergence_premise_is_not_proved() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::rewriting::RRule;
+    use tamarin_term::subterm_rule::rrule_to_ctxt_st_rule;
+    use tamarin_term::term::f_app_no_eq;
+    use tamarin_term::vterm::var_term;
+    use tamarin_theory::intruder_variants::answers_not_proved;
+    let sym = |name: &[u8], arity| {
+        NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
+    };
+    // `f(g(x)) = x` and `g(a) = b` are not confluent (`f(g(a))`), so the
+    // certifier does not accept the table.
+    let (f, g, a, b) = (sym(b"f", 1), sym(b"g", 1), sym(b"a", 0), sym(b"b", 0));
+    let x = var_term(LVar::new("x", LSort::Msg, 0));
+    let mut sig = tamarin_term::maude_sig::pair_maude_sig();
+    sig.st_fun_syms.extend([f, g, a, b]);
+    for rule in [
+        RRule::new(f_app_no_eq(f, vec![f_app_no_eq(g, vec![x.clone()])]), x),
+        RRule::new(
+            f_app_no_eq(g, vec![f_app_no_eq(a, vec![])]),
+            f_app_no_eq(b, vec![]),
+        ),
+    ] {
+        sig.st_rules.insert(rrule_to_ctxt_st_rule(&rule).unwrap());
+    }
+    let handle = MaudeHandle::start_for_tamarin_theory(
+        "/nonexistent/maude",
+        sig.refresh(),
+        AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(answers_not_proved(&handle.provenance()).is_empty());
+    let reduced = handle
+        .reduce(&f_app_no_eq(g, vec![f_app_no_eq(a, vec![])]))
+        .unwrap();
+    assert_eq!(reduced, f_app_no_eq(b, vec![]));
+    assert!(handle.convergence_assumed());
+    assert_eq!(
+        answers_not_proved(&handle.provenance()),
+        vec!["1 reduce requests".to_owned()]
+    );
+}
+
 /// A precomputed rule that is not built from the proved variants is refused,
 /// and so is a file that lacks one of the built rules.
 #[cfg(feature = "lean-unification")]

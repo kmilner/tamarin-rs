@@ -459,12 +459,47 @@ pub struct IntruderVariantsCertificate {
 /// redundant by one (`equalSubsetRuleUpToRenaming`'s sense), or be a
 /// double-premise rule. The comparison of rules is trusted Rust over the
 /// proved matcher's answers; so is the construction of the rules from the
-/// variants, as in the `variants` subcommand. A refusal is an error that
-/// names the rule.
+/// variants, as in the `variants` subcommand. Every answer of the session
+/// must have come from a proved export with no premise (`Origin::Proved`):
+/// an answer that rests on the convergence premise, or that Rust composed
+/// from proved kernels, fails the check. A refusal is an error that names
+/// the rule, or the answers that were not proved.
 pub fn certify_intruder_variant_rules(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
 ) -> Result<IntruderVariantsCertificate, tamarin_term::maude_proc::MaudeError> {
+    certify(file, rules).map_err(CertifyFailure::into_error)
+}
+
+/// Why [`certify_intruder_variant_rules`] did not accept a file.
+enum CertifyFailure {
+    /// The rules were compared and are not the ones built from the proved
+    /// variants, or the answers they were compared with were not all
+    /// proved. The same rules get the same verdict again.
+    Refused(tamarin_term::maude_proc::MaudeError),
+    /// The session did not answer: a backend error, a bound that ran out,
+    /// or a cancellation. Nothing was decided about the rules.
+    Unanswered(tamarin_term::maude_proc::MaudeError),
+}
+
+impl CertifyFailure {
+    fn into_error(self) -> tamarin_term::maude_proc::MaudeError {
+        match self {
+            Self::Refused(error) | Self::Unanswered(error) => error,
+        }
+    }
+}
+
+impl From<tamarin_term::maude_proc::MaudeError> for CertifyFailure {
+    fn from(error: tamarin_term::maude_proc::MaudeError) -> Self {
+        Self::Unanswered(error)
+    }
+}
+
+fn certify(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> Result<IntruderVariantsCertificate, CertifyFailure> {
     use crate::intruder_rules::{
         intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
         same_intruder_rule_up_to_renaming,
@@ -479,11 +514,11 @@ pub fn certify_intruder_variant_rules(
     .with_default_settings();
     let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &maude)?;
     let refuse = |what: String| {
-        MaudeError::Other(format!(
+        CertifyFailure::Refused(MaudeError::Other(format!(
             "the precomputed intruder rules in {} are not certified by the proved variants: {what}; \
              proved-only does not use them",
             file.path()
-        ))
+        )))
     };
     let pretty = |rule: &IntrRuleAC| {
         crate::pretty_formula::pretty_intruder_variants(std::slice::from_ref(rule))
@@ -551,16 +586,47 @@ pub fn certify_intruder_variant_rules(
         )));
     }
     maude.check_backend_status()?;
+    let provenance = maude.provenance();
+    let unproved = answers_not_proved(&provenance);
+    if !unproved.is_empty() {
+        return Err(refuse(format!(
+            "the session that built the rules answered {} without a proved export alone",
+            unproved.join(", ")
+        )));
+    }
     Ok(IntruderVariantsCertificate {
         candidates: candidates.len(),
         equal,
         subsumed,
         double_premise,
-        provenance: maude.provenance(),
+        provenance,
         proved_listings: maude.variant_route_count(
             tamarin_term::algebra_provenance::VariantRoute::ProvedMaudeListing,
         ),
     })
+}
+
+/// The commands of `provenance` some of whose answers, fresh or from a memo,
+/// did not come from a proved export alone, each with their number; empty
+/// where every answer is `Origin::Proved`.
+pub fn answers_not_proved(
+    provenance: &tamarin_term::algebra_provenance::ProvenanceSnapshot,
+) -> Vec<String> {
+    use tamarin_term::algebra_provenance::{Command, Origin};
+    [
+        (Command::Unify, "unify"),
+        (Command::Match, "match"),
+        (Command::Reduce, "reduce"),
+        (Command::Variants, "variants"),
+    ]
+    .into_iter()
+    .filter_map(|(command, name)| {
+        let proved =
+            provenance.fresh(command, Origin::Proved) + provenance.cached(command, Origin::Proved);
+        let others = provenance.total(command) - proved;
+        (others != 0).then(|| format!("{others} {name} requests"))
+    })
+    .collect()
 }
 
 /// Each rule's premises, conclusions and actions, in this order, with every
@@ -600,7 +666,12 @@ fn erased_facts(
 /// The verdicts of [`certify_intruder_variant_rules`] in this process, by
 /// file and by the rules read from it (the parse depends on the theory's
 /// signature, so a theory whose signature reads the file differently gets a
-/// verdict of its own). A cancelled check leaves no verdict.
+/// verdict of its own). Only an acceptance and a refusal are kept: the
+/// session answers through the proved exports with their default settings,
+/// whose bounds are functions of the request, so the same rules get the same
+/// verdict again, in batch and in interactive mode alike. A check the
+/// session did not answer (cancelled, interrupted, out of a bound, or a
+/// backend error) leaves no verdict and is asked again.
 type Verdicts = Vec<(IntruderVariantsFile, Vec<IntrRuleAC>, Result<(), String>)>;
 static CERTIFIED: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Vec::new());
 
@@ -629,8 +700,8 @@ pub(crate) fn require_certified(
         return verdict.clone().map_err(MaudeError::Other);
     }
     let started = std::time::Instant::now();
-    let verdict = match certify_intruder_variant_rules(file, rules) {
-        Err(MaudeError::Cancelled) => return Err(MaudeError::Cancelled),
+    let verdict = match certify(file, rules) {
+        Err(CertifyFailure::Unanswered(error)) => return Err(error),
         Ok(certificate) => {
             if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
                 eprintln!(
@@ -642,7 +713,7 @@ pub(crate) fn require_certified(
             }
             Ok(())
         }
-        Err(error) => Err(error.to_string()),
+        Err(CertifyFailure::Refused(error)) => Err(error.to_string()),
     };
     verdicts.push((file, rules.to_vec(), verdict.clone()));
     verdict.map_err(MaudeError::Other)
