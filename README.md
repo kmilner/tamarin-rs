@@ -84,9 +84,10 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
   proved generator of Maude's `get variants` listing, whose family is
   complete by its theorem and is used as it is. Where that export gives up
   (for example, its fuel or work bound ran out, the equations are not
-  AC-coherent, or an observation is a kind-level product), native asks the unproved generator behind it (unless the bound ran out)
-  and then its own variant solvers, and uses a family from either only once
-  the proved certificate checker has accepted it.
+  AC-coherent, or an observation is a kind-level product), native asks the
+  unproved generator behind it (unless a bound ran out) and then its own
+  variant solvers, and uses a family from either only once the proved
+  certificate checker has accepted it.
 - **`proved-only`** answers every question with proved code. It runs none
   of the Rust shortcuts of the other two. A unification is answered with the
   family of the proved total unifier, or with the family native would list
@@ -104,8 +105,8 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
 On the 451 theories of the regression corpus (November 2026) native and
 proved-only print what the Maude backend prints on all but one,
 `native_ac_marker_trace`, whose equation is not AC-coherent. There Maude's
-listing misses a variant, the checker refuses it, and both Lean backends
-find a trace the Maude run does not (`scripts/backend_gate/verdict_exceptions.tsv`).
+listing misses a variant, the export gives up, and both Lean backends find a
+trace the Maude run does not (`scripts/backend_gate/verdict_exceptions.tsv`).
 Native is faster than proved-only on theories with many unification
 queries.
 
