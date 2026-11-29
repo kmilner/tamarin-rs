@@ -280,6 +280,9 @@ impl ReductionTable {
     /// request is cancelled or the call takes more than `search` search steps
     /// (zero for no bound), and then decides nothing.
     ///
+    /// A family whose member binds a variable twice, or binds a variable that
+    /// is not the query's, is not sent: it is [`FamilyCheck::Undecided`].
+    ///
     /// A substitution of a family has a fresh range: a variable of an image
     /// is distinct from every variable of the query, whatever it is called.
     /// The checker reads each row as an ordinary substitution in which an
@@ -370,7 +373,8 @@ impl ReductionTable {
     }
 
     /// The rows of the query and the family that follow the table. `None`
-    /// when a term is outside the theory.
+    /// when a term is outside the theory, or a member binds a variable twice
+    /// or binds one that is not the query's.
     fn variant_request(
         &self,
         query: &LNTerm,
@@ -392,8 +396,22 @@ impl ReductionTable {
             image.for_each_free(&mut |v| top = top.max(v.idx));
         }
         let mut members = Vec::with_capacity(family.len());
+        let mut keyed: FxHashSet<LVar> = FxHashSet::default();
         for member in family {
             cancellation::check().map_err(|_| Error::Cancelled)?;
+            // The checker certifies the first binding of a repeated variable
+            // and only the bindings of the query's variables; the prover
+            // reads a member as a map, keeping the last binding, and keeps
+            // every binding. A member that binds a variable twice or binds a
+            // variable outside the query is not sent, as
+            // `unify_check::write_member` does not write one.
+            keyed.clear();
+            if member
+                .iter()
+                .any(|(key, _)| !scope.contains(key) || !keyed.insert(*key))
+            {
+                return Ok(None);
+            }
             let mut renamed: FxHashMap<LVar, LVar> = FxHashMap::default();
             let mut overflow = false;
             let mut row = Vec::with_capacity(2 * member.len());
@@ -604,6 +622,51 @@ mod tests {
             .check_variants(&query, &[Vec::new()], 1 << 16, 0, 0)
             .unwrap();
         (verdict, start.elapsed())
+    }
+
+    /// The checker certifies the first binding of a repeated variable and
+    /// says nothing of a binding outside the query, while the prover keeps
+    /// the last binding and every binding: such a member is not sent. On the
+    /// pairing table and the observations `fst(z), z`, the checker accepts
+    /// `{z ↦ z}, {z ↦ pair(x, y), z ↦ x}` read its way, and the prover's
+    /// reading `{z ↦ z}, {z ↦ x}` is incomplete.
+    #[test]
+    fn a_member_with_a_repeated_or_foreign_key_is_not_certified() {
+        use crate::function_symbols::{fst_sym, pair_sym, FunSym};
+        let sig = pair_maude_sig();
+        let table = session_table(&sig);
+        assert!(table.certified());
+        let var = |name: &str, idx| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, idx)));
+        let app = |f, args: Vec<LNTerm>| Term::App(FunSym::NoEq(f), args.into());
+        let (z, x, y) = (var("z", 0), var("x", 1), var("y", 2));
+        let key = |name: &str, idx| LVar::new(name, LSort::Msg, idx);
+        let query = Term::App(
+            FunSym::List,
+            vec![app(fst_sym(), vec![z.clone()]), z.clone()].into(),
+        );
+        let pair = app(pair_sym(), vec![x.clone(), y]);
+        let check = |family: &[Vec<(LVar, LNTerm)>]| {
+            table.check_variants(&query, family, 1 << 16, 0, 0).unwrap()
+        };
+        let identity = vec![(key("z", 0), z.clone())];
+        assert_eq!(
+            check(&[identity.clone(), vec![(key("z", 0), pair.clone())]]),
+            FamilyCheck::Accepted
+        );
+        assert_eq!(
+            check(&[
+                identity.clone(),
+                vec![(key("z", 0), pair.clone()), (key("z", 0), x)]
+            ]),
+            FamilyCheck::Undecided
+        );
+        assert_eq!(
+            check(&[
+                identity,
+                vec![(key("z", 0), pair.clone()), (key("w", 3), pair)]
+            ]),
+            FamilyCheck::Undecided
+        );
     }
 
     /// The class the certifier is proved to accept

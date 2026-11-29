@@ -180,7 +180,9 @@ pub(super) fn application(
 
 /// The unifiers of the reply words: after the status row, for each unifier
 /// an empty row and then a row `[N, sort, tokens…]` for each variable `xN` of
-/// the request.
+/// the request. A unifier that binds a variable twice is malformed: the
+/// prover would keep the last binding, a reader of the rows in order the
+/// first.
 pub(super) fn read_unifiers(
     theory: &Theory,
     words: &[u64],
@@ -198,11 +200,12 @@ pub(super) fn read_unifiers(
                 if !scope.query.contains(&(*id, *s)) {
                     return Err(Error::InvalidVariable(*id));
                 }
-                let binding = ((sort(*s)?, *id), read_image(theory, tokens, scope)?);
-                unifiers
-                    .last_mut()
-                    .ok_or(Error::InvalidStatus(255))?
-                    .push(binding);
+                let key = (sort(*s)?, *id);
+                let unifier = unifiers.last_mut().ok_or(Error::InvalidStatus(255))?;
+                if unifier.iter().any(|(bound, _)| *bound == key) {
+                    return Err(Error::InvalidStatus(255));
+                }
+                unifier.push((key, read_image(theory, tokens, scope)?));
             }
             _ => return Err(Error::InvalidStatus(255)),
         }
@@ -390,6 +393,40 @@ mod tests {
         assert_eq!(
             read_image(&theory, &[0, 0, 1], &scope),
             Err(Error::InvalidVariable(0))
+        );
+    }
+
+    /// A unifier that binds a variable of the request twice is malformed.
+    #[test]
+    fn a_repeated_binding_is_malformed() {
+        let sig = minimal_maude_sig(false).merge(xor_maude_sig()).refresh();
+        let theory = Arc::new(Theory::new(&sig).unwrap());
+        let scope = Scope {
+            query: [(0, 2), (1, 2)].into_iter().collect(),
+            fresh: 7,
+        };
+        // Rows: the status, an empty row opening a unifier, then
+        // `[id, sort, tokens…]`, each preceded by its length.
+        let words = |bindings: &[[u64; 5]]| {
+            let mut words = vec![1, 1, 0];
+            for binding in bindings {
+                words.push(5);
+                words.extend(binding);
+            }
+            words
+        };
+        let (x0, x1) = ([0, 2, 0, 7, 2], [1, 2, 0, 8, 2]);
+        let image = |k| Term::Lit(MaudeLit::FreshVar(k, LSort::Msg));
+        assert_eq!(
+            read_unifiers(&theory, &words(&[x0, x1]), &scope),
+            Ok(vec![vec![
+                ((LSort::Msg, 0), image(1)),
+                ((LSort::Msg, 1), image(2))
+            ]])
+        );
+        assert_eq!(
+            read_unifiers(&theory, &words(&[x0, x1, [0, 2, 0, 8, 2]]), &scope),
+            Err(Error::InvalidStatus(255))
         );
     }
 
