@@ -104,11 +104,12 @@ fn comparable_proof(stdout: &str) -> String {
 
 /// How much of the proved-only output a test compares with Maude's. The
 /// native backend spells the witnesses of a unifier and lists a family of
-/// variants as the Maude backend does, so the whole output is the same
-/// wherever no unification is left to the AC engine. Where it is, the proved
-/// unifier may list its complete family in another order than Maude and
-/// number the engine's witnesses differently, which renames variables and
-/// renumbers cases. The verdicts cannot differ.
+/// variants as the Maude backend does, and proved-only uses native's family
+/// of unifiers wherever the unify check export accepts it, so the whole
+/// output is the same wherever that family is accepted. Where it is not, the
+/// proved unifier may list its complete family in another order than Maude
+/// and number the engine's witnesses differently, which renames variables
+/// and renumbers cases. The verdicts cannot differ.
 #[derive(Clone, Copy)]
 enum Parity {
     /// The whole output.
@@ -778,30 +779,6 @@ fn ch07_preserves_sources_and_all_five_proof_trees_without_maude() {
     }
 }
 
-/// `line` without the index of each variable: `x.2` and `#vk.6` become `x`
-/// and `#vk`. Only a `.` between a name and digits is an index.
-fn without_variable_indices(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(at) = rest.find('.') {
-        let (head, tail) = rest.split_at(at);
-        out.push_str(head);
-        let digits = tail[1..].bytes().take_while(u8::is_ascii_digit).count();
-        let named = head
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if named && digits != 0 {
-            rest = &tail[1 + digits..];
-        } else {
-            out.push('.');
-            rest = &tail[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn assert_crxor_parity(example: &str) {
     let (sources, log) = run_corpus(example, "proved-only", &["--precompute-only"]);
     assert!(!log.contains("[maude>]"), "{log}");
@@ -824,17 +801,12 @@ fn assert_crxor_parity(example: &str) {
         let (reference, _) = run_corpus(example, "maude", &["--precompute-only"]);
         assert_eq!(sources, reference);
         let (reference, _) = run_corpus(example, "maude", &["--prove"]);
-        // The xor unifications of this theory are left to the AC engine. The
-        // proved unifier numbers that engine's witnesses in another order
-        // than Maude, so the proofs agree as trees, case for case and goal
-        // for goal, up to the indices of their variables.
-        let tree = |stdout: &str| {
-            comparable_proof(stdout)
-                .lines()
-                .map(without_variable_indices)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(tree(&proof), tree(&reference));
+        // The xor unifications of this theory are left to the AC engine.
+        // The proved unifier lists their families in another order than
+        // Maude and numbers their witnesses otherwise, but the check accepts
+        // native's family, Maude's, wherever it differs, so the proofs are
+        // Maude's.
+        assert_parity(Parity::Output, &proof, &reference, example);
     }
 }
 

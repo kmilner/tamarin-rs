@@ -3548,6 +3548,25 @@ impl MaudeHandle {
         add(&stats.nanos_check, started);
         let Some((proposal, verdict, reused)) = checked.map_err(|e| self.lean_error(e))? else {
             bump(&stats.unencodable);
+            if tamarin_utils::env_gate!("TAM_DBG_UNIFY_CHECK") {
+                let family = |family: &crate::lean_unification::Substitutions| {
+                    family
+                        .iter()
+                        .map(|member| {
+                            let bindings: Vec<_> =
+                                member.iter().map(|(v, t)| format!("{v} ~> {t}")).collect();
+                            format!("{{{}}}", bindings.join(", "))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                eprintln!(
+                    "[UNIFY_CHECK] native's unifiers not written for the check: {} for {}; proved {}",
+                    family(&native),
+                    unify_request_text(eqs),
+                    family(&proved),
+                );
+            }
             return Ok(proved);
         };
         bump(&stats.checked);
@@ -3639,14 +3658,10 @@ impl MaudeHandle {
             UnifyCheck::GaveUp => "the check gave up".to_owned(),
             UnifyCheck::Accepted => return,
         };
-        let request = eqs
-            .iter()
-            .map(|eq| format!("{} =? {}", eq.lhs, eq.rhs))
-            .collect::<Vec<_>>()
-            .join(" /\\ ");
+        let request = unify_request_text(eqs);
         eprintln!(
             "[UNIFY_CHECK] warning: the proved check did not accept native's {native} unifiers \
-             ({why}); the proved unifier's {proved} answer instead: {request}"
+             ({why}); the proved unifier's {proved} answer instead, for {request}"
         );
     }
 
@@ -5161,6 +5176,15 @@ fn trace_variant_family(query: &LNTerm, family: &[Vec<(crate::lterm::LVar, LNTer
         text.push('\n');
     }
     eprint!("{text}");
+}
+
+/// A unification request as one line, for a diagnostic.
+#[cfg(feature = "lean-unification")]
+fn unify_request_text(eqs: &[Equal<LNTerm>]) -> String {
+    eqs.iter()
+        .map(|eq| format!("{} =? {}", eq.lhs, eq.rhs))
+        .collect::<Vec<_>>()
+        .join(" /\\ ")
 }
 
 /// The answer of the Maude backend to a request its free unifier solves

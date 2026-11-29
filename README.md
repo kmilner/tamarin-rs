@@ -101,13 +101,25 @@ so that equations that are not convergent still stop the run. Where the
 export gives up, does not take the query because the theory's rewrite table
 has a name constant, or the checker refuses its family, proved-only does not
 ask the unproved generator: its own variant solvers answer, and each of their
-families is used only once the checker has accepted it. Proved-only
-therefore prints what the Maude backend prints on 431 of the 451 theories of
-the regression corpus. On 19 of the others its proved AC unifier lists its
-unifiers in another order and numbers their witnesses differently, which
-renames variables and renumbers cases in lemma proofs but changes no
-verdict; the 20th is the theory above whose equation is not AC-coherent,
-where it prints what native prints.
+families is used only once the checker has accepted it.
+
+Proved-only answers a unification with the family of its proved total
+unifier, which lists its unifiers in its own order and numbers their
+witnesses its own way. It also lists the family native lists, with the
+Maude backend's factoring and composition around the proved port of Maude's
+algorithm, and where that family is not the total unifier's it asks a
+further proved export, `tamarin_theory_unify_check`, whether it is a
+complete set of unifiers of the request. It answers with native's family
+only when the export accepts it, and with the total unifier's otherwise.
+The export reads each member literally, as a substitution of the request's
+variables; the rows Rust sends give every request variable its own row (one
+a member leaves unbound as itself) and every other variable an identifier
+above the request's, and the family used is the one those rows read back
+to, so the export and the prover read the family alike. Proved-only
+therefore prints what the Maude backend prints on 450 of the 451
+theories of the regression corpus; the other is the theory above whose
+equation is not AC-coherent, where it prints what native prints.
+`TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
 
 Tamarin requires a theory's equations to be convergent and has always taken
 the author's word for it. The native backend checks instead: a proved

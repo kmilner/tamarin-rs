@@ -23,7 +23,11 @@
 //!   variable of the request. A member whose range names a variable of the
 //!   request, or whose domain has a variable outside the request, is not
 //!   written at all: the prover would read the first as fresh and the
-//!   export as that variable, and the export says nothing of the second;
+//!   export as that variable, and the export says nothing of the second.
+//!   Native lists such members: where the Maude backend drops a binding
+//!   `x ↦ #1` as a renaming, the witness can keep the name of `x`, and
+//!   `{y ↦ x, z ↦ x}` then means `y` and `z` equal to one fresh variable,
+//!   with `x` unbound;
 //! * the family the caller then uses is the one the rows read back to
 //!   ([`Proposal::family`]): the rows are read back, each row `x ↦ x` as no
 //!   binding and each identifier above the request's as the variable of the
@@ -269,45 +273,72 @@ impl Proposal {
 
     /// Hints for the check: for each member of `proved`, the family of the
     /// total unifier in its order, the proposed member to try first. That is
-    /// the member at the same place if it has the same shape (every variable
-    /// written as one variable of its sort), else the first member of that
-    /// shape, else the member at the same place. Hints only order the
+    /// a member whose rows are those of the proved member up to the names of
+    /// the variables of its range (the member at the same place first), else
+    /// one of the same shape (every variable written as one variable of its
+    /// sort), else the member at the same place. Hints only order the
     /// export's search.
     pub(crate) fn hints(&self, proved: &Substitutions) -> Result<Vec<u64>, Error> {
         let theory = self.packet.theory()?;
+        let first = self.packet.variables.len() as u64;
+        // The rows of each proposed member, whose range variables are
+        // numbered in the order of their first occurrence, and its shape.
+        let mut rows: Vec<Vec<u64>> = Vec::with_capacity(self.family.len());
         let mut shapes: Vec<Vec<u64>> = Vec::with_capacity(self.family.len());
         for row in &self.rows {
             match row.as_slice() {
-                [] => shapes.push(Vec::new()),
+                [] => {
+                    rows.push(Vec::new());
+                    shapes.push(Vec::new());
+                }
                 [_, s, tokens @ ..] => {
                     let shape = shapes.last_mut().ok_or(Error::InvalidStatus(255))?;
                     shape.push(*s);
                     for &[kind, id, aux] in tokens.as_chunks::<3>().0 {
                         shape.extend([kind, if kind == 0 { 0 } else { id }, aux]);
                     }
+                    let member = rows.last_mut().ok_or(Error::InvalidStatus(255))?;
+                    member.extend_from_slice(row);
                 }
                 _ => return Err(Error::InvalidStatus(255)),
             }
         }
         let mut hints = Vec::with_capacity(proved.len());
         for (at, member) in proved.iter().enumerate() {
+            let mut written = Vec::new();
             let mut shape = Vec::new();
-            let mut written = true;
-            for x in self.packet.variables.values() {
+            let mut numbered: FxHashMap<LVar, u64> = FxHashMap::default();
+            let mut fits = true;
+            for (id, x) in self.packet.variables.values().iter().enumerate() {
+                written.extend([id as u64, sort_word(x.sort)]);
                 shape.push(sort_word(x.sort));
-                let image = member.iter().find(|(v, _)| v == x).map(|(_, t)| t);
-                written &= match image {
+                match member.iter().find(|(v, _)| v == x) {
                     None => {
+                        written.extend([0, id as u64, sort_word(x.sort)]);
                         shape.extend([0, 0, sort_word(x.sort)]);
-                        true
                     }
-                    Some(t) => {
-                        write_term(&self.packet, theory, t, &mut |_| Some(0), &mut shape).is_some()
+                    Some((_, t)) => {
+                        let mut number = |v: LVar| {
+                            let next = first + numbered.len() as u64;
+                            Some(match self.packet.variables.id(v) {
+                                Some(id) => id,
+                                None => *numbered.entry(v).or_insert(next),
+                            })
+                        };
+                        fits &= write_term(&self.packet, theory, t, &mut number, &mut written)
+                            .is_some()
+                            && write_term(&self.packet, theory, t, &mut |_| Some(0), &mut shape)
+                                .is_some();
                     }
-                };
+                }
             }
-            let same = |j: usize| written && shapes.get(j) == Some(&shape);
-            let hint = if same(at) {
+            let renamed = |j: usize| fits && rows.get(j) == Some(&written);
+            let same = |j: usize| fits && shapes.get(j) == Some(&shape);
+            let hint = if renamed(at) {
+                at
+            } else if let Some(j) = (0..rows.len()).find(|&j| renamed(j)) {
+                j
+            } else if same(at) {
                 at
             } else {
                 (0..shapes.len()).find(|&j| same(j)).unwrap_or(at)
