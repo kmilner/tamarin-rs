@@ -37,7 +37,7 @@ struct PoolState {
 impl PoolState {
     /// Pop the most recently returned member. One that exited while idle, or
     /// whose last borrower lost it, restarts on its next exchange.
-    /// A proved-only member has no process and is always ready.
+    /// A native or proved-only member has no process and is always ready.
     fn pop(&mut self) -> Option<MaudeHandle> {
         let handle = self.free.pop()?;
         if handle.backend.uses_maude() {
@@ -315,7 +315,7 @@ impl MaudePool {
             pool: self.clone(),
             inner: borrowed.inner.take(),
         };
-        // A proved-only member has no process to start.
+        // A native or proved-only member has no process to start.
         if !self.backend.uses_maude() {
             return Some(lease);
         }
@@ -335,9 +335,9 @@ impl MaudePool {
         self.size
     }
 
-    /// Number of backend members created so far (≤ `size`), not subprocesses
-    /// in proved-only mode. Grows lazily
-    /// as `acquire`/`try_acquire` demand members beyond the eager first one.
+    /// Number of backend members created so far (≤ `size`), which are not
+    /// subprocesses on native or proved-only. Grows lazily as
+    /// `acquire`/`try_acquire` demand members beyond the eager first one.
     pub fn spawned(&self) -> usize {
         self.state.lock().unwrap().spawned
     }

@@ -1,16 +1,21 @@
 //! Selection of the algebra backend: Maude, or the in-process Lean library.
+//! README.md, "Algebra backends", describes the three and what each trusts.
 //!
 //! Proved-only starts no Maude process. Its unifier, matcher and normalizer
-//! are Lean exports that carry whole-command theorems. Its families of
-//! variants come from the contract export of Maude's listings, whose family
-//! is complete by its theorem, or, where that export gives up, are used only
+//! are Lean exports that carry whole-command theorems; a unification may
+//! instead be answered with native's family where a proved export certifies
+//! it. Its families of variants come from the contract export of Maude's
+//! listings, whose family is complete by its theorem, or are used only
 //! after the Lean certificate checker accepted them. The Rust encoding of
 //! requests and replies and the C/Lean runtime boundary remain trusted code.
 //!
 //! Native starts no Maude process either. It runs the code of the Maude
 //! backend, whose Rust front ends answer most requests, and hands each
-//! request that backend would send to Maude to the Lean library instead:
-//! the unifier, matcher, normalizer and variant checker proved-only uses.
+//! request that backend would send to Maude to the Lean library instead: the
+//! port of Maude's unification algorithm, the matcher and normalizer
+//! proved-only uses, and the contract export of Maude's variant listings,
+//! behind which the generator of those listings and native's own variant
+//! solvers propose families for the certificate checker.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgebraBackend {
@@ -21,8 +26,8 @@ pub enum AlgebraBackend {
     Native,
 }
 
-/// Maude is the default in every build. Proved-only does not yet finish every
-/// theory, so it remains an explicit opt-in.
+/// Maude is the default in every build: the other two backends need a build
+/// with `lean-unification` and are chosen explicitly.
 impl Default for AlgebraBackend {
     fn default() -> Self {
         Self::Maude
@@ -82,7 +87,7 @@ impl std::str::FromStr for AlgebraBackend {
     }
 }
 
-/// What a run on a native backend tells the user, once per theory, when its results
+/// What a run on native or proved-only tells the user, once per theory, when its results
 /// rest on a rewrite table the Lean certifier did not accept. The wording is
 /// stable: tests and scripts match on it. See
 /// [`crate::maude_proc::MaudeHandle::convergence_assumed`].

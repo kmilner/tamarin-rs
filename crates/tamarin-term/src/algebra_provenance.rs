@@ -27,7 +27,8 @@ pub enum Origin {
     Assumed,
     /// Proved-only answers that no single theorem covers: Rust that combines
     /// several checked kernels (the tuple unpacker with a total export). On
-    /// native, a unification whose delayed equations the proved unifier
+    /// native, a unification whose delayed equations a proved export (the
+    /// port of Maude's unification, or the total unifier where that gave up)
     /// answered, composed in Rust with the Maude backend's free unifier.
     /// No family of variants has this origin: one that a Rust solver
     /// proposed is used only after the certificate checker accepted it.
@@ -39,18 +40,21 @@ pub enum Origin {
     Maude,
 }
 
-/// How proved-only obtained a family of variants.
+/// How native or proved-only obtained a family of variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantRoute {
-    /// A specialised Rust solver proposed the family and the certificate
-    /// checker accepted it.
+    /// A specialised Rust solver, or the folding search on a table the
+    /// certifier accepted, proposed the family and the certificate checker
+    /// accepted it.
     Proposer,
     /// The bounded narrowing search of the Lean library
     /// (`tamarin_checked_variants`) proposed the family and the certificate
     /// checker accepted it.
     CheckedExport,
-    /// The folding export proposed the family and the certificate checker
-    /// accepted it.
+    /// The general export (`tamarin_general_variants`), or the folding
+    /// search on the theory author's premise that the equations have the
+    /// finite variant property, proposed the family and the certificate
+    /// checker accepted it.
     GeneralExport,
     /// On native, the generator of Maude's listings
     /// (`tamarin_maude_variants`) proposed the family and the certificate
@@ -111,7 +115,7 @@ impl Provenance {
         self.routes[route as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The families of variants proved-only obtained by `route`.
+    /// The families of variants native or proved-only obtained by `route`.
     pub fn route(&self, route: VariantRoute) -> u64 {
         self.routes[route as usize].load(Ordering::Relaxed)
     }

@@ -33,10 +33,11 @@
 //! numbered in the order of this module's traversal, because the order in
 //! which Maude prints a unifier is internal to its AC solver.
 //!
-//! The native backend sends the proved export only the delayed equations,
-//! as the Maude backend sends them to Maude, and composes in Rust. It names
-//! the engine's witnesses by [`engine_part`], the numbering used here, so
-//! that its answers are proved-only's.
+//! The native backend sends the delayed equations, as the Maude backend
+//! sends them to Maude, to the port of Maude's unification algorithm. Where
+//! that gives up it sends them to the proved total unifier instead, composes
+//! in Rust, and names the engine's witnesses by [`engine_part`], the
+//! numbering used here.
 //!
 //! A request the free unifier solves alone, as far as a test that unifies
 //! nothing can tell (`maude_proc::solved_by_free_unifier`), does not come

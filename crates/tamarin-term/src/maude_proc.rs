@@ -405,7 +405,7 @@ struct UnifyCheckStats {
 pub struct SharedMaudeCaches {
     /// Latch failures across workers: legacy callers sometimes recover from errors.
     /// Every consumer must check this before publishing any result. It holds the
-    /// first proved-only runtime failure and the first backend error that a
+    /// first runtime failure of native or proved-only and the first backend error that a
     /// caller without an error channel had to absorb, among those of work
     /// whose result is used: a parallel job holds its own failure until
     /// then (see [`SharedMaudeCaches::fail`]).
@@ -987,20 +987,21 @@ impl PermutationMemo {
 pub const UNCERTIFIED_TABLE: &str =
     "normalization over a rewrite table the certifier did not accept";
 
-/// `TAM_RS_NATIVE_REFERENCE` selects the operations proved-only answers from
-/// the whole-command exports alone, where it otherwise does more: `1` for
-/// all three, `0` for none, or a comma separated list of `reduce`,
-/// `variants` and `unify`. `TAM_RS_NATIVE_REFERENCE_VARIANTS=1` adds
-/// `variants`.
+/// `TAM_RS_NATIVE_REFERENCE` selects the operations that native and
+/// proved-only answer from the whole-command exports alone, where they
+/// otherwise do more: `1` for all three, `0` for none, or a comma separated
+/// list of `reduce`, `variants` and `unify`.
+/// `TAM_RS_NATIVE_REFERENCE_VARIANTS=1` adds `variants`.
 ///
-/// Matching always uses only its proved exports. `reduce` skips the
-/// normal-form shortcuts that every backend runs and the memo, and accepts
-/// the convergence premise for an uncertified table. `variants` takes the
-/// folding export as the only proposer in place of the Rust solvers. Its
-/// family goes through the certificate checker like one a Rust solver
-/// proposes. `unify` answers a unification with the total unifier's family
-/// alone, without proposing native's family to the check of
-/// [`MaudeHandle::certified_unifiers`].
+/// `reduce` skips the normal-form shortcuts and the memo, and accepts the
+/// convergence premise for an uncertified table. `variants` skips the export
+/// of Maude's listings and takes the general export
+/// (`tamarin_general_variants`) as the only proposer in place of the Rust
+/// solvers; its family goes through the certificate checker like one a Rust
+/// solver proposes. `unify`, on proved-only, answers a unification with the
+/// total unifier's family alone, without proposing native's family to the
+/// check of [`MaudeHandle::certified_unifiers`]. The rest of the struct holds
+/// the bounds that the other `TAM_RS_*` variables below set.
 #[cfg(feature = "lean-unification")]
 #[derive(Debug, Clone, Copy)]
 struct Reference {
@@ -1073,16 +1074,16 @@ const VARIANT_CHECK_DEPTH: u64 = 1 << 16;
 /// `TAM_RS_VARIANT_CHECK_WORK=<n>` sets the work bound of the variant
 /// certificate checker, for experiments; `0` removes the bound.
 ///
-/// Proved-only uses a family of variants that a Rust solver proposed only
-/// after the Lean certificate checker has accepted it. The checker cannot be
-/// interrupted. Its work bound limits the number of positions that are not
-/// variables at which it looks for narrowing steps, added up over the
-/// members of the family in their listed order: the members within the
+/// Native and proved-only use a family of variants that a Rust solver or an
+/// unproved Lean proposer listed only after the Lean certificate checker has
+/// accepted it. The work bound limits the number of positions that are not
+/// variables at which the checker looks for narrowing steps, added up over
+/// the members of the family in their listed order: the members within the
 /// bound are checked, and the check then stops with an out-of-budget reply
-/// unless the whole family fits. That reply fails the session with
-/// "variants not certified"; it is never an answer. The checker is complete
-/// for a canonical table only without a bound, so a larger bound can turn a
-/// refusal into an acceptance and nothing else.
+/// unless the whole family fits. That reply is never an answer. The checker
+/// is complete for a canonical table only without a bound, so a larger bound
+/// can turn a refusal into an acceptance and nothing else. Its search steps
+/// have a bound of their own ([`VARIANT_CHECK_SEARCH`]).
 pub const VARIANT_CHECK_WORK: &str = "TAM_RS_VARIANT_CHECK_WORK";
 
 /// The work bound without [`VARIANT_CHECK_WORK`]. See TESTING.md,
@@ -1132,10 +1133,10 @@ const SEARCH_WORK_DEFAULT: u64 = 1 << 24;
 ///
 /// Both ask before every narrowing step, every unification, every unifier
 /// and inside their matcher and their reductions whether to go on. A call
-/// that asks more than this number of times gives up: after the export the
-/// generator is asked, and after the generator native answers the request by
-/// its own route, as it does when the generator runs out of fuel
-/// ([`MAUDE_VARIANTS_FUEL`]) or the checker refuses its family.
+/// that asks more than this number of times gives up, as one that runs out
+/// of fuel ([`MAUDE_VARIANTS_FUEL`]) does: the generator is then not asked,
+/// since it would run the same search, and the backend answers the request
+/// by its own route.
 /// The count is a function of the request alone, so the bound is
 /// deterministic. The questions do not bound the time of a call: on a
 /// theory without the finite variant property each one takes longer than
@@ -1154,13 +1155,14 @@ const MAUDE_VARIANTS_WORK_DEFAULT: u64 = 1 << 24;
 /// port of Maude's unification ([`MAUDE_PORT_FUEL`], 2^20), so that only
 /// [`MAUDE_VARIANTS_WORK`] stops the call.
 ///
-/// A call that runs out of fuel gives up: after the export the generator is
-/// asked, with the same fuel, and after the generator native answers the
-/// request by its own route. The export's reply does not say why it gave up,
-/// so the generator is asked after every give-up, and runs the same search. Without the finite variant property the layers do not
-/// end, and each costs more than the one before, so it is the fuel that
-/// bounds the time such a call takes. The bound is a function of the request
-/// alone, so it is deterministic.
+/// A call that runs out of fuel gives up and says so. The generator, which
+/// would run the same search with the same fuel, is then not asked, and the
+/// backend answers the request by its own route; after a give-up of the
+/// export for another reason native asks the generator, and where that runs
+/// out of fuel too its own route answers. Without the finite variant
+/// property the layers do not end, and each costs more than the one before,
+/// so it is the fuel that bounds the time such a call takes. The bound is a
+/// function of the request alone, so it is deterministic.
 pub const MAUDE_VARIANTS_FUEL: &str = "TAM_RS_MAUDE_VARIANTS_FUEL";
 
 /// The fuel without [`MAUDE_VARIANTS_FUEL`]. On `f(s(x)) = s(f(x))`, which
@@ -1332,7 +1334,8 @@ enum NativeFailure {
 /// Map a native runtime error. Cancellation stays a clean cancellation and
 /// is never latched. Any other error invalidates the session: a caller that
 /// recovers from the returned error still cannot publish a result, see
-/// [`MaudeHandle::check_backend_status`]. Only proved-only reaches Lean.
+/// [`MaudeHandle::check_backend_status`]. Only native and proved-only reach
+/// Lean.
 #[cfg(feature = "lean-unification")]
 fn native_runtime_error(
     caches: &Arc<SharedMaudeCaches>,
@@ -1374,8 +1377,8 @@ struct MaudeProcessInner {
     /// the owning `MaudeHandle` so reads via `MaudeHandle::maude_sig()` are a
     /// refcount bump rather than a deep clone taken under this IPC mutex.
     sig: Arc<MaudeSig>,
-    /// The session's caches, for the failure latch alone: a proved-only
-    /// session asked for a Maude exchange records that here.
+    /// The session's caches, for the failure latch alone: a native or
+    /// proved-only session asked for a Maude exchange records that here.
     caches: Arc<SharedMaudeCaches>,
 }
 
@@ -1978,17 +1981,17 @@ fn check_name_registration(reply: &[u8]) -> Result<(), MaudeError> {
     }
 }
 
-/// Handle to an algebra session (no subprocess in proved-only mode).
+/// Handle to an algebra session (no subprocess on native or proved-only).
 /// Cloneable; uses an `Arc<Mutex<...>>`
 /// internally to serialize exchanges with the Maude subprocess.
 ///
 /// Parallel jobs may share one handle. On the Maude backend they take turns
-/// on the process (see [`Turn`]). A proved-only session has no transport to
+/// on the process (see [`Turn`]). A native or proved-only session has no transport to
 /// take turns on: every answer is computed on the calling thread from the
 /// request and the immutable signature, the session memos and the failure
 /// latch are behind their own short locks, and `inner` is locked only to
 /// bump a counter. No call into the Lean library is made with a lock held,
-/// so jobs that share a proved-only handle run their searches concurrently
+/// so jobs that share such a handle run their searches concurrently
 /// and one that is cancelled inside a search holds nothing up.
 /// The `Child` reaper sits in its OWN mutex so a watchdog can
 /// `kill_subprocess()` even while a reader thread is blocked on Maude
@@ -2041,10 +2044,11 @@ pub struct MaudeHandle {
     /// at `start_with_caches` (the signature is immutable afterwards).
     reduce_by_symbol: bool,
     reduce_by_structure: bool,
-    /// Operators printed by this proved-only session, derived from source declarations.
+    /// Operators printed by this native or proved-only session, derived from
+    /// source declarations.
     native_declarations: Option<Arc<crate::function_symbols::FunSig>>,
-    /// Where proved-only normalizes or lists variants through the
-    /// whole-command exports alone, and the budget of its variant checker.
+    /// Where native or proved-only answers through the whole-command exports
+    /// alone (`TAM_RS_NATIVE_REFERENCE`), and the bounds of its Lean calls.
     #[cfg(feature = "lean-unification")]
     reference: Reference,
     /// Immutable signature data used by native workers without the IPC mutex.
@@ -2206,7 +2210,8 @@ impl MaudeHandle {
         Ok(session)
     }
 
-    /// Start a backend session. Proved-only creates no subprocess or pipes.
+    /// Start a backend session. Native and proved-only create no subprocess
+    /// or pipes.
     /// All handles sharing caches must use the same signature, backend and theory assumptions.
     pub fn start_with_backend_and_caches(
         maude_path: &str,
@@ -2338,9 +2343,10 @@ impl MaudeHandle {
         self.reference.tamper_variants = tamper;
     }
 
-    /// Let one call of the generator of Maude's variant listings take `work`
-    /// search steps (zero for no bound) before native answers by its own
-    /// route, as [`MAUDE_VARIANTS_WORK`] does for a whole process.
+    /// Let one call of the contract export of Maude's variant listings, and
+    /// of the generator behind it, take `work` search steps (zero for no
+    /// bound) before it gives up, as [`MAUDE_VARIANTS_WORK`] does for a whole
+    /// process.
     #[cfg(feature = "lean-unification")]
     pub fn set_maude_variants_work(&mut self, work: u64) {
         self.reference.maude_variants_work = work;
@@ -2410,7 +2416,7 @@ impl MaudeHandle {
         self.caches.provenance.snapshot()
     }
 
-    /// Whether this proved-only session rests on the theory author's premise
+    /// Whether this native or proved-only session rests on the theory author's premise
     /// that the equations are convergent: its rewrite table has been built
     /// and the Lean certifier did not accept it, or an answer was already
     /// counted as [`Origin::Assumed`]. The table is built by the first
@@ -2638,13 +2644,13 @@ impl MaudeHandle {
         }
     }
 
-    /// Latch that this proved-only session was asked for something it
-    /// cannot answer, and return the session's failure.
+    /// Latch that this native or proved-only session was asked for something
+    /// it cannot answer, and return the session's failure.
     fn unsupported_native_operation(&self, operation: &'static str) -> MaudeError {
         self.caches.fail(|| NativeFailure::Unsupported(operation))
     }
 
-    /// Fail a proved-only session that reaches a Maude exchange.
+    /// Fail a native or proved-only session that reaches a Maude exchange.
     fn require_maude(&self, operation: &'static str) -> Result<(), MaudeError> {
         if !self.backend.uses_maude() {
             return Err(self.unsupported_native_operation(operation));
@@ -2652,8 +2658,8 @@ impl MaudeHandle {
         Ok(())
     }
 
-    /// Bump a per-handle counter of a proved-only answer. Nothing holds the
-    /// lock of a proved-only session for longer than such a bump.
+    /// Bump a per-handle counter of a Lean answer. Nothing holds the lock of
+    /// a native or proved-only session for longer than such a bump.
     #[cfg(feature = "lean-unification")]
     fn bump_stats(&self, bump: impl FnOnce(&mut MaudeStats)) {
         bump(&mut self.inner.lock().stats);
@@ -3834,8 +3840,10 @@ impl MaudeHandle {
 
     /// The Maude backend's unifier: HS `unifyLTermFactored` solves the free
     /// part locally and sends Maude only the delayed AC/C equations. Native
-    /// runs the same code and hands those equations to the proved unifier
-    /// instead ([`Self::unify_residuals_with_lean`]).
+    /// runs the same code and hands those equations to the proved port of
+    /// Maude's unification algorithm instead
+    /// ([`Self::unify_residuals_as_maude`]), and where that gives up to the
+    /// proved total unifier ([`Self::unify_residuals_with_lean`]).
     fn unify_with_maude(
         &self,
         eqs: &[Equal<LNTerm>],
@@ -5032,8 +5040,8 @@ impl MaudeHandle {
         #[cfg(feature = "lean-unification")]
         if !self.backend.uses_maude() {
             use crate::lean_unification::Outcome;
-            // Folding lists a family for any table. It is a proposal that
-            // the checker has yet to accept.
+            // The general export lists a family for any table. It is a
+            // proposal that the checker has yet to accept.
             let reference = || {
                 if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
                     eprintln!("[variants] solver general_export");

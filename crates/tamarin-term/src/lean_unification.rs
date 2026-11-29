@@ -1,13 +1,18 @@
-//! In-process interface to the verified Lean algebra library.
+//! In-process interface to the verified Lean algebra library, for the native
+//! and proved-only backends.
 //!
-//! Proved-only unifies, matches and normalizes through whole-command exports
-//! alone: one total unifier for mixed free/C/AC conjunctions, one total scoped
-//! matcher with its existence decision, and the checked reducers. The Rust
-//! solvers that remain here only propose families of variants, which
-//! proved-only uses after the Lean certificate checker accepted them. Protocol
-//! sessions fall back to the full table under Tamarin's canonical,
-//! finite-variant presentation assumptions for reduction and variants.
-//! The Rust encoding and C/Lean runtime boundary remain trusted code.
+//! `whole` holds the requests to and replies from the whole-command exports:
+//! the total unifier for mixed free/C/AC conjunctions and its existence
+//! decision, the total scoped matcher, the checked reducers and the
+//! certifier of a rewrite table, the variant certificate checker, the check
+//! of a proposed family of unifiers, the port of Maude's unification
+//! algorithm and the contract export and generator of Maude's variant
+//! listings. The Rust solvers in the other modules only propose families of
+//! variants, which are used after the Lean certificate checker accepted
+//! them. Protocol sessions fall back to the full table under Tamarin's
+//! canonical, finite-variant presentation assumptions for reduction and
+//! variants. The Rust encoding and C/Lean runtime boundary remain trusted
+//! code.
 
 mod common_children;
 mod commutative;
