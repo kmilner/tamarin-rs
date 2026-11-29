@@ -1466,14 +1466,17 @@ mod tests {
         let waiter = Arc::new(Mutex::new(None));
         let unfinished_when_left = Arc::new(Mutex::new(None));
         let (shared, left) = (cell.clone(), unfinished_when_left.clone());
+        let building = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let result = pool.install(move || {
             try_map_until(
                 vec![0, 1, 2],
                 move |index| match index {
                     0 => {
                         let (waiter, helping) = (waiter.clone(), Mutex::new(helping.clone()));
+                        let building = building.clone();
                         shared
                             .get_or_try_init(move || {
+                                building.store(true, std::sync::atomic::Ordering::SeqCst);
                                 try_map((0..60).collect(), move |item: usize| {
                                     // The build does not get ahead of the waiter.
                                     let waiting = loop {
@@ -1499,6 +1502,10 @@ mod tests {
                         Ok(usize::MAX)
                     }
                     _ => {
+                        // The waiter does not get ahead of the build.
+                        while !building.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
                         *waiter.lock().unwrap() = Some(std::thread::current().id());
                         let value = shared.get_or_try_init(|| -> Result<_, Cancelled> {
                             panic!("the value is already being built")
