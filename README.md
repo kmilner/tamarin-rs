@@ -17,8 +17,8 @@ tamarin-prover.
 ## Quick start
 
 Build prerequisites: Rust, Node.js (22.12+ or 24+), npm, Git, Bash, and Make.
-The default build uses Maude. The experimental proved-only and native backends can run supported theories
-without a Maude executable. See the [backend coverage table](https://github.com/kmilner/tamarin-algebra/blob/main/lean/README.md#coverage-and-remaining-work)
+The default build uses Maude. The experimental native and proved-only backends run
+theories without a Maude executable. See the [backend coverage table](https://github.com/kmilner/tamarin-algebra/blob/main/lean/README.md#coverage-and-remaining-work)
 and [Algebra backends](#algebra-backends) below.
 Server-rendered graphs require Graphviz. See the [Tamarin installation instructions](https://tamarin-prover.com/manual/master/book/002_installation.html).
 
@@ -56,123 +56,154 @@ proofs are lost. See [memory-limit behavior and limitations](docs/PERFORMANCE.md
 
 ## Algebra backends
 
-`--algebra-backend=maude` (the default) answers unification, matching,
-normalization and variant queries with a Maude subprocess.
-`--algebra-backend=proved-only`, in a build with
-`--features lean-unification`, answers them in-process from a Lean library
-whose exports are proved correct, and starts no Maude. It works in batch mode,
-in `interactive` mode and in `variants` mode:
+Tamarin asks an algebra engine four kinds of questions: unification,
+matching, normalization and variants. `--algebra-backend` chooses who
+answers them. `maude` is the default and works in every build; `native` and
+`proved-only` need a build with `--features lean-unification`, which links
+the [tamarin-algebra](https://github.com/kmilner/tamarin-algebra) Lean
+library into the binary. Neither of them starts Maude. All three work in
+batch mode, in `interactive` mode and in `variants` mode; the `test`
+self-test needs Maude.
 
 ```bash
 cargo build --release --features lean-unification
-tamarin-rs --algebra-backend=proved-only --prove theory.spthy
+tamarin-rs --algebra-backend=native --prove theory.spthy
 tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
 ```
 
-`--algebra-backend=native`, in the same build, also starts no Maude. Every
-query that the Maude backend hands to Maude is answered by proved code, and
-every other query is answered exactly as on the Maude backend, by its Rust
-front ends. Its AC and C unifications run a proved port of Maude's own
-unification algorithm under Maude's term order on the theory's module, so
-they list Maude's unifiers in Maude's order. Its variant queries go first to
-a proved export of the same library that lists Maude's `get variants`
-reply, Maude's variants in Maude's order and numbering. Its family is a
-complete set of variants whenever the equations are convergent, as Maude
-assumes and as the certifier below establishes for the tables it accepts;
-that is proved, so the family is used without a further check. The export
-gives up on a theory whose AC equations are not AC-coherent, on a query
-with a kind-level product, and when its fuel runs out. Native then asks the
-unproved generator of Maude's listings behind that export, and uses its
-family only once the proved certificate checker has accepted it; where that
-generator gives up too or the checker refuses its family, native's own
-variant solvers answer. Native therefore prints what the Maude backend prints
-on every theory of the regression corpus but one, whose equation is not
-AC-coherent: there Maude's listing misses a variant and the checker refuses
-it. All three
-backends print the AC coherence warning described below for that theory. It is faster
-than proved-only on theories with many unification queries.
+- **`maude`** answers in Rust the parts of a question that need no algebra
+  engine (the free part of a unification, the normal-form checks, rigid
+  matches) and sends everything else to a Maude subprocess.
+- **`native`** runs the same Rust code as `maude` and sends each request
+  that `maude` would send to Maude to a proved Lean export instead. The
+  delayed AC and C equations of a unification go to a proved port of
+  Maude's unification algorithm, run under Maude's term order on the
+  theory's module, so the unifiers are Maude's, in Maude's order; where the
+  port gives up, the proved total unifier answers. Matches and normal forms
+  come from the proved matcher and normalizer. A variants query goes to a
+  proved generator of Maude's `get variants` listing, whose family is
+  complete by its theorem and is used as it is. Where that export gives up
+  (for example, its fuel or work bound ran out, the equations are not
+  AC-coherent, or an observation is a kind-level product), native asks the unproved generator behind it (unless the bound ran out)
+  and then its own variant solvers, and uses a family from either only once
+  the proved certificate checker has accepted it.
+- **`proved-only`** answers every question with proved code. It runs none
+  of the Rust shortcuts of the other two. A unification is answered with the
+  family of the proved total unifier, or with the family native would list
+  where a further proved export, `tamarin_theory_unify_check`, certifies
+  that family a complete set of unifiers of the request; matching,
+  normalization and the existence of a unifier have proved exports of their
+  own. Variants go first to the same proved generator of Maude's listings;
+  on a table the certifier below did not accept, its family is used only
+  once the certificate checker has accepted it. Where the export gives up
+  or is not asked (a rewrite table with a name constant), proved-only's own
+  variant solvers propose a family and the checker decides it; the unproved
+  generator is never asked. `TAM_RS_NATIVE_REFERENCE=unify` turns off the
+  certified use of native's unifiers.
 
-Proved-only sends its variant queries to the same proved export first, in
-the same form, so it too lists Maude's variants in Maude's order and
-numbering. On a rewrite table the certifier described below accepted, it
-uses the family as native does; on any other table it uses it only once the
-proved certificate checker has accepted it, as it does every family there,
-so that equations that are not convergent still stop the run. Where the
-export gives up, does not take the query because the theory's rewrite table
-has a name constant, or the checker refuses its family, proved-only does not
-ask the unproved generator: its own variant solvers answer, and each of their
-families is used only once the checker has accepted it.
+On the 451 theories of the regression corpus (November 2026) native and
+proved-only print what the Maude backend prints on all but one,
+`native_ac_marker_trace`, whose equation is not AC-coherent. There Maude's
+listing misses a variant, the checker refuses it, and both Lean backends
+find a trace the Maude run does not (`scripts/backend_gate/verdict_exceptions.tsv`).
+Native is faster than proved-only on theories with many unification
+queries.
 
-Proved-only answers a unification with the family of its proved total
-unifier, which lists its unifiers in its own order and numbers their
-witnesses its own way. It also lists the family native lists, with the
-Maude backend's factoring and composition around the proved port of Maude's
-algorithm, and where that family is not the total unifier's it asks a
-further proved export, `tamarin_theory_unify_check`, whether it is a
-complete set of unifiers of the request. It answers with native's family
-only when the export accepts it, and with the total unifier's otherwise.
-The export reads each member literally, as a substitution of the request's
-variables; the rows Rust sends give every request variable its own row (one
-a member leaves unbound as itself) and every other variable an identifier
-above the request's, and the family used is the one those rows read back
-to, so the export and the prover read the family alike. Proved-only
-therefore prints what the Maude backend prints on 450 of the 451
-theories of the regression corpus; the other is the theory above whose
-equation is not AC-coherent, where it prints what native prints.
-`TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
+### Convergence
 
-Tamarin requires a theory's equations to be convergent and has always taken
-the author's word for it. The native backend checks instead: a proved
-certifier examines the theory's rewrite table. It accepts the tables of the
-built-in theories; a table with user equations it may or may not accept.
-Results over an accepted table rest on no assumption about the equations.
-When it does not accept the table, the run goes ahead on the author's word,
-as every Maude run does, and says so once per theory on stderr:
+Tamarin requires a theory's equations to be convergent and takes the
+author's word for it. The Lean backends check instead: a proved certifier
+examines the theory's rewrite table. It accepts the tables of the built-in
+theories; a table with user equations it may or may not accept. Answers
+over an accepted table rest on no assumption about the equations. When it
+does not accept the table, the run goes ahead on the author's word, as
+every Maude run does, and says so once per theory on stderr:
 
 ```
 [Theory T] note: the equational theory's convergence was not certified by the proved checker; results assume the user-specified equations are convergent, as Maude-based Tamarin also assumes
 ```
 
-The line never appears on the Maude backend, which has no certifier, and
+The Maude backend, which has no certifier, never prints the line, and
 `--quiet` drops it. Standard output is the same with and without it.
 
-On such a table, a variant query that no specialised solver answers goes to
-a folding search that relies on the author's word that the equations also
-have the finite variant property. Without that property no complete set of
-variants exists and the search would never end. Native and proved-only
-therefore stop it after 65536 narrowing sites (12 s on `f(s(x)) = s(f(x))`;
-`TAM_RS_NATIVE_VARIANTS_WORK` sets the bound, `0` removes it). The run then
-fails with an error that names the term and says that variant computation
-did not finish. Before the error it prints on stderr the theory's Subterm
-Convergence and AC Coherence warnings, in the words of the wellformedness
-report, which such a run does not reach. No incomplete set of variants is
-used, Maude is not asked, and nothing is written to standard output. On
-native and proved-only the proved export of Maude's listings runs first and
-gives up after 1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
-`f(s(x)) = s(f(x))`. Its reply says that its search ran out, so the
-generator behind it, which would run the same search to the same end, is not
-asked, and both backends fail there after 29 s. The heaviest variant queries
-of the regression corpus need at most 48 layers. On the Maude
-backend, Maude's variant computation does not return on such a theory.
+On such a table, a variant query that the export of Maude's listings and
+the specialised solvers do not answer goes to a folding search that relies
+on the author's word that the equations also have the finite variant
+property. Without that property no complete set of variants exists and the
+search would not end, so native and proved-only bound it (65536 narrowing
+sites, `TAM_RS_NATIVE_VARIANTS_WORK`; the export first gives up after 1024
+narrowing layers, `TAM_RS_MAUDE_VARIANTS_FUEL`). The run then fails with an
+error that names the term and says that variant computation did not finish,
+after printing on stderr the theory's Subterm Convergence and AC Coherence
+warnings in the words of the wellformedness report. No incomplete set of
+variants is used and nothing is written to standard output. On such a
+theory Maude's variant computation does not return.
 
-The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
-in [`patches/`](patches/README.md)) names each equation that rewrites at an
-AC operator but does not apply when that operator has further arguments. Like
-Tamarin, the check asks the algebra backend: for each equation with an AC
-operator at the root of its left-hand side, it matches the extended left-hand
-side against every rule and normalizes the results. On native and proved-only
-the Lean matcher and normalizer answer those questions; on an uncertified
-table the normalizer's answer is the normal form only under the premise that
-the equations are convergent. The rest of the check (the extension, the
-shortcut through a variable that absorbs the extra arguments, the comparison
-of normal forms) is unproved Rust on all three backends, as is the rest of
-the wellformedness report. It decides a warning, not a verdict.
-Parallel proof search (`--processors`) runs on both backends and prints the
-same proofs for every worker count; a proved-only run shares one in-process
-session among its workers instead of a pool of Maude processes (see
+### The AC coherence warning
+
+The wellformedness report's "AC Coherence Warning" (upstream PR 992,
+carried in [`patches/`](patches/README.md)) names each equation that
+rewrites at an AC operator but does not apply when that operator has
+further arguments. As in Tamarin, the check asks the algebra backend: for
+each equation with an AC operator at the root of its left-hand side, it
+matches the extended left-hand side against every rule and normalizes the
+results. On native and proved-only the Lean matcher and normalizer answer;
+on an uncertified table the normalizer's answer is the normal form only on
+the premise that the equations are convergent. All three backends print the
+same warning.
+
+### Parallel proof search
+
+`--processors` works on all three backends and prints the same proofs for
+every worker count. Native and proved-only share one in-process session
+among their workers instead of a pool of Maude processes (see
 [parallel proof search](docs/PERFORMANCE.md#parallel-proof-search)).
-[TESTING.md](TESTING.md#algebra-backends) describes the tests and the
-regression gate that compares the two backends.
+
+### What is trusted
+
+On `maude`, Maude and all of the Rust code are trusted. On `native` and
+`proved-only` the Lean exports are proved, and this Rust code is trusted,
+not proved:
+
+- **The Rust shortcuts that `native` shares with `maude`** (none of them
+  runs on proved-only):
+  the free unifier and its composition with the engine's answer
+  (`factor_unification`, `free_composition`, `decode_unify_reply` in
+  `maude_proc.rs`), the normal-form checks of `reduce` (a term without
+  reducible symbols, `norm::nf_via_haskell`), the matching front end (an
+  empty request, rigid patterns compared as terms: `match_front_end`,
+  `rigid_match_equal`), the syntactic checks of `unifiable`, and `may_match`
+  in `EquationStore::remove_permutations`
+  (`AlgebraBackend::may_settle_matches_in_rust`).
+- **On native**, the reading of the port's and the generator's replies as
+  Maude replies, and the Maude backend's decoding and composition of them,
+  as on `maude`.
+- **On native and proved-only**, the encoders of the requests sent to the
+  proved exports and the decoders of their replies
+  (`crates/tamarin-term/src/lean_unification/whole/` and the term
+  conversions of `maude_types.rs` they use, including the rows of
+  native's family sent to the unify check and the reading of the family
+  those rows stand for, and the reading of the proved listing of variants
+  through the Maude backend's variant decoder), the composition of the
+  tuple unpacker with the total unifier and matcher, and the C bridge and
+  Lean runtime boundary of tamarin-algebra.
+- **On all three**, the AC coherence warning outside the questions it asks
+  the backend (the extension of each equation, the shortcut through a
+  variable that absorbs the extra arguments, the comparison of normal
+  forms), like the rest of the wellformedness report. It decides a
+  warning, not a verdict.
+
+Code that only proposes is not trusted: native's own variant solvers, the
+unproved generator of Maude's listings, the factoring that lists native's
+family of unifiers for the unify check on proved-only, and the names
+proposed for the witnesses of a unifier (`unifier_presentation.rs`). Their
+output is used only once a proved check has accepted it. The ranks of
+Maude's term order (`maude_ranks.rs`) and the module's equations in the
+order of its text steer only the order and the names of a family, whose
+correctness theorem holds for any of them.
+
+[TESTING.md](TESTING.md#algebra-backends) describes the bounds, the
+diagnostics, the tests and the regression gate that compares the backends.
 
 ## Checking proofs
 
