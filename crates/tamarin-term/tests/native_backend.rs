@@ -294,7 +294,8 @@ fn pairing_variants_preserve_correlations_and_freshness_without_maude() {
         let q = f_app_list(vec![vx.clone(), project(vx.clone()), project(vx.clone())]);
         let arms = h.variants(&q).unwrap();
         assert_eq!(arms.len(), 2);
-        assert!(arms[0].is_empty());
+        // The contract export spells the identity as Maude does.
+        assert!(renames(&arms[0]), "{arms:?}");
         let [(key, Term::App(_, children))] = arms[1].as_slice() else {
             panic!("{arms:?}")
         };
@@ -318,7 +319,7 @@ fn pairing_variants_preserve_correlations_and_freshness_without_maude() {
         );
     }
     let query = f_app_list(vec![vx.clone(), pair(vx.clone(), vx)]);
-    assert_eq!(h.variants(&query).unwrap(), vec![vec![]]);
+    assert_eq!(plain(h.variants(&query).unwrap()), vec![vec![]]);
     assert_eq!(h.stats().var_count, 0);
     h.check_backend_status().unwrap();
 }
@@ -379,9 +380,15 @@ fn pairing_adapter_rejects_queries_outside_the_proven_fragment() {
         pairing_variants(&sig, &too_large),
         Err(Error::FreshVariableOverflow)
     );
+    // The contract export numbers the command's variables itself, and the
+    // Maude backend's decoder gives the witnesses indices no query variable
+    // has, so the variants of the query are listed. The pairing solver's
+    // overflow is a failure of the session.
     let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    assert_eq!(h.variants(&too_large).unwrap().len(), 2);
+    h.check_backend_status().unwrap();
     assert!(matches!(
-        h.variants(&too_large),
+        h.observed_application_variants(&too_large),
         Err(MaudeError::NativeFailure(_))
     ));
     assert!(h.check_backend_status().is_err());
@@ -425,7 +432,7 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
         u64::MAX - 1,
     ))));
     assert!(matches!(
-        h.variants(&too_large),
+        h.observed_application_variants(&too_large),
         Err(MaudeError::NativeFailure(_))
     ));
     let reason = peer.check_backend_status().unwrap_err().to_string();
@@ -448,7 +455,7 @@ fn pairing_multiset_variants_cover_constructor_queries_without_maude() {
         nested.clone(),
         sum(nested.clone(), x.clone()),
     ]);
-    assert_eq!(h.variants(&query).unwrap(), vec![vec![]]);
+    assert_eq!(plain(h.variants(&query).unwrap()), vec![vec![]]);
     let query = f_app_list(vec![x.clone(), fst(x.clone()), fst(x)]);
     assert_eq!(h.variants(&query).unwrap().len(), 2);
     assert_eq!(
@@ -1374,19 +1381,19 @@ fn constructor_variants_check_declared_operators_and_all_rule_heads() {
     let open = f_app_list(vec![x.clone(), hash(sdec(x.clone(), k.clone()))]);
     let h =
         MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
-    assert_eq!(h.variants(&safe).unwrap(), vec![vec![]]);
-    let narrowed = h.variants(&sdec(x.clone(), variable("y"))).unwrap();
+    assert_eq!(plain(h.variants(&safe).unwrap()), vec![vec![]]);
+    let narrowed = plain(h.variants(&sdec(x.clone(), variable("y"))).unwrap());
     let left = Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, 1)));
     let right = Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, 2)));
     assert_eq!(
         narrowed,
-        vec![
+        plain(vec![
             vec![],
             vec![
                 (LVar::new("x", LSort::Msg, 0), senc(left, right.clone())),
                 (LVar::new("y", LSort::Msg, 0), right),
             ]
-        ]
+        ])
     );
     assert_eq!(h.stats().var_count, 0);
     let exposed = f_app_list(vec![x.clone(), sdec(x.clone(), k.clone())]);
@@ -1444,7 +1451,7 @@ fn constructor_variants_check_declared_operators_and_all_rule_heads() {
 }
 
 #[test]
-fn constructor_variants_decline_aliases_for_a_defined_operator() {
+fn an_alias_for_a_defined_operator_has_only_the_identity_variant() {
     use tamarin_term::function_symbols::{Constructability, FunSym, NoEqSym, Privacy};
     use tamarin_term::subterm_rule::{CtxtStRule, StRhs};
     let mut sig = mset_maude_sig();
@@ -1471,10 +1478,11 @@ fn constructor_variants_decline_aliases_for_a_defined_operator() {
         },
     ));
     let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert!(matches!(
-        h.variants(&apply(alias)),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
-    ));
+    // The constructor solver declines the alias. The contract export keeps
+    // the two operators apart by their ids and lists the alias's only
+    // variant, the identity.
+    let listed = h.variants(&apply(alias));
+    assert_eq!(plain(listed.unwrap()), vec![vec![]]);
 }
 
 #[test]
@@ -2104,7 +2112,7 @@ fn natural_kind_queries_preserve_variable_sorts_before_factoring() {
     let eq = |lhs, rhs| Equal { lhs, rhs };
     let h = handle();
     let packed = f_app_list(vec![fresh.clone(), bad.clone(), bad.clone()]);
-    assert_eq!(h.variants(&packed).unwrap(), vec![vec![]]);
+    assert_eq!(plain(h.variants(&packed).unwrap()), vec![vec![]]);
     assert_eq!(
         plain(h.unify(&[eq(bad.clone(), bad.clone())]).unwrap()),
         vec![vec![]]
@@ -2266,13 +2274,23 @@ fn fresh_xor_variants_share_a_fresh_witness_and_require_the_exact_live_rules() {
             .unwrap();
         (first, second)
     };
-    assert!(identity.is_empty());
+    assert!(renames(&identity), "{identity:?}");
+    let mut diagonal = diagonal;
+    diagonal.sort();
     assert_eq!(diagonal.len(), 2);
     let w = &diagonal[0].1;
-    assert!(matches!(w,Term::Lit(Lit::Var(v)) if v.sort==LSort::Fresh && v.idx>y.idx));
+    // The witness is fresh: the Maude backend's decoder numbers it above
+    // the query's variables named like it.
+    assert!(
+        matches!(w, Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh && *v != x && *v != y),
+        "{diagonal:?}"
+    );
     assert_eq!(diagonal, vec![(x, w.clone()), (y, w.clone())]);
     assert_eq!(h.reduce(&xor(var(x), var(x))).unwrap(), zero_const());
-    assert_eq!(h.variants(&xor(var(y), var(y))).unwrap(), vec![vec![]]);
+    assert_eq!(
+        plain(h.variants(&xor(var(y), var(y))).unwrap()),
+        vec![vec![]]
+    );
     assert_eq!(h.stats().var_count, 0);
     assert_eq!(h.stats().norm_count, 0);
     let extra = |lhs, rhs| {
@@ -2331,16 +2349,18 @@ fn fresh_xor_variants_share_a_fresh_witness_and_require_the_exact_live_rules() {
     }
     let huge = var(LVar::new("huge", LSort::Fresh, u64::MAX));
     assert_eq!(
-        new(sig.clone())
-            .variants(&xor(huge.clone(), huge.clone()))
-            .unwrap(),
+        plain(
+            new(sig.clone())
+                .variants(&xor(huge.clone(), huge.clone()))
+                .unwrap()
+        ),
         vec![vec![]]
     );
     let h = new(sig);
     let low = var(LVar::new("x", LSort::Fresh, 0));
     let application = xor(huge.clone(), low.clone());
     let [identity, diagonal]: [_; 2] = h.variants(&application).unwrap().try_into().unwrap();
-    assert!(identity.is_empty());
+    assert!(renames(&identity), "{identity:?}");
     let [(left, first), (right, second)]: [_; 2] = diagonal.try_into().unwrap();
     assert_eq!(xor(var(left), var(right)), application);
     assert_eq!(first, second);
@@ -2366,7 +2386,7 @@ fn dh_stable_variants_respect_the_active_equations_and_variable_sorts() {
     let power = exp(pub_term("g"), mult(r.clone(), s.clone()));
     let query = f_app_list(vec![r.clone(), s.clone(), power.clone(), inv(r.clone())]);
     let h = native(sig.clone());
-    assert_eq!(h.variants(&query).unwrap(), vec![vec![]]);
+    assert_eq!(plain(h.variants(&query).unwrap()), vec![vec![]]);
     assert_eq!(h.reduce(&power).unwrap(), power);
     h.check_backend_status().unwrap();
 
