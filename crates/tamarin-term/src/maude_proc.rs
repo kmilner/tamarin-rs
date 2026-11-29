@@ -345,8 +345,8 @@ struct MaudeCacheStats {
 /// memo of answers) and what became of the family native lists for each
 /// ([`MaudeHandle::certified_unifiers`]): it was the proved unifier's family
 /// (`equal`), it could not be listed (`unavailable`) or written for the check
-/// (`unencodable`), it has more rows than the check takes (`too_large`), or
-/// the check ran (`checked`, of which `reused` took the
+/// (`unencodable`), it has more rows than the check takes (`too_large`), the
+/// check ran out of its work bound (`over_budget`), or the check ran (`checked`, of which `reused` took the
 /// verdict from the store of verdicts) and accepted it, refused it for one of
 /// four reasons, found the rows malformed or gave up. Also the time spent
 /// listing native's families and in the check, and whether a refusal was
@@ -359,6 +359,7 @@ struct UnifyCheckStats {
     unavailable: AtomicU64,
     unencodable: AtomicU64,
     too_large: AtomicU64,
+    over_budget: AtomicU64,
     checked: AtomicU64,
     reused: AtomicU64,
     accepted: AtomicU64,
@@ -695,12 +696,13 @@ impl Drop for SharedMaudeCaches {
                 if count(&u.requests) != 0 {
                     let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                     eprintln!(
-                        "[UNIFY_CHECK] requests={} equal={} unavailable={} unencodable={} too_large={} checked={} reused={} accepted={} refused_shape={} refused_sort={} refused_unsound={} refused_uncovered={} malformed={} gave_up={} ms_proposal={:.1} ms_check={:.1}",
+                        "[UNIFY_CHECK] requests={} equal={} unavailable={} unencodable={} too_large={} over_budget={} checked={} reused={} accepted={} refused_shape={} refused_sort={} refused_unsound={} refused_uncovered={} malformed={} gave_up={} ms_proposal={:.1} ms_check={:.1}",
                         count(&u.requests),
                         count(&u.equal),
                         count(&u.unavailable),
                         count(&u.unencodable),
                         count(&u.too_large),
+                        count(&u.over_budget),
                         count(&u.checked),
                         count(&u.reused),
                         count(&u.accepted),
@@ -1210,6 +1212,18 @@ pub const VARIANTS_FAILED: &str = "variant computation failed for";
 pub fn is_variant_failure(message: &str) -> bool {
     message.contains(VARIANTS_UNFINISHED) || message.contains(VARIANTS_FAILED)
 }
+
+/// The work bound of one call of the unify check on proved-only
+/// ([`MaudeHandle::certified_unifiers`]), in questions asked. The check
+/// lists the proved family again and matches every member of it against the
+/// family proposed, which can cost far more than listing it: on two stress
+/// tests of wide AC products it asked more than 2^24 questions where the
+/// total unifier asked a fraction. Past this bound the proved family, which
+/// is in hand, is the answer. The largest check of the corpus asks 46551
+/// questions. The count is a function of the request, so the bound is
+/// deterministic.
+#[cfg(feature = "lean-unification")]
+const UNIFY_CHECK_WORK: u64 = 1 << 20;
 
 /// The fuel of the port of Maude's unification algorithm: a bound on the
 /// depth of its recursion, far above what a protocol's unification needs.
@@ -3507,9 +3521,8 @@ impl MaudeHandle {
     /// its rows malformed or gives up, `proved` answers; a refusal on a real
     /// request means native's factoring disagrees with the proved unifier and
     /// is reported on stderr under `TAM_MAUDE_CACHE_STATS`, once per session.
-    /// Only an interruption of the check is an error: a cancellation, or the
-    /// work bound [`SEARCH_WORK`], which fails the session as every other
-    /// export's does.
+    /// Only a cancellation of the check is an error. A check that runs out of
+    /// its work bound ([`UNIFY_CHECK_WORK`]) leaves `proved` the answer.
     #[cfg(feature = "lean-unification")]
     fn certified_unifiers(
         &self,
@@ -3549,7 +3562,16 @@ impl MaudeHandle {
         let started = std::time::Instant::now();
         let checked = self.check_unifiers(theory, request, &native, &proved);
         add(&stats.nanos_check, started);
-        let (proposal, verdict, reused) = match checked.map_err(|e| self.lean_error(e))? {
+        let checked = match checked {
+            // The proved family is in hand: a check that does not finish
+            // within its own bound leaves it the answer.
+            Err(crate::lean_unification::Error::SearchBudget { .. }) => {
+                bump(&stats.over_budget);
+                return Ok(proved);
+            }
+            checked => checked.map_err(|e| self.lean_error(e))?,
+        };
+        let (proposal, verdict, reused) = match checked {
             Ok(checked) => checked,
             Err(Unchecked::TooLarge) => {
                 bump(&stats.too_large);
@@ -3618,8 +3640,19 @@ impl MaudeHandle {
         );
         let hints = proposal.hints(proved)?;
         let (verdict, reused) =
-            proposal.check(&hints, self.shared_replies(), self.reference.search_work)?;
+            proposal.check(&hints, self.shared_replies(), self.unify_check_work())?;
         Ok(Ok((proposal, verdict, reused)))
+    }
+
+    /// The work bound of one call of the unify check: [`UNIFY_CHECK_WORK`],
+    /// or the bound of every interruptible search ([`SEARCH_WORK`]) where
+    /// that is lower.
+    #[cfg(feature = "lean-unification")]
+    fn unify_check_work(&self) -> u64 {
+        match self.reference.search_work {
+            0 => UNIFY_CHECK_WORK,
+            work => work.min(UNIFY_CHECK_WORK),
+        }
     }
 
     /// Say on stderr, under `TAM_MAUDE_CACHE_STATS` and for the first

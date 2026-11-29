@@ -1410,9 +1410,16 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   the request and of the rows) and the milliseconds spent listing native's
   families and in the export, and reports the first refusal of the session
   on stderr. A refusal would mean that native's factoring disagrees with the
-  proved unifier. Only an interruption of the export is an error: a
-  cancellation, or the work bound of "Search budget", which fails the
-  session. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
+  proved unifier. Only a cancellation of the export is an error. The
+  export has its own work bound, 2^20 questions (or the bound of "Search
+  budget" where that is lower): it lists the proved family again and
+  matches each of its members, which on two stress tests of wide AC
+  products (`uniform_ac_multiplicities_keep_wide_principal_sums`,
+  `ac_output_budget_covers_every_two_by_six_allocation` in
+  `tamarin-term/tests/native_backend.rs`) asked more than 2^24 questions
+  where the total unifier asked far fewer; past the bound the proved
+  family, already in hand, answers (`over_budget=`) and the session goes
+  on. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
 
   The export reads a member literally, as a substitution of the request's
   variables, applied simultaneously and without renaming; the prover reads
