@@ -573,31 +573,50 @@ impl EquationStore {
         // (Unification.hs), so stable pattern vars (small idx like
         // t.1, t.2) stay on the value side and are dropped by
         // `restrict stableVars` (Sources.hs).
-        // An open natural sum the free unifier cannot sort goes to the
-        // backend whole, as the backend's own factoring sends it.
-        let local_result = if tamarin_term::maude_proc::has_kind_sum(&maude.maude_sig(), &applied) {
-            Some((tamarin_term::subst::Subst::empty(), applied.clone()))
-        } else {
-            tamarin_term::unification::unify_lnterm_factored(applied.clone())
-        };
-        // The free unifier's verdicts are trusted Rust on every backend; the
-        // session's tally counts them beside the backend's own answers.
+        //
+        // On proved-only the free unifier only proposes that split: the
+        // handle answers the whole request and keeps the split where it
+        // stands for its answer (`certified_unify_split`), and answers the
+        // residuals itself.
+        //
+        // The free unifier's verdicts are trusted Rust on Maude and native;
+        // the session's tally counts them beside the backend's own answers.
         use tamarin_term::algebra_provenance::SolverAnswer;
+        let settle = maude.backend().may_settle_unification_in_rust();
+        let (local_result, residual_unifiers) = if !settle {
+            maude.record_solver(SolverAnswer::UnifySentOn);
+            match maude.certified_unify_split(&applied)? {
+                Some(split) => (Some((split.free, split.residual)), Some(split.unifiers)),
+                None => (None, None),
+            }
+        } else if tamarin_term::maude_proc::has_kind_sum(&maude.maude_sig(), &applied) {
+            // An open natural sum the free unifier cannot sort goes to the
+            // backend whole, as the backend's own factoring sends it.
+            (Some((tamarin_term::subst::Subst::empty(), applied.clone())), None)
+        } else {
+            let local = tamarin_term::unification::unify_lnterm_factored(applied.clone());
+            (local, None)
+        };
         let local_result = match local_result {
             Some(r) => r,
             None => {
-                // Local non-AC failed → no unifier.
-                maude.record_solver(SolverAnswer::UnifyContradiction);
+                // Local non-AC failed (on proved-only: the handle found no
+                // unifier) → no unifier.
+                if settle {
+                    maude.record_solver(SolverAnswer::UnifyContradiction);
+                }
                 *self = self.clone().set_false();
                 return Ok(None);
             }
         };
         let (local_subst, ac_residuals) = local_result;
-        maude.record_solver(if ac_residuals.is_empty() {
-            SolverAnswer::UnifyFree
-        } else {
-            SolverAnswer::UnifySentOn
-        });
+        if settle {
+            maude.record_solver(if ac_residuals.is_empty() {
+                SolverAnswer::UnifyFree
+            } else {
+                SolverAnswer::UnifySentOn
+            });
+        }
 
         // Fast path: no AC residuals.  Use local subst directly — this
         // mirrors Haskell's `solve _ (Just (m, [])) = (substFromMap m,
@@ -649,7 +668,10 @@ impl EquationStore {
         // witnesses are α-scoped per subst, so a system-wide floor is
         // neither passed nor needed.  (The single-unifier arm below still
         // re-bases its own witnesses via `freshen_witness_range`.)
-        let unifiers = maude.unify(&ac_residuals).map_err(AddEqsError::from)?;
+        let unifiers = match residual_unifiers {
+            Some(unifiers) => unifiers,
+            None => maude.unify(&ac_residuals).map_err(AddEqsError::from)?,
+        };
 
         if unifiers.is_empty() {
             // No unifiers → contradiction.

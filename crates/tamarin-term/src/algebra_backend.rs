@@ -69,6 +69,17 @@ impl AlgebraBackend {
         self != Self::ProvedOnly
     }
 
+    /// Whether the equation store may settle a unification with its own
+    /// free unifier: take its "no unifier" as a contradiction, its most
+    /// general unifier as the answer when no AC or C equation is left, and
+    /// its split of the request into that unifier and the AC/C equations it
+    /// leaves for the backend. On proved-only the handle answers the whole
+    /// request, and the split is used only where it stands for that answer
+    /// ([`crate::maude_proc::MaudeHandle::certified_unify_split`]).
+    pub fn may_settle_unification_in_rust(self) -> bool {
+        self != Self::ProvedOnly
+    }
+
     /// The value of `--algebra-backend` that selects this backend.
     pub fn name(self) -> &'static str {
         match self {

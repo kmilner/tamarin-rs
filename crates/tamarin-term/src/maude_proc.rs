@@ -149,6 +149,16 @@ fn factor_unification(
     crate::unification::unify_lterm_factored(&crate::maude_types::sort_of_name, eqs.to_vec())
 }
 
+/// A unification request of the equation store split as the store keeps its
+/// answer ([`MaudeHandle::certified_unify_split`]): the free unifier, the
+/// equations it leaves (with it applied), and their unifiers, which are
+/// composed with it. No unifiers are listed when no equation is left.
+pub struct UnifySplit {
+    pub free: crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
+    pub residual: Vec<Equal<LNTerm>>,
+    pub unifiers: Vec<Vec<(crate::lterm::LVar, LNTerm)>>,
+}
+
 /// True if `t` contains any function symbol whose head matches one in
 /// `reducible`.  Used as a fast-path predicate for `reduce`: if the
 /// term contains no reducible symbols at all, `reduce` is the
@@ -362,6 +372,8 @@ struct MaudeCacheStats {
     normal_memo_hits: AtomicU64,
     normal_refuted: AtomicU64,
     normal_nanos: AtomicU64,
+    /// The unifications of the equation store ([`StoreSplitStats`]).
+    store_split: StoreSplitStats,
 }
 
 /// Adds the time from its creation to its drop to a counter of nanoseconds.
@@ -381,6 +393,24 @@ impl Drop for Timed<'_> {
         let nanos = u64::try_from(self.1.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.0.fetch_add(nanos, Ordering::Relaxed);
     }
+}
+
+/// The unifications of the equation store (`EquationStore::add_eqs`): on
+/// Maude and native those its free unifier settled or split alone (`rust`);
+/// on proved-only ([`MaudeHandle::certified_unify_split`]) those with no
+/// unifier, those where its split lists the handle's answer as it stands
+/// (`equal`) or once the unify check accepted it (`checked`), and those the
+/// store took as the handle's whole family (`whole`), with the time spent
+/// answering the whole request and splitting it.
+#[derive(Default)]
+struct StoreSplitStats {
+    rust: AtomicU64,
+    none: AtomicU64,
+    equal: AtomicU64,
+    checked: AtomicU64,
+    whole: AtomicU64,
+    nanos_whole: AtomicU64,
+    nanos_split: AtomicU64,
 }
 
 /// On proved-only, the unification requests answered afresh (not from the
@@ -770,6 +800,23 @@ impl Drop for SharedMaudeCaches {
                         count(&s.match_fresh_nanos) as f64 / 1e6,
                     );
                 }
+            }
+            let t = &s.store_split;
+            if [&t.rust, &t.none, &t.equal, &t.checked, &t.whole]
+                .iter()
+                .any(|n| count(n) != 0)
+            {
+                let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
+                eprintln!(
+                    "[STORE_UNIFY] rust={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1}",
+                    count(&t.rust),
+                    count(&t.none),
+                    count(&t.equal),
+                    count(&t.checked),
+                    count(&t.whole),
+                    ms(&t.nanos_whole),
+                    ms(&t.nanos_split),
+                );
             }
             for line in self.provenance.report() {
                 eprintln!("{line}");
@@ -3463,6 +3510,146 @@ impl MaudeHandle {
             memo.insert(key, &answers, origin);
         }
         Ok(answers)
+    }
+
+    /// Count a unification of the equation store that its free unifier
+    /// settled or split without the handle answering the whole request,
+    /// which only Maude and native allow
+    /// ([`AlgebraBackend::may_settle_unification_in_rust`]). Proved-only
+    /// must count none (`rust=` of `[STORE_UNIFY]`).
+    pub fn record_store_split_in_rust(&self) {
+        let rust = &self.caches.stats.store_split.rust;
+        rust.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Proved-only's answer to the equation store's unification request
+    /// `eqs`, in the form in which the store keeps an answer: `None` where
+    /// `eqs` has no unifier, else a free unifier, the equations it leaves and
+    /// their unifiers, whose compositions with the free unifier (as the Maude
+    /// backend composes them, `composeVFresh`) are the answer.
+    ///
+    /// The answer is the handle's family for the whole request
+    /// ([`Self::unify`]): the proved unifier's, or native's once the unify
+    /// check accepted it. The store's free unifier (`unify_lnterm_factored`)
+    /// only proposes the split, and the handle answers the equations it
+    /// leaves. The split is used where its compositions are that family
+    /// member for member, or where the unify check accepts them as a family
+    /// of unifiers of `eqs`; with it the store keeps what it keeps on the
+    /// Maude backend. Otherwise, and under `TAM_RS_NATIVE_REFERENCE=unify`,
+    /// the split has an empty free unifier and the whole family as the
+    /// unifiers of all of `eqs`. So the free unifier decides nothing: not
+    /// that there is no unifier, not the most general unifier, not the split.
+    pub fn certified_unify_split(
+        &self,
+        eqs: &[Equal<LNTerm>],
+    ) -> Result<Option<UnifySplit>, MaudeError> {
+        #[cfg(feature = "lean-unification")]
+        {
+            self.proved_unify_split(eqs)
+        }
+        #[cfg(not(feature = "lean-unification"))]
+        {
+            let _ = eqs;
+            Err(self.unsupported_native_operation("AC/C unification"))
+        }
+    }
+
+    /// [`Self::certified_unify_split`] in a build with the proved exports.
+    #[cfg(feature = "lean-unification")]
+    fn proved_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
+        let stats = &self.caches.stats.store_split;
+        let add = |n: &AtomicU64, since: std::time::Instant| {
+            n.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        };
+        let started = std::time::Instant::now();
+        let whole = self.unify(eqs)?;
+        add(&stats.nanos_whole, started);
+        if whole.is_empty() {
+            stats.none.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        }
+        let started = std::time::Instant::now();
+        let split = self.proposed_unify_split(eqs, &whole);
+        add(&stats.nanos_split, started);
+        Ok(Some(match split? {
+            Some(split) => split,
+            None => {
+                stats.whole.fetch_add(1, Ordering::Relaxed);
+                UnifySplit {
+                    free: crate::subst::Subst::empty(),
+                    residual: eqs.to_vec(),
+                    unifiers: whole,
+                }
+            }
+        }))
+    }
+
+    /// The split of `eqs` the store's free unifier proposes, with the
+    /// handle's unifiers of the equations it leaves, where its compositions
+    /// are `whole`, the handle's nonempty family for `eqs`, or the unify
+    /// check accepts them as a family of unifiers of `eqs`.
+    #[cfg(feature = "lean-unification")]
+    fn proposed_unify_split(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        whole: &crate::lean_unification::Substitutions,
+    ) -> Result<Option<UnifySplit>, MaudeError> {
+        if self.reference.unify {
+            return Ok(None);
+        }
+        let Some((free, residual)) = crate::unification::unify_lnterm_factored(eqs.to_vec()) else {
+            return Ok(None);
+        };
+        let (unifiers, composed) = if residual.is_empty() {
+            (Vec::new(), vec![free_composition(&free)])
+        } else {
+            let unifiers = self.unify(&residual)?;
+            let composed = compose_residual_arms(unifiers.clone(), &free);
+            (unifiers, composed)
+        };
+        let stats = &self.caches.stats.store_split;
+        if composed == *whole {
+            stats.equal.fetch_add(1, Ordering::Relaxed);
+        } else if self.split_accepted(eqs, &composed, whole)? {
+            stats.checked.fetch_add(1, Ordering::Relaxed);
+        } else {
+            if tamarin_utils::env_gate!("TAM_DBG_STORE_UNIFY") {
+                eprintln!(
+                    "[STORE_UNIFY] the split of {} composes to {composed:?}, not {whole:?}",
+                    unify_request_text(eqs)
+                );
+            }
+            return Ok(None);
+        }
+        Ok(Some(UnifySplit {
+            free,
+            residual,
+            unifiers,
+        }))
+    }
+
+    /// Whether the unify check accepts `composed` as a complete family of
+    /// unifiers of `eqs`, with the handle's family `whole` as its hints.
+    #[cfg(feature = "lean-unification")]
+    fn split_accepted(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        composed: &crate::lean_unification::Substitutions,
+        whole: &crate::lean_unification::Substitutions,
+    ) -> Result<bool, MaudeError> {
+        use crate::lean_unification::{unpack_conjunction, Conjunction, Error, UnifyCheck};
+        let Some(theory) = self.native_theory() else {
+            return Ok(false);
+        };
+        let rows = match unpack_conjunction(theory, eqs).map_err(|e| self.lean_error(e))? {
+            Conjunction::Rows(rows) => rows,
+            Conjunction::Clash | Conjunction::Unsupported => return Ok(false),
+        };
+        match self.check_unifiers(theory, &rows, composed, whole) {
+            Ok(Ok((proposal, UnifyCheck::Accepted, _))) => Ok(proposal.family() == composed),
+            Ok(_) | Err(Error::SearchBudget { .. }) => Ok(false),
+            Err(error) => Err(self.lean_error(error)),
+        }
     }
 
     /// Unify through the proved exports alone: the only unifier of a

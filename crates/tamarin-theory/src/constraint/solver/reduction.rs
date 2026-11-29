@@ -2280,7 +2280,12 @@ impl<'ctx> Reduction<'ctx> {
         is_ac: IsAcConstructor,
         eqs: &[tamarin_term::rewriting::Equal<tamarin_term::lterm::LNTerm>],
     ) -> Result<SolveOutcome, crate::prove::ProveError> {
-        // Filter out trivially-equal equations.
+        // Filter out trivially-equal equations. This compares terms in
+        // their canonical representation (AC arguments flattened and
+        // sorted), so it drops only an equation whose two sides are the same
+        // term, which every substitution unifies; it changes no unifier of
+        // the rest and decides nothing else. Trusted Rust on every backend,
+        // as is the equality of canonical terms throughout the solver.
         let pending: Vec<_> = eqs.iter().filter(|e| e.lhs != e.rhs).cloned().collect();
         if pending.is_empty() {
             return Ok(SolveOutcome::Linear);

@@ -111,19 +111,22 @@ fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
         assert_eq!(provenance(&maude_stderr, command, "proved"), 0);
     }
     assert!(provenance(&maude_stderr, "unify", "maude") > 0);
-    // Beside them, on every backend, the answers the solver settled in
-    // trusted Rust before asking the backend.
-    for stderr in [&native_stderr, &maude_stderr] {
-        let settled = [
-            "unify free_mgu",
-            "unify contradiction",
-            "normal_form structural",
-        ]
-        .iter()
-        .map(|field| solver_answers(stderr, field))
-        .sum::<u64>();
-        assert!(settled > 0, "{stderr}");
+    // Beside them, the answers the solver settled in trusted Rust before
+    // asking the backend. The equation store's free unifier settles none on
+    // proved-only, where the handle answers every request the store makes,
+    // and settles some on Maude.
+    for field in ["unify free_mgu", "unify contradiction"] {
+        assert_eq!(solver_answers(&native_stderr, field), 0, "{native_stderr}");
     }
+    assert!(
+        solver_answers(&native_stderr, "unify sent_on") > 0,
+        "{native_stderr}"
+    );
+    let free = ["unify free_mgu", "unify contradiction"]
+        .iter()
+        .map(|field| solver_answers(&maude_stderr, field))
+        .sum::<u64>();
+    assert!(free > 0, "{maude_stderr}");
 }
 
 /// The solver's source matcher and guard matcher, and the head filter in
