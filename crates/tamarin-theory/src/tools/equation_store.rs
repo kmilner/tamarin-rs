@@ -573,7 +573,13 @@ impl EquationStore {
         // (Unification.hs), so stable pattern vars (small idx like
         // t.1, t.2) stay on the value side and are dropped by
         // `restrict stableVars` (Sources.hs).
-        let local_result = tamarin_term::unification::unify_lnterm_factored(applied.clone());
+        // An open natural sum the free unifier cannot sort goes to the
+        // backend whole, as the backend's own factoring sends it.
+        let local_result = if tamarin_term::maude_proc::has_kind_sum(&maude.maude_sig(), &applied) {
+            Some((tamarin_term::subst::Subst::empty(), applied.clone()))
+        } else {
+            tamarin_term::unification::unify_lnterm_factored(applied.clone())
+        };
         let local_result = match local_result {
             Some(r) => r,
             None => {

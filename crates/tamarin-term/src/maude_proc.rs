@@ -116,6 +116,19 @@ fn contains_kind_sum(t: &LNTerm) -> bool {
         || args.iter().any(contains_kind_sum)
 }
 
+/// Whether `eqs` has an open natural sum that the free unifier cannot sort,
+/// under a signature with natural numbers. A caller of the free unifier then
+/// hands the whole request to the backend, as [`factor_unification`] does.
+/// Such a sum has an operand that is not a natural number, which the
+/// wellformedness check "Nat Sorts" reports, so a theory that passes it
+/// never has one.
+pub fn has_kind_sum(sig: &MaudeSig, eqs: &[Equal<LNTerm>]) -> bool {
+    sig.enable_nat
+        && eqs
+            .iter()
+            .any(|e| contains_kind_sum(&e.lhs) || contains_kind_sum(&e.rhs))
+}
+
 /// The Maude backend's split of a unification request: the unifier of its
 /// free part, and the AC/C equations left for the engine with that unifier
 /// applied. `None` when the free part alone has no unifier.
@@ -128,11 +141,7 @@ fn factor_unification(
 )> {
     // The free factorer cannot sort an open natural sum: the engine gets the
     // whole request.
-    if sig.enable_nat
-        && eqs
-            .iter()
-            .any(|e| contains_kind_sum(&e.lhs) || contains_kind_sum(&e.rhs))
-    {
+    if has_kind_sum(sig, eqs) {
         return Some((crate::subst::Subst::empty(), eqs.to_vec()));
     }
     // HS unifyLTermFactored retains the local bindings and delays AC/C
@@ -3477,8 +3486,14 @@ impl MaudeHandle {
                             .all(|(arm, spelling)| spelling.expected.is(arm));
                     same.then_some(spelled)
                 }
-                // No unifier: nothing to name.
-                Some(_) => Some(Vec::new()),
+                // No member the caller keeps: nothing to name. The proposer
+                // saw that through a view, from which nothing is answered,
+                // so the family is read with the export's own names.
+                Some(_) => Some(
+                    family
+                        .named(None, self.shared_replies())
+                        .map_err(|e| self.lean_error(e))?,
+                ),
                 None => None,
             };
         match spelled {

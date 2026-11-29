@@ -945,6 +945,39 @@ fn add_eqs_idempotent_for_already_implied_eq() {
     );
 }
 
+/// The free unifier sorts an application by its result sort alone, so it
+/// binds `n:Nat` to the open sum `m:Msg %+ %1`, whose operand is not a
+/// natural number. Such a request goes to the backend whole, as the
+/// backend's own factoring sends it, and the free unifier's binding is not
+/// the answer. A theory that passes the "Nat Sorts" wellformedness check
+/// never has such a sum.
+#[test]
+fn add_eqs_sends_an_open_natural_sum_to_the_backend() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    use tamarin_term::function_symbols::{nat_one_sym, AcSym, FunSym};
+    use tamarin_term::term::{f_app_ac, Term};
+    use tamarin_term::vterm::Lit;
+    let n = LVar::new("n", LSort::Nat, 1);
+    let m = LVar::new("m", LSort::Msg, 2);
+    let one: LNTerm = Term::App(FunSym::NoEq(nat_one_sym()), Vec::new().into());
+    let sum = f_app_ac(AcSym::NatPlus, vec![Term::Lit(Lit::Var(m)), one]);
+    let eq = tamarin_term::rewriting::Equal {
+        lhs: Term::Lit(Lit::Var(n)),
+        rhs: sum.clone(),
+    };
+    let (free, residual) =
+        tamarin_term::unification::unify_lnterm_factored(vec![eq.clone()]).unwrap();
+    assert!(residual.is_empty());
+    assert_eq!(free.image_of(&n), Some(&sum));
+    let sig = tamarin_term::maude_sig::nat_maude_sig();
+    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let mut store = EquationStore::empty();
+    store.add_eqs(&h, &[eq]).expect("add_eqs");
+    assert_ne!(store.subst.image_of(&n), Some(&sum), "{store:?}");
+}
+
 /// `add_eqs` with an unsatisfiable input marks the store false.
 ///
 /// Constructor mismatch (pair vs pk) is unsatisfiable in non-AC.
