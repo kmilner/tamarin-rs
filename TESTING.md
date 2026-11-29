@@ -1121,6 +1121,8 @@ reference path whose output is byte-identical):
 | `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally |
 | `TAM_DBG_VARIANTS=1` | every variant family as handed to the caller, one member per line, and the native solver that proposed it; compare the two backends' dumps to find a family listed differently |
 | `TAM_DBG_UNIFY=1` | every unification request with its answers as handed to the caller, on either backend |
+| `TAM_DBG_UNIFY_CHECK=1` | proved-only: every unification request on which the check of native's family of unifiers did not accept it, with the reason (`TAM_MAUDE_CACHE_STATS=1` reports the first of a session); see "What Rust does with a unifier" |
+| `TAM_RS_NATIVE_REFERENCE=<ops>` | proved-only: answer the listed operations (comma separated `reduce`, `variants`, `unify`; `1` for all three) from the whole-command exports alone; `unify` answers every unification with the proved total unifier's family, without proposing native's family to the check |
 | `TAM_DBG_VARIANT_CHECK=1` | proved-only: every family submitted to the Lean variant certificate checker with its member count, its charge against the work bound, the verdict and the time |
 | `TAM_RS_VARIANT_CHECK_WORK=<n>` | proved-only: work bound of the variant certificate checker (default 65536, `0` for none); see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_WORK=<n>` | proved-only: work bound of one interruptible Lean search, in questions asked (default 16777216, `0` for none); see "Search budget" |
@@ -1380,6 +1382,51 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   `self_declined=` count the two, `spelled=` the requests of that path). In
   builds with debug assertions every such answer is compared with the answer of
   the path above.
+
+- **Native's family, certified.** The total unifier lists its family in its
+  own order and numbers its witnesses its own way, so a proof that rests on
+  an AC unification could print differently from the Maude backend's. On a
+  miss of the memo of answers proved-only therefore also lists the family
+  native lists for the request (`MaudeHandle::native_unifiers`: the Maude
+  backend's free unifier, the port of Maude's unification algorithm below on
+  the delayed equations, decoded and composed by that backend's code, and
+  where the port gives up the total unifier on them, named and composed as
+  native does). Where that family is the proved one, member for member,
+  nothing more is done. Otherwise its rows go to the contract export
+  `tamarin_lean_theory_unify_check` with the request of the total unifier,
+  and the family is the answer only if the export accepts it, which proves it
+  a complete, sound, domain-restricted family of unifiers of the request
+  (`theoryUnifyCheck_correct`); it then counts as proved, as the total
+  unifier's family does. Where it cannot be listed (`unavailable=`) or
+  written for the export (`unencodable=`), or the export refuses it
+  (`refused_shape=`, `refused_sort=`, `refused_unsound=`,
+  `refused_uncovered=`), finds its rows malformed or gives up, the proved
+  family answers. `TAM_MAUDE_CACHE_STATS=1` prints these counters on a
+  `[UNIFY_CHECK]` line, with `requests=`, `equal=`, `checked=`, `accepted=`,
+  `reused=` (verdicts taken from the session's store, kept by the words of
+  the request and of the rows) and the milliseconds spent listing native's
+  families and in the export, and reports the first refusal of the session
+  on stderr. A refusal would mean that native's factoring disagrees with the
+  proved unifier. Only an interruption of the export is an error: a
+  cancellation, or the work bound of "Search budget", which fails the
+  session. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
+
+  The export reads a member literally, as a substitution of the request's
+  variables, applied simultaneously and without renaming; the prover reads
+  the variables of a member's range as fresh. Rust writes the rows so that
+  the two readings agree (`lean_unification/whole/unify_check.rs`): every
+  request variable has a row under its own identifier and sort in the
+  request's packet, a variable the member leaves unbound as itself; every
+  variable of a range gets an identifier above all of the request's; a member
+  whose range names a request variable, or whose domain has a variable
+  outside the request, is not written at all; and the family used is the one
+  the rows read back to, which must be the family proposed. The tests
+  `unify_check::tests::*` and `certified_unifiers::*` (in
+  `maude_proc_tests.rs`) hold the rows, the verdicts, the fallbacks and the
+  interruption of the export to that, and
+  `proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers`
+  (`tamarin-prover/tests/lean_unification.rs`) compares a whole proof with
+  Maude's.
 
 On the native backend the delayed AC and C equations of a request, which the
 Maude backend sends to Maude, go to `tamarin_lean_theory_maude_unify`, the

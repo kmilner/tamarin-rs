@@ -360,6 +360,59 @@ fn native_prints_what_maude_prints_on_xor_and_bilinear_protocols() {
     }
 }
 
+/// On proved-only, the family of unifiers native lists for a request (the
+/// port of Maude's unification algorithm on the delayed equations, decoded
+/// and composed by the Maude backend's code) is used where the contract
+/// export `tamarin_theory_unify_check` accepts it as a complete set of
+/// unifiers, and the proved unifier's family otherwise. On an xor protocol
+/// whose proofs on proved-only differed from Maude's only by the order of
+/// that unifier's family, proved-only prints what the Maude backend prints,
+/// and the export accepts every family it is asked about. With
+/// `TAM_RS_NATIVE_REFERENCE=unify` proved-only answers with the proved
+/// unifier's family alone, as before, and its proof differs.
+#[test]
+fn proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers() {
+    if !common::maude_available() {
+        return;
+    }
+    let example = "features/xor/CRxor.spthy";
+    let (reference, _) = run_corpus(example, "maude", &["--prove"]);
+    assert!(
+        reference.contains("alive (all-traces): verified"),
+        "{reference}"
+    );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tamarin-prover/examples")
+        .join(example);
+    let (stdout, stderr) = run_model_with(
+        &path,
+        "proved-only",
+        &["--prove"],
+        &[("TAM_MAUDE_CACHE_STATS", "1")],
+    );
+    assert_parity(Parity::Output, &stdout, &reference, example);
+    let count = |key: &str| {
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("[UNIFY_CHECK] "))
+            .flat_map(|line| line.split(' '))
+            .filter_map(|cell| cell.split_once('='))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, count)| count.parse::<u64>().unwrap())
+            .sum::<u64>()
+    };
+    assert!(count("accepted") > 0, "{stderr}");
+    assert_eq!(count("accepted"), count("checked"), "{stderr}");
+    assert!(!stderr.contains("[UNIFY_CHECK] warning"), "{stderr}");
+    let (alone, _) = run_model_with(
+        &path,
+        "proved-only",
+        &["--prove"],
+        &[("TAM_RS_NATIVE_REFERENCE", "unify")],
+    );
+    assert_ne!(comparable_proof(&alone), comparable_proof(&reference));
+}
+
 /// On native and proved-only, a `get variants` command the Maude backend
 /// sends to Maude goes to the contract export of Maude's listings, whose
 /// family is decoded by that backend's code and used without the certificate

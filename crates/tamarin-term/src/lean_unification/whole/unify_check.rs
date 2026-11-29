@@ -1,0 +1,397 @@
+//! The check of a proposed family of unifiers (`tamarin_theory_unify_check`):
+//! a family that Rust computed for a request of the total unifier is a
+//! complete, sound, domain-restricted set of unifiers of that request when
+//! the export accepts its rows (`theoryUnifyCheck_correct`).
+//!
+//! # What the rows say, and what the prover reads
+//!
+//! The export reads a member literally: each request variable listed in it
+//! goes to the term of its row, simultaneously, every variable of a term is
+//! the variable of its identifier, and nothing is renamed. The prover reads a
+//! member of a unification answer ([`Substitutions`]) as a fresh
+//! substitution: a request variable outside its domain stays itself, and the
+//! variables of its range are fresh, in the member and apart from the
+//! request, whatever their names. The two readings agree on the rows
+//! [`propose`] writes, because it writes them so that
+//!
+//! * every variable of the request has a row, under its identifier and sort
+//!   in the request's packet, in the packet's order: its image where the
+//!   member binds it, and the variable itself (`x ↦ x`) where it does not;
+//! * every variable of a range gets an identifier above all of the request's
+//!   (the identifiers from the packet's number of variables on, one per
+//!   variable of the member), so no variable of a range is read as a
+//!   variable of the request. A member whose range names a variable of the
+//!   request, or whose domain has a variable outside the request, is not
+//!   written at all: the prover would read the first as fresh and the
+//!   export as that variable, and the export says nothing of the second;
+//! * the family the caller then uses is the one the rows read back to
+//!   ([`Proposal::family`]): the rows are read back, each row `x ↦ x` as no
+//!   binding and each identifier above the request's as the variable of the
+//!   member it was written for, and a family that does not read back to
+//!   itself is not proposed.
+//!
+//! So an accepted proposal is, read as the prover reads it, a complete set of
+//! unifiers of the request: a renaming of the fresh variables of a member
+//! changes no instance.
+use super::total::{reply_words, rows_of, UnifyReplies};
+use super::Packet;
+use crate::function_symbols::FunSym;
+use crate::lean_unification::{
+    initialize, sort_word, Error, MatchRows, Substitutions, Theory, Watch, WordSlice, LEAN_THREAD,
+};
+use crate::lterm::{LNTerm, LVar};
+use crate::maude_types::sort_of_name;
+use crate::rewriting::Equal;
+use crate::term::Term;
+use crate::vterm::Lit;
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
+use tamarin_algebra_sys::tamarin_lean_theory_unify_check;
+
+/// What the check made of a proposed family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnifyCheck {
+    /// The family is a complete set of unifiers of the request.
+    Accepted,
+    /// Refused, with no guarantee: `reason` 1 the rows of member `member` do
+    /// not name the request's variables as member 0 does, 2 a term of member
+    /// `member` has no sort at or below its variable's, 3 member `member` is
+    /// no unifier, 4 member `member` of the total unifier's family is an
+    /// instance of no proposed member.
+    Refused { reason: u64, member: u64 },
+    /// The export did not read the request or the rows.
+    Malformed,
+    /// The export gave up. Its statement allows it; it never does.
+    GaveUp,
+}
+
+/// A family of unifiers written as the rows of the check for one request.
+pub(crate) struct Proposal {
+    packet: Packet,
+    /// For each member an empty row, then a row `[id, sort, tokens…]` for
+    /// each variable of the request, in the packet's order.
+    rows: Vec<Vec<u64>>,
+    /// The family the rows read back to, which is the family proposed.
+    family: Substitutions,
+}
+
+/// The rows of `family` for the request `eqs` of the total unifier, or `None`
+/// where the family cannot be written so that the export and the prover read
+/// it alike (see the module documentation), or the request is outside the
+/// theory.
+pub(crate) fn propose(
+    theory: &Arc<Theory>,
+    eqs: &[Equal<LNTerm>],
+    family: &Substitutions,
+) -> Result<Option<Proposal>, Error> {
+    let Some(packet) = Packet::encode_total(theory, eqs.iter().flat_map(|e| [&e.lhs, &e.rhs]))?
+    else {
+        return Ok(None);
+    };
+    let mut rows = Vec::with_capacity(family.len() * (packet.variables.len() + 1));
+    let mut witnesses = Vec::with_capacity(family.len());
+    for member in family {
+        tamarin_utils::cancellation::check().map_err(|_| Error::Cancelled)?;
+        let Some(names) = write_member(&packet, theory, member, &mut rows) else {
+            return Ok(None);
+        };
+        witnesses.push(names);
+    }
+    // The family proposed is the one the rows read back to, and it is
+    // proposed only if that is the family the caller computed.
+    let Some(family) = read_family(&packet, &rows, &witnesses)?.filter(|read| read == family)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Proposal {
+        packet,
+        rows,
+        family,
+    }))
+}
+
+/// Append the rows of `member` and return the variables of its range by
+/// their identifiers above the request's, or `None` where it cannot be
+/// written.
+fn write_member(
+    packet: &Packet,
+    theory: &Theory,
+    member: &[(LVar, LNTerm)],
+    rows: &mut Vec<Vec<u64>>,
+) -> Option<Vec<LVar>> {
+    // A binding of a variable outside the request is about nothing the
+    // export sees.
+    if member
+        .iter()
+        .any(|(v, _)| packet.variables.id(*v).is_none())
+    {
+        return None;
+    }
+    let first = packet.variables.len() as u64;
+    let mut witnesses: Vec<LVar> = Vec::new();
+    let mut ids: FxHashMap<LVar, u64> = FxHashMap::default();
+    rows.push(Vec::new());
+    for (id, x) in packet.variables.values().iter().enumerate() {
+        let mut row = vec![id as u64, sort_word(x.sort)];
+        match member.iter().find(|(v, _)| v == x) {
+            None => row.extend([0, id as u64, sort_word(x.sort)]),
+            Some((_, image)) => {
+                let mut witness = |v: LVar| {
+                    if packet.variables.id(v).is_some() {
+                        // The prover would read it as fresh, the export as
+                        // the request's variable.
+                        return None;
+                    }
+                    Some(*ids.entry(v).or_insert_with(|| {
+                        witnesses.push(v);
+                        first + witnesses.len() as u64 - 1
+                    }))
+                };
+                write_term(packet, theory, image, &mut witness, &mut row)?;
+            }
+        }
+        rows.push(row);
+    }
+    Some(witnesses)
+}
+
+/// Append the postfix tokens `[kind, id, aux]` of `t`: a variable as
+/// `0, variable(v), sort`, a name as `1, id, sort`, an application as its
+/// arguments and then `kind, id, arity`, a product modulo AC as nested binary
+/// products.
+fn write_term(
+    packet: &Packet,
+    theory: &Theory,
+    t: &LNTerm,
+    variable: &mut impl FnMut(LVar) -> Option<u64>,
+    out: &mut Vec<u64>,
+) -> Option<()> {
+    match t {
+        Term::Lit(Lit::Var(v)) => {
+            if !theory.declares_sort(v.sort) {
+                return None;
+            }
+            out.extend([0, variable(*v)?, sort_word(v.sort)]);
+        }
+        Term::Lit(Lit::Con(n)) => {
+            out.extend([1, packet.names.id(*n)?, sort_word(sort_of_name(n))]);
+        }
+        Term::App(f, args) => {
+            let (kind, id) = theory.encode(*f, args.len())?;
+            match f {
+                FunSym::Ac(_) => {
+                    let (head, rest) = args.split_first()?;
+                    write_term(packet, theory, head, variable, out)?;
+                    for arg in rest {
+                        write_term(packet, theory, arg, variable, out)?;
+                        out.extend([kind, id, 2]);
+                    }
+                }
+                _ => {
+                    for arg in args.iter() {
+                        write_term(packet, theory, arg, variable, out)?;
+                    }
+                    out.extend([kind, id, args.len() as u64]);
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// The family the rows of [`propose`] read back to: the rows of each member,
+/// a row `x ↦ x` as no binding, an identifier above the request's as the
+/// variable of `witnesses` it was written for, each member's bindings in the
+/// order of their variables. `None` for rows that are not such rows.
+fn read_family(
+    packet: &Packet,
+    rows: &[Vec<u64>],
+    witnesses: &[Vec<LVar>],
+) -> Result<Option<Substitutions>, Error> {
+    let theory = packet.theory()?;
+    let first = packet.variables.len() as u64;
+    let mut family: Substitutions = Vec::with_capacity(witnesses.len());
+    for row in rows {
+        tamarin_utils::cancellation::check().map_err(|_| Error::Cancelled)?;
+        let [id, s, tokens @ ..] = row.as_slice() else {
+            if !row.is_empty() {
+                return Ok(None);
+            }
+            family.push(Vec::new());
+            continue;
+        };
+        let at = family.len().wrapping_sub(1);
+        let (Some(member), Some(names)) = (family.last_mut(), witnesses.get(at)) else {
+            return Ok(None);
+        };
+        let Some(x) = packet
+            .variables
+            .get(*id)
+            .filter(|x| sort_word(x.sort) == *s)
+        else {
+            return Ok(None);
+        };
+        let read = packet.read_image(tokens, theory.nat(), |kind, v, aux| {
+            let var = match v.checked_sub(first) {
+                None => packet.input_variable(kind, v, aux)?,
+                Some(at) => *names.get(at as usize).ok_or(Error::InvalidVariable(v))?,
+            };
+            if kind == 0 && sort_word(var.sort) == aux {
+                Ok(var)
+            } else {
+                Err(Error::InvalidVariable(v))
+            }
+        });
+        let image = match read {
+            Ok((image, _)) => image,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(None),
+        };
+        if image != Term::Lit(Lit::Var(x)) {
+            member.push((x, image));
+        }
+    }
+    for member in &mut family {
+        member.sort_unstable_by_key(|(v, _)| *v);
+    }
+    Ok(Some(family))
+}
+
+impl Proposal {
+    /// The family the rows read back to: the family proposed.
+    pub(crate) fn family(&self) -> &Substitutions {
+        &self.family
+    }
+
+    pub(crate) fn into_family(self) -> Substitutions {
+        self.family
+    }
+
+    /// Hints for the check: for each member of `proved`, the family of the
+    /// total unifier in its order, the proposed member to try first. That is
+    /// the member at the same place if it has the same shape (every variable
+    /// written as one variable of its sort), else the first member of that
+    /// shape, else the member at the same place. Hints only order the
+    /// export's search.
+    pub(crate) fn hints(&self, proved: &Substitutions) -> Result<Vec<u64>, Error> {
+        let theory = self.packet.theory()?;
+        let mut shapes: Vec<Vec<u64>> = Vec::with_capacity(self.family.len());
+        for row in &self.rows {
+            match row.as_slice() {
+                [] => shapes.push(Vec::new()),
+                [_, s, tokens @ ..] => {
+                    let shape = shapes.last_mut().ok_or(Error::InvalidStatus(255))?;
+                    shape.push(*s);
+                    for &[kind, id, aux] in tokens.as_chunks::<3>().0 {
+                        shape.extend([kind, if kind == 0 { 0 } else { id }, aux]);
+                    }
+                }
+                _ => return Err(Error::InvalidStatus(255)),
+            }
+        }
+        let mut hints = Vec::with_capacity(proved.len());
+        for (at, member) in proved.iter().enumerate() {
+            let mut shape = Vec::new();
+            let mut written = true;
+            for x in self.packet.variables.values() {
+                shape.push(sort_word(x.sort));
+                let image = member.iter().find(|(v, _)| v == x).map(|(_, t)| t);
+                written &= match image {
+                    None => {
+                        shape.extend([0, 0, sort_word(x.sort)]);
+                        true
+                    }
+                    Some(t) => {
+                        write_term(&self.packet, theory, t, &mut |_| Some(0), &mut shape).is_some()
+                    }
+                };
+            }
+            let same = |j: usize| written && shapes.get(j) == Some(&shape);
+            let hint = if same(at) {
+                at
+            } else {
+                (0..shapes.len()).find(|&j| same(j)).unwrap_or(at)
+            };
+            hints.push(hint as u64);
+        }
+        Ok(hints)
+    }
+
+    /// Run the check with `hints`, or take its verdict from `replies`, and
+    /// say which. The export stops, with [`Error::Cancelled`] or
+    /// [`Error::SearchBudget`], when the request is cancelled or the check
+    /// takes more than `work` steps (zero for no bound).
+    pub(crate) fn check(
+        &self,
+        hints: &[u64],
+        replies: Option<&UnifyReplies>,
+        work: u64,
+    ) -> Result<(UnifyCheck, bool), Error> {
+        // The verdict is a function of the request and the rows: the hints
+        // only order the search.
+        let key = match replies {
+            Some(memo) => {
+                let mut words = self.packet.request_words()?.into_vec();
+                words.push(self.rows.len() as u64);
+                for row in &self.rows {
+                    words.push(row.len() as u64);
+                    words.extend(row);
+                }
+                let words = words.into_boxed_slice();
+                if let Some(verdict) = memo.check(&words) {
+                    return Ok((verdict, true));
+                }
+                Some((memo, words))
+            }
+            None => None,
+        };
+        let theory = self.packet.theory()?;
+        initialize()?;
+        let rows = self.packet.rows();
+        let family: Vec<_> = self.rows.iter().map(|r| WordSlice::new(r)).collect();
+        let mut watch = Watch::new("unifier check", work);
+        let words = LEAN_THREAD.with(|_| {
+            // SAFETY: the shim copies every slice, which outlives the call,
+            // and writes the watch, which outlives it too. MatchRows owns the
+            // single output reference and releases it on every exit.
+            let raw = unsafe {
+                tamarin_lean_theory_unify_check(
+                    theory.flags(),
+                    WordSlice::new(theory.free()),
+                    theory.ac(),
+                    rows.as_ptr(),
+                    rows.len(),
+                    WordSlice::new(&self.packet.equations),
+                    family.as_ptr(),
+                    family.len(),
+                    WordSlice::new(hints),
+                    watch.raw(),
+                )
+            };
+            // A stopped call returned no reply.
+            watch.finish()?;
+            reply_words(&MatchRows::new(raw)?)
+        })?;
+        let verdict = match rows_of(&words).next() {
+            Some(Some([1])) => UnifyCheck::Accepted,
+            Some(Some(&[2, reason, member])) => UnifyCheck::Refused { reason, member },
+            Some(Some([0])) => UnifyCheck::Malformed,
+            Some(Some([3])) => UnifyCheck::GaveUp,
+            _ => return Err(Error::InvalidStatus(255)),
+        };
+        if let Some((memo, words)) = key {
+            memo.store_check(words, verdict);
+        }
+        Ok((verdict, false))
+    }
+
+    /// The rows written for the check.
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> &[Vec<u64>] {
+        &self.rows
+    }
+}
+
+#[cfg(test)]
+#[path = "unify_check_tests.rs"]
+mod tests;

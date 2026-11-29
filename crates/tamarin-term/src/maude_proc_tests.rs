@@ -2542,3 +2542,153 @@ fn a_cancelled_job_gets_no_cached_reply() {
     assert!(matches!(handle.reduce(&term), Err(MaudeError::Cancelled)));
     assert!(matches!(handle.variants(&term), Err(MaudeError::Cancelled)));
 }
+
+/// Proved-only proposes the family native lists for a unification request
+/// to the contract export `tamarin_theory_unify_check`, and answers with it
+/// where the export accepts it, as a proved answer; where the export refuses
+/// it, or it cannot be written for the export, the proved unifier's family
+/// answers, and the session goes on.
+#[cfg(feature = "lean-unification")]
+mod certified_unifiers {
+    use super::*;
+    use crate::algebra_provenance::{Command, Origin};
+    use crate::function_symbols::AcSym;
+    use crate::lean_unification::Substitutions;
+    use crate::lterm::HasFrees;
+    use crate::term::{f_app_ac, Term};
+
+    fn var(name: &'static str, sort: LSort) -> LNTerm {
+        Term::Lit(Lit::Var(LVar::new(name, sort, 0)))
+    }
+
+    /// `a + b =? c + d` with `a, b : Fresh` and `c, d : Msg`: Maude lists two
+    /// unifiers, in another order and with other witnesses than the proved
+    /// unifier.
+    fn sums() -> Vec<Equal<LNTerm>> {
+        let xor = |l, r| f_app_ac(AcSym::Xor, vec![l, r]);
+        vec![Equal::new(
+            xor(var("a", LSort::Fresh), var("b", LSort::Fresh)),
+            xor(var("c", LSort::Msg), var("d", LSort::Msg)),
+        )]
+    }
+
+    fn start(backend: AlgebraBackend) -> MaudeHandle {
+        MaudeHandle::start_with_backend(
+            "/nonexistent/maude",
+            crate::maude_sig::xor_maude_sig(),
+            backend,
+        )
+        .unwrap()
+    }
+
+    /// Proved-only with native's family replaced by `tamper` before the check.
+    fn tampered(tamper: fn(&mut Substitutions)) -> MaudeHandle {
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_unify_reference(false, Some(tamper));
+        h
+    }
+
+    /// The proved unifier's family alone, as `TAM_RS_NATIVE_REFERENCE=unify`.
+    fn proved(eqs: &[Equal<LNTerm>]) -> Substitutions {
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_unify_reference(true, None);
+        let family = h.unify(eqs).unwrap();
+        assert_eq!(counts(&h)[0], 0, "the check is not asked");
+        family
+    }
+
+    /// Requests, equal, unavailable, unencodable, checked, accepted, refused
+    /// for reasons 1 to 4, malformed and gave up.
+    fn counts(h: &MaudeHandle) -> [u64; 12] {
+        let u = &h.caches.stats.unify_check;
+        [
+            &u.requests,
+            &u.equal,
+            &u.unavailable,
+            &u.unencodable,
+            &u.checked,
+            &u.accepted,
+            &u.refused[0],
+            &u.refused[1],
+            &u.refused[2],
+            &u.refused[3],
+            &u.malformed,
+            &u.gave_up,
+        ]
+        .map(|n| n.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn proved_only_answers_with_natives_family_once_the_check_accepts_it() {
+        let eqs = sums();
+        let native = start(AlgebraBackend::Native).unify(&eqs).unwrap();
+        let alone = proved(&eqs);
+        assert_ne!(native, alone, "the families differ, so the check runs");
+        let h = start(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.unify(&eqs).unwrap(), native);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]);
+        // An accepted family is a proved answer, and the memo of answers
+        // keeps it.
+        assert_eq!(h.provenance().fresh(Command::Unify, Origin::Proved), 1);
+        assert_eq!(h.unify(&eqs).unwrap(), native);
+        assert_eq!(h.provenance().cached(Command::Unify, Origin::Proved), 1);
+        assert_eq!(counts(&h)[0], 1);
+        // The verdict is kept by the words of the request and the rows: the
+        // same request under other names takes it from the store.
+        let renamed: Vec<_> = eqs
+            .iter()
+            .map(|eq| {
+                let rename = |t: &LNTerm| {
+                    t.clone()
+                        .map_free_monotone(&mut |v: LVar| LVar::new(v.name, v.sort, 5))
+                };
+                Equal::new(rename(&eq.lhs), rename(&eq.rhs))
+            })
+            .collect();
+        let again = h.unify(&renamed).unwrap();
+        assert_eq!(
+            again,
+            start(AlgebraBackend::Native).unify(&renamed).unwrap()
+        );
+        assert_eq!(h.caches.stats.unify_check.reused.load(Ordering::Relaxed), 1);
+        h.check_backend_status().unwrap();
+    }
+
+    /// A family the check refuses, here native's without its second member
+    /// or without any, is not used: the proved unifier's family answers, the
+    /// refusal is counted by its reason, and the session goes on.
+    #[test]
+    fn a_refused_family_falls_back_to_the_proved_unifiers() {
+        let eqs = sums();
+        let alone = proved(&eqs);
+        let h = tampered(|family| family.truncate(1));
+        assert_eq!(h.unify(&eqs).unwrap(), alone);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(h.provenance().fresh(Command::Unify, Origin::Proved), 1);
+        h.check_backend_status().unwrap();
+        let h = tampered(Vec::clear);
+        assert_eq!(h.unify(&eqs).unwrap(), alone);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
+        // A member that sends a variable of the request to another one is
+        // not written for the check: the prover would read that variable as
+        // fresh, and the export as the request's.
+        let h = tampered(|family| {
+            let (shared, _) = family[0][0];
+            family[0][1].1 = Term::Lit(Lit::Var(shared));
+        });
+        assert_eq!(h.unify(&eqs).unwrap(), alone);
+        assert_eq!(counts(&h), [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        h.check_backend_status().unwrap();
+    }
+
+    /// A request the free unifier solves alone has the same family on both
+    /// routes, so nothing is checked.
+    #[test]
+    fn a_family_that_is_the_proved_one_is_not_checked() {
+        let x = var("x", LSort::Msg);
+        let eqs = vec![Equal::new(x, crate::lterm::pub_term("p"))];
+        let h = start(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.unify(&eqs).unwrap(), proved(&eqs));
+        assert_eq!(counts(&h), [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}

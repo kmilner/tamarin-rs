@@ -44,6 +44,10 @@ pub struct UnifyReplies {
     /// The tables of the naming export for the proposals of the algebra
     /// library, or `None` where it proposed none the export took.
     self_names: std::sync::Mutex<FxHashMap<Box<[u64]>, Option<std::sync::Arc<[u64]>>>>,
+    /// The verdicts of the check of a proposed family of unifiers, keyed by
+    /// the words of the request followed by the rows of the family, which
+    /// are all the verdict depends on.
+    checks: std::sync::Mutex<FxHashMap<Box<[u64]>, super::unify_check::UnifyCheck>>,
 }
 
 /// The requests of the naming export [`UnifyReplies`] keeps the tables of.
@@ -62,6 +66,21 @@ impl UnifyReplies {
     /// The stored existence replies.
     pub(crate) fn existence_replies(&self) -> usize {
         self.exists.lock().unwrap().len()
+    }
+
+    /// The stored verdict of the check on `words`.
+    pub(super) fn check(&self, words: &[u64]) -> Option<super::unify_check::UnifyCheck> {
+        self.checks.lock().unwrap().get(words).copied()
+    }
+
+    /// Keep the verdict of the check on `words`. The store is emptied when
+    /// it holds [`NAMING_MEMO`] verdicts.
+    pub(super) fn store_check(&self, words: Box<[u64]>, verdict: super::unify_check::UnifyCheck) {
+        let mut checks = self.checks.lock().unwrap();
+        if checks.len() >= NAMING_MEMO {
+            checks.clear();
+        }
+        checks.insert(words, verdict);
     }
 }
 
@@ -1224,7 +1243,7 @@ impl Packet {
     /// The term of a row of postfix tokens `[kind, id, aux]` and its sort.
     /// `variable` reads a variable token: kind 0 names a variable by `id`
     /// with the sort `aux`, and the naming export writes kinds 5 to 9.
-    fn read_image(
+    pub(super) fn read_image(
         &self,
         tokens: &[u64],
         nat: bool,
@@ -1295,7 +1314,7 @@ impl Packet {
     }
 
     /// The variable of the request that a token of kind 0 names.
-    fn input_variable(&self, kind: u64, id: u64, aux: u64) -> Result<LVar, Error> {
+    pub(super) fn input_variable(&self, kind: u64, id: u64, aux: u64) -> Result<LVar, Error> {
         let sort = sort(aux)?;
         self.variables
             .get(id)

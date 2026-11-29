@@ -336,6 +336,39 @@ struct MaudeCacheStats {
     maude_variants_gave_up: AtomicU64,
     maude_variants_refused: AtomicU64,
     maude_variants_declined: AtomicU64,
+    /// On proved-only, what became of native's families of unifiers.
+    #[cfg(feature = "lean-unification")]
+    unify_check: UnifyCheckStats,
+}
+
+/// On proved-only, the unification requests answered afresh (not from the
+/// memo of answers) and what became of the family native lists for each
+/// ([`MaudeHandle::certified_unifiers`]): it was the proved unifier's family
+/// (`equal`), it could not be listed (`unavailable`) or written for the check
+/// (`unencodable`), or the check ran (`checked`, of which `reused` took the
+/// verdict from the store of verdicts) and accepted it, refused it for one of
+/// four reasons, found the rows malformed or gave up. Also the time spent
+/// listing native's families and in the check, and whether a refusal was
+/// reported yet.
+#[cfg(feature = "lean-unification")]
+#[derive(Default)]
+struct UnifyCheckStats {
+    requests: AtomicU64,
+    equal: AtomicU64,
+    unavailable: AtomicU64,
+    unencodable: AtomicU64,
+    checked: AtomicU64,
+    reused: AtomicU64,
+    accepted: AtomicU64,
+    /// By the reason of the refusal: 1 the rows of a member name the
+    /// variables otherwise, 2 a term of the wrong sort, 3 not a unifier, 4 a
+    /// member of the total unifier's family not covered.
+    refused: [AtomicU64; 4],
+    malformed: AtomicU64,
+    gave_up: AtomicU64,
+    nanos_proposal: AtomicU64,
+    nanos_check: AtomicU64,
+    warned: std::sync::atomic::AtomicBool,
 }
 
 /// The memo caches for one theory session, shared (`Arc`) by the
@@ -654,6 +687,31 @@ impl Drop for SharedMaudeCaches {
                 count(&s.lean_unify_exists),
                 count(&s.lean_unify),
             );
+            #[cfg(feature = "lean-unification")]
+            {
+                let u = &s.unify_check;
+                if count(&u.requests) != 0 {
+                    let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
+                    eprintln!(
+                        "[UNIFY_CHECK] requests={} equal={} unavailable={} unencodable={} checked={} reused={} accepted={} refused_shape={} refused_sort={} refused_unsound={} refused_uncovered={} malformed={} gave_up={} ms_proposal={:.1} ms_check={:.1}",
+                        count(&u.requests),
+                        count(&u.equal),
+                        count(&u.unavailable),
+                        count(&u.unencodable),
+                        count(&u.checked),
+                        count(&u.reused),
+                        count(&u.accepted),
+                        count(&u.refused[0]),
+                        count(&u.refused[1]),
+                        count(&u.refused[2]),
+                        count(&u.refused[3]),
+                        count(&u.malformed),
+                        count(&u.gave_up),
+                        ms(&u.nanos_proposal),
+                        ms(&u.nanos_check),
+                    );
+                }
+            }
             for line in self.provenance.report() {
                 eprintln!("{line}");
             }
@@ -929,20 +987,24 @@ pub const UNCERTIFIED_TABLE: &str =
 
 /// `TAM_RS_NATIVE_REFERENCE` selects the operations proved-only answers from
 /// the whole-command exports alone, where it otherwise does more: `1` for
-/// both, `0` for neither, or a comma separated list of `reduce` and
-/// `variants`. `TAM_RS_NATIVE_REFERENCE_VARIANTS=1` adds `variants`.
+/// all three, `0` for none, or a comma separated list of `reduce`,
+/// `variants` and `unify`. `TAM_RS_NATIVE_REFERENCE_VARIANTS=1` adds
+/// `variants`.
 ///
-/// Unification and matching always use only their proved exports. `reduce`
-/// skips the normal-form shortcuts that every backend runs and the memo, and
-/// accepts the convergence premise for an uncertified table. `variants`
-/// takes the folding export as the only proposer in place of the Rust
-/// solvers. Its family goes through the certificate checker like one a
-/// Rust solver proposes.
+/// Matching always uses only its proved exports. `reduce` skips the
+/// normal-form shortcuts that every backend runs and the memo, and accepts
+/// the convergence premise for an uncertified table. `variants` takes the
+/// folding export as the only proposer in place of the Rust solvers. Its
+/// family goes through the certificate checker like one a Rust solver
+/// proposes. `unify` answers a unification with the total unifier's family
+/// alone, without proposing native's family to the check of
+/// [`MaudeHandle::certified_unifiers`].
 #[cfg(feature = "lean-unification")]
 #[derive(Debug, Clone, Copy)]
 struct Reference {
     reduce: bool,
     variants: bool,
+    unify: bool,
     /// The work bound of the variant certificate checker. See
     /// [`VARIANT_CHECK_WORK`].
     variant_check_work: u64,
@@ -971,6 +1033,10 @@ struct Reference {
     /// Whether the contract export of Maude's listings is asked first.
     #[cfg(test)]
     proved_maude_variants: bool,
+    /// Replaces the family of unifiers native lists before proved-only
+    /// proposes it to the check.
+    #[cfg(test)]
+    tamper_unifiers: Option<fn(&mut crate::lean_unification::Substitutions)>,
 }
 
 #[cfg(feature = "lean-unification")]
@@ -979,6 +1045,7 @@ impl Default for Reference {
         Self {
             reduce: false,
             variants: false,
+            unify: false,
             variant_check_work: VARIANT_CHECK_WORK_DEFAULT,
             variant_check_search: VARIANT_CHECK_SEARCH_DEFAULT,
             search_work: SEARCH_WORK_DEFAULT,
@@ -991,6 +1058,8 @@ impl Default for Reference {
             tamper_maude_variants: None,
             #[cfg(test)]
             proved_maude_variants: true,
+            #[cfg(test)]
+            tamper_unifiers: None,
         }
     }
 }
@@ -1155,6 +1224,7 @@ impl Reference {
                 selected = Self {
                     reduce: true,
                     variants: true,
+                    unify: true,
                     ..Self::default()
                 };
             } else {
@@ -1165,6 +1235,7 @@ impl Reference {
                     match operation {
                         "reduce" => selected.reduce = true,
                         "variants" => selected.variants = true,
+                        "unify" => selected.unify = true,
                         _ => {
                             return Err(MaudeError::Other(format!(
                                 "TAM_RS_NATIVE_REFERENCE: unknown operation {operation:?}"
@@ -2216,14 +2287,29 @@ impl MaudeHandle {
         self.backend
     }
 
-    /// Normalize and list variants through the whole-command exports alone, or not.
+    /// Normalize, list variants and unify through the whole-command exports
+    /// alone, or not.
     #[cfg(all(test, feature = "lean-unification"))]
     pub(crate) fn set_reference(&mut self, all: bool) {
         self.reference = Reference {
             reduce: all,
             variants: all,
+            unify: all,
             ..Reference::default()
         };
+    }
+
+    /// Answer unifications with the total unifier's family alone (`true`),
+    /// as `TAM_RS_NATIVE_REFERENCE=unify` does, or propose native's family
+    /// to the check first, after `tamper` has replaced it.
+    #[cfg(all(test, feature = "lean-unification"))]
+    pub(crate) fn set_unify_reference(
+        &mut self,
+        alone: bool,
+        tamper: Option<fn(&mut crate::lean_unification::Substitutions)>,
+    ) {
+        self.reference.unify = alone;
+        self.reference.tamper_unifiers = tamper;
     }
 
     /// Check proposed families with the work bound `work` (zero for none),
@@ -3294,7 +3380,7 @@ impl MaudeHandle {
                 } else {
                     None
                 };
-                match own {
+                let proved = match own {
                     Some(mut own) => {
                         // The Maude backend lists a unifier in the order of
                         // its variables.
@@ -3317,6 +3403,11 @@ impl MaudeHandle {
                         spelled.fetch_add(1, Ordering::Relaxed);
                         self.spelled_as_maude(eqs, &family)?
                     }
+                };
+                if self.reference.unify {
+                    proved
+                } else {
+                    self.certified_unifiers(theory, eqs, &rows, proved)?
                 }
             }
         };
@@ -3388,6 +3479,245 @@ impl MaudeHandle {
                     .named(None, self.shared_replies())
                     .map_err(|e| self.lean_error(e))
             }
+        }
+    }
+
+    /// The answer of proved-only to `eqs`, whose conjunction of algebraic
+    /// terms is `request`, given the family `proved` of the proved total
+    /// unifier: the family native lists for `eqs`
+    /// ([`Self::native_unifiers`]) where the contract export
+    /// `tamarin_theory_unify_check` certifies it, and `proved` otherwise.
+    ///
+    /// Native's family is Maude's unifiers in Maude's order wherever the port
+    /// of Maude's algorithm answers, so with it proved-only prints what the
+    /// Maude backend prints. It is listed by unproved Rust (the Maude
+    /// backend's factoring and composition) around the port, and is used only
+    /// when the export accepts it, which proves it a complete, sound,
+    /// domain-restricted set of unifiers of `request` (`theoryUnifyCheck_correct`).
+    /// The rows sent are read back to the family used
+    /// ([`crate::lean_unification::Proposal`] says how they are written so
+    /// that the export and the prover read them alike), so an accepted answer
+    /// is a proved one and counts as `proved` does.
+    ///
+    /// Where native's family is `proved` itself, nothing needs checking.
+    /// Where it cannot be listed or written, or the export refuses it, finds
+    /// its rows malformed or gives up, `proved` answers; a refusal on a real
+    /// request means native's factoring disagrees with the proved unifier and
+    /// is reported on stderr under `TAM_MAUDE_CACHE_STATS`, once per session.
+    /// Only an interruption of the check is an error: a cancellation, or the
+    /// work bound [`SEARCH_WORK`], which fails the session as every other
+    /// export's does.
+    #[cfg(feature = "lean-unification")]
+    fn certified_unifiers(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        eqs: &[Equal<LNTerm>],
+        request: &[Equal<LNTerm>],
+        proved: crate::lean_unification::Substitutions,
+    ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
+        use crate::lean_unification::UnifyCheck;
+        let stats = &self.caches.stats.unify_check;
+        let bump = |n: &AtomicU64| {
+            n.fetch_add(1, Ordering::Relaxed);
+        };
+        let add = |n: &AtomicU64, since: std::time::Instant| {
+            n.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        };
+        bump(&stats.requests);
+        let started = std::time::Instant::now();
+        let native = self.native_unifiers(theory, eqs);
+        add(&stats.nanos_proposal, started);
+        let Some(native) = native? else {
+            bump(&stats.unavailable);
+            return Ok(proved);
+        };
+        #[cfg(test)]
+        let native = {
+            let mut native = native;
+            if let Some(tamper) = self.reference.tamper_unifiers {
+                tamper(&mut native);
+            }
+            native
+        };
+        if native == proved {
+            bump(&stats.equal);
+            return Ok(proved);
+        }
+        let started = std::time::Instant::now();
+        let checked = self.check_unifiers(theory, request, &native, &proved);
+        add(&stats.nanos_check, started);
+        let Some((proposal, verdict, reused)) = checked.map_err(|e| self.lean_error(e))? else {
+            bump(&stats.unencodable);
+            return Ok(proved);
+        };
+        bump(&stats.checked);
+        if reused {
+            bump(&stats.reused);
+        }
+        let counter = match verdict {
+            UnifyCheck::Accepted => {
+                bump(&stats.accepted);
+                return Ok(proposal.into_family());
+            }
+            UnifyCheck::Refused { reason, .. } => match reason {
+                1..=4 => &stats.refused[reason as usize - 1],
+                _ => &stats.malformed,
+            },
+            UnifyCheck::Malformed => &stats.malformed,
+            UnifyCheck::GaveUp => &stats.gave_up,
+        };
+        bump(counter);
+        self.report_refusal(eqs, verdict, native.len(), proved.len());
+        Ok(proved)
+    }
+
+    /// The verdict of the check on `native` for `request`, the proposal it
+    /// was given and whether the verdict came from the session's store, or
+    /// `None` where `native` cannot be written for the check.
+    #[cfg(feature = "lean-unification")]
+    fn check_unifiers(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        request: &[Equal<LNTerm>],
+        native: &crate::lean_unification::Substitutions,
+        proved: &crate::lean_unification::Substitutions,
+    ) -> Result<
+        Option<(
+            crate::lean_unification::Proposal,
+            crate::lean_unification::UnifyCheck,
+            bool,
+        )>,
+        crate::lean_unification::Error,
+    > {
+        let Some(proposal) = crate::lean_unification::propose_unifiers(theory, request, native)?
+        else {
+            return Ok(None);
+        };
+        debug_assert_eq!(
+            proposal.family(),
+            native,
+            "the rows sent for {request:?} do not read back to the family proposed",
+        );
+        let hints = proposal.hints(proved)?;
+        let (verdict, reused) =
+            proposal.check(&hints, self.shared_replies(), self.reference.search_work)?;
+        Ok(Some((proposal, verdict, reused)))
+    }
+
+    /// Say on stderr, under `TAM_MAUDE_CACHE_STATS` and for the first
+    /// refusal of the session (under `TAM_DBG_UNIFY_CHECK`, for every one),
+    /// that the check did not accept native's family for `eqs`.
+    #[cfg(feature = "lean-unification")]
+    fn report_refusal(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        verdict: crate::lean_unification::UnifyCheck,
+        native: usize,
+        proved: usize,
+    ) {
+        use crate::lean_unification::UnifyCheck;
+        let every = tamarin_utils::env_gate!("TAM_DBG_UNIFY_CHECK");
+        if !every && !tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS") {
+            return;
+        }
+        let warned = &self.caches.stats.unify_check.warned;
+        if warned.swap(true, Ordering::Relaxed) && !every {
+            return;
+        }
+        let why = match verdict {
+            UnifyCheck::Refused { reason, member } => {
+                let text = match reason {
+                    1 => "its rows name the request's variables otherwise",
+                    2 => "a term has no sort at or below its variable's",
+                    3 => "it is no unifier",
+                    4 => "it covers no member of the proved family, at index",
+                    _ => "an unknown reason",
+                };
+                format!("refused, reason {reason}: member {member}: {text}")
+            }
+            UnifyCheck::Malformed => "malformed rows".to_owned(),
+            UnifyCheck::GaveUp => "the check gave up".to_owned(),
+            UnifyCheck::Accepted => return,
+        };
+        let request = eqs
+            .iter()
+            .map(|eq| format!("{} =? {}", eq.lhs, eq.rhs))
+            .collect::<Vec<_>>()
+            .join(" /\\ ");
+        eprintln!(
+            "[UNIFY_CHECK] warning: the proved check did not accept native's {native} unifiers \
+             ({why}); the proved unifier's {proved} answer instead: {request}"
+        );
+    }
+
+    /// The family native lists for `eqs` ([`Self::unify_with_maude`] on
+    /// native), for proved-only to propose: the Maude backend's free
+    /// unifier, the port of Maude's unification algorithm on the delayed
+    /// equations, decoded and composed with that backend's code, and where
+    /// the port gives up or cannot take them, the proved total unifier on
+    /// the delayed equations, named and composed as native names and
+    /// composes them. `None` where a step fails: only a cancellation is an
+    /// error, and nothing here fails the session.
+    #[cfg(feature = "lean-unification")]
+    fn native_unifiers(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        eqs: &[Equal<LNTerm>],
+    ) -> Result<Option<crate::lean_unification::Substitutions>, MaudeError> {
+        use crate::lean_unification::{unpack_conjunction, Conjunction, Error, PortReply};
+        let declined = |error: Error| match error {
+            Error::Cancelled => Err(MaudeError::Cancelled),
+            _ => Ok(None),
+        };
+        cancellation::check()?;
+        if eqs.is_empty() {
+            return Ok(Some(vec![Vec::new()]));
+        }
+        let Some((factored, residual)) = factor_unification(&self.sig, eqs) else {
+            return Ok(Some(Vec::new()));
+        };
+        if residual.is_empty() {
+            return Ok(Some(vec![free_composition(&factored)]));
+        }
+        let mut ctx = ConvCtx::new();
+        let sides = conj_eqs_mterms(&residual, &mut ctx);
+        let reply = crate::lean_unification::maude_unify(
+            theory,
+            self.maude_ranks(),
+            &sides,
+            MAUDE_PORT_FUEL,
+            self.reference.search_work,
+        );
+        match reply {
+            Ok(PortReply::Unifiers(msubsts)) => {
+                return match decode_unify_reply(&msubsts, &ctx, &factored) {
+                    Ok(family) => Ok(Some(family)),
+                    Err(MaudeError::Cancelled) => Err(MaudeError::Cancelled),
+                    Err(_) => Ok(None),
+                };
+            }
+            Ok(PortReply::GaveUp | PortReply::Unencodable) => {}
+            Err(error) => return declined(error),
+        }
+        let rows = match unpack_conjunction(theory, &residual) {
+            Ok(Conjunction::Clash) => return Ok(Some(Vec::new())),
+            Ok(Conjunction::Unsupported) => return Ok(None),
+            Ok(Conjunction::Rows(rows)) => rows,
+            Err(error) => return declined(error),
+        };
+        let family = match crate::lean_unification::total_unify(
+            theory,
+            &rows,
+            self.shared_replies(),
+            self.reference.search_work,
+        ) {
+            Ok((Some(family), _)) => family,
+            Ok((None, _)) => return Ok(None),
+            Err(error) => return declined(error),
+        };
+        match self.engine_named(&residual, &family) {
+            Ok((arms, _)) => Ok(Some(compose_residual_arms(arms, &factored))),
+            Err(error) => declined(error),
         }
     }
 
@@ -3486,10 +3816,7 @@ impl MaudeHandle {
             return Ok(Vec::new());
         };
         if residual_eqs.is_empty() {
-            // composeVFresh gives aliases shared fresh images, as expected by apply_eq_store.
-            let identity = crate::subst_vfresh::LNSubstVFresh::empty();
-            let composed = crate::subst_vfresh::compose_vfresh(&identity, &factored_m);
-            return Ok(vec![composed.to_list()]);
+            return Ok(vec![free_composition(&factored_m)]);
         }
         #[cfg(feature = "lean-unification")]
         if self.backend == AlgebraBackend::Native {
@@ -3620,9 +3947,31 @@ impl MaudeHandle {
         let family = family.ok_or_else(unsupported)?;
         let spelled = &self.caches.stats.lean_unify_spelled;
         spelled.fetch_add(1, Ordering::Relaxed);
+        let (arms, named) = self
+            .engine_named(residual, &family)
+            .map_err(|e| self.lean_error(e))?;
+        if !named {
+            self.bump_stats(|stats| stats.lean_unify_unspelled += 1);
+            let unspelled = &self.caches.stats.lean_unify_unspelled;
+            unspelled.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok((arms, reused))
+    }
+
+    /// The family of the proved unifier for the delayed equations `residual`
+    /// named as [`Self::unify_residuals_with_lean`] describes, and whether it
+    /// kept the names proposed for it (otherwise every witness has the
+    /// naming export's own name).
+    #[cfg(feature = "lean-unification")]
+    fn engine_named(
+        &self,
+        residual: &[Equal<LNTerm>],
+        family: &crate::lean_unification::Unifiers,
+    ) -> Result<(crate::lean_unification::Substitutions, bool), crate::lean_unification::Error>
+    {
         // Every variable of the request is a variable of the delayed
         // equations, and every one of its images is read.
-        let views = family.views(|_| true).map_err(|e| self.lean_error(e))?;
+        let views = family.views(|_| true)?;
         let mut targets = Vec::with_capacity(views.len());
         let mut expected = Vec::with_capacity(views.len());
         for view in &views {
@@ -3643,25 +3992,17 @@ impl MaudeHandle {
             expected.push(arm);
         }
         if targets.len() == views.len() {
-            let mut arms = family
-                .named(Some(&targets), self.shared_replies())
-                .map_err(|e| self.lean_error(e))?;
+            let mut arms = family.named(Some(&targets), self.shared_replies())?;
             for arm in &mut arms {
                 arm.sort_unstable_by_key(|(v, _)| *v);
             }
             // The names are only proposed: they are kept only if the export
             // took them, and the family read through them is the expected one.
             if arms == expected {
-                return Ok((arms, reused));
+                return Ok((arms, true));
             }
         }
-        self.bump_stats(|stats| stats.lean_unify_unspelled += 1);
-        let unspelled = &self.caches.stats.lean_unify_unspelled;
-        unspelled.fetch_add(1, Ordering::Relaxed);
-        let arms = family
-            .named(None, self.shared_replies())
-            .map_err(|e| self.lean_error(e))?;
-        Ok((arms, reused))
+        Ok((family.named(None, self.shared_replies())?, false))
     }
 
     fn unify_residuals_with_maude(
@@ -4820,6 +5161,17 @@ fn trace_variant_family(query: &LNTerm, family: &[Vec<(crate::lterm::LVar, LNTer
         text.push('\n');
     }
     eprint!("{text}");
+}
+
+/// The answer of the Maude backend to a request its free unifier solves
+/// alone, with the free unifier `factored`: the composition of the empty
+/// fresh substitution with it. `composeVFresh` gives aliases shared fresh
+/// images, as `apply_eq_store` expects.
+fn free_composition(
+    factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
+) -> Vec<(crate::lterm::LVar, LNTerm)> {
+    let identity = crate::subst_vfresh::LNSubstVFresh::empty();
+    crate::subst_vfresh::compose_vfresh(&identity, factored).to_list()
 }
 
 /// Convert residual witnesses into the caller's scope and compose with the
