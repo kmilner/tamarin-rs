@@ -950,7 +950,13 @@ proved-only, on one and eight workers, under a reduced
 
 The provenance tally (`[ALGEBRA_PROVENANCE]`, stderr) counts what the jobs
 asked, so its split between fresh and cached answers, and the requests of
-speculative jobs, vary with the number of workers and between runs.
+speculative jobs, vary with the number of workers and between runs. Its
+first line, `[ALGEBRA_PROVENANCE] solver (…)`, counts on every backend the
+algebra questions the constraint solver settled in trusted Rust without
+asking the backend (`unify free_mgu`, `contradiction`;
+`normal_form structural`; `source_match local`, `guard_match local`) and
+those it passed on (`sent_on`); the lines after it count only what reached
+the backend (README, "What is trusted").
 
 ### The "assumed convergent" line
 
@@ -1018,8 +1024,10 @@ the server by PID and ends in `INTERACTIVE_BACKEND_CHECK verdict=OK|FAIL`.
 
 ### Backend gate
 
-That proved-only answers correctly is proved. That it answers at all, and in
-reasonable time, is not, so `scripts/backend_gate.py` measures both against
+Every answer that reaches the proved-only backend is proved correct (the
+solver's own algebra in front of it is trusted Rust on every backend:
+README, "What is trusted"). That it answers at all, and in reasonable time,
+is not proved, so `scripts/backend_gate.py` measures both against
 the Maude backend of the same binary. It proves each theory of a list on
 Maude and on proved-only (`--processors=1 --derivcheck-timeout=30`), every prover
 process under its own memory cap and timeout, and fails when
@@ -1032,6 +1040,7 @@ process under its own memory cap and timeout, and fails when
 | `REF_FAIL` | Maude itself does not finish (`--allow-ref-failures` reports it as `REF_FAIL_OK` instead) |
 | `XPASS` | a pending theory now finishes within the limits: remove its line |
 | `STALE_EXCEPTION` | a listed verdict exception no longer differs: remove its line |
+| `PROOFS_UNCHECKED` | the binary's `--version` does not end its `tamarin-algebra` line in `proofs checked`: its build of tamarin-algebra skipped the Lean proofs and the export audit (`TAMARIN_ALGEBRA_SKIP_PROOFS`) or does not say. The gate stops before running anything; `--allow-unchecked-proofs` runs such a binary for local development |
 
 `XFAIL` (a pending theory that still fails) and `EXCEPTION` (a listed
 verdict difference, with exactly the listed verdicts) are reported and do not
@@ -1119,7 +1128,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_SIMP_NOOP_STATS=1` | Simplify no-op shortcut hit/miss counters to stderr |
 | `TAM_RS_CANON_TABLE_STATS=1` | canon-table cache hit/rebuild counters to stderr |
 | `TAM_RS_TRACE_STATE=1` | one `[STATE]` line per evaluated proof node and a `[PICK]` line per goal ranking, variable indices suppressed (compare with a locally instrumented Haskell build) |
-| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally, `[VARIANT_ROUTES]` and, on proved-only, `[UNIFY_CHECK]` |
+| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]` and, on proved-only, `[UNIFY_CHECK]` |
 | `TAM_DBG_MAUDE_IO=1` | maude: every command sent to Maude and its reply, cut to 200 characters (`=full` for all of it) |
 | `TAM_DBG_MAUDE_IO_FILTER=<text>` | limit that dump to commands that contain `<text>` (for example `unify`) |
 | `TAM_DBG_MAUDE_INTERRUPT=1` | maude: a line each time a parallel job interrupts a Maude exchange of a later job, with how long that exchange had run |
@@ -1505,7 +1514,7 @@ identifier. Both backends build the request, read the reply and keep the
 verdict for the session with the same code, under the same fuel and work
 bounds; the ranks, the module's equations and the encoding steer only the
 order and the names of the family, whose correctness statement holds for any
-of them, so no Rust shortcut decides a proved-only answer. A raw
+of them, so no Rust shortcut decides a proved-only family of variants. A raw
 proved-only session (`MaudeHandle::start_with_backend`, as the library's
 tests start one) does not ask the export on a table the certifier did not
 accept, where its family is complete only on the theory author's premise

@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """backend_gate.py — regression gate for the proved-only algebra backend.
 
-That the proved-only backend answers correctly is a theorem. That it
-answers at all, and how fast, is not, so this gate measures both against the
-Maude backend of the same binary. It proves every theory of a list on both
+Every answer that reaches the proved-only backend is proved correct, on
+the build's word that its Lean proofs were checked; the constraint solver's
+own algebra in front of the backend is trusted Rust on every backend
+(README, "What is trusted"). That proved-only answers at all, and how fast,
+is not proved, so this gate measures both against the Maude backend of the
+same binary. It refuses a binary whose `--version` does not say that its
+build of tamarin-algebra checked the proofs (PROOFS_UNCHECKED; override
+with --allow-unchecked-proofs for local development). It proves every theory of a list on both
 (`--algebra-backend=maude` and `=proved-only`), each prover process under its
 own memory cap and timeout, and fails when
 

@@ -82,15 +82,25 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
   port gives up, the proved total unifier answers. Matches and normal forms
   come from the proved matcher and normalizer. A variants query goes to a
   proved generator of Maude's `get variants` listing, whose family is
-  complete by its theorem and is used as it is. Where that export gives up
+  complete by its theorem and is used as it is. The theorem assumes that
+  the rewrite table is a canonical presentation of the theory: the
+  certifier establishes this for a table it accepts, and for any other
+  table it is the theory author's premise (see [Convergence](#convergence)).
+  Where that export gives up
   (for example, its fuel or work bound ran out, the equations are not
   AC-coherent, or an observation is a kind-level product), native asks the
   unproved generator behind it (unless a bound ran out) and then its own
   variant solvers, and uses a family from either only once the proved
   certificate checker has accepted it.
-- **`proved-only`** answers every question with proved code. It runs none
-  of the Rust shortcuts of the other two. A unification is answered with the
-  family of the proved total unifier, or with the family native would list
+- **`proved-only`** answers every question that reaches the backend with
+  proved code: it runs none of the Rust front ends the other two backends
+  put before their engine. The constraint solver itself still settles many
+  algebra questions in trusted Rust before it asks any backend, on
+  proved-only as on the other two: the free part of a unification, the
+  normal-form check, and matches without AC or C operators (see
+  [What is trusted](#what-is-trusted)). A unification that reaches the
+  backend is answered with the family of the proved total unifier, or
+  with the family native would list
   where a further proved export, `tamarin_theory_unify_check`, certifies
   that family a complete set of unifiers of the request; matching,
   normalization and the existence of a unifier have proved exports of their
@@ -166,42 +176,127 @@ On `maude`, Maude and all of the Rust code are trusted. On `native` and
 `proved-only` the Lean exports are proved, and this Rust code is trusted,
 not proved:
 
-- **The Rust shortcuts that `native` shares with `maude`** (none of them
-  runs on proved-only):
-  the free unifier and its composition with the engine's answer
-  (`factor_unification`, `free_composition`, `decode_unify_reply` in
-  `maude_proc.rs`), the normal-form checks of `reduce` (a term without
-  reducible symbols, `norm::nf_via_haskell`), the matching front end (an
-  empty request, rigid patterns compared as terms: `match_front_end`,
-  `rigid_match_equal`), the syntactic checks of `unifiable`, and `may_match`
-  in `EquationStore::remove_permutations`
-  (`AlgebraBackend::may_settle_matches_in_rust`).
+- **On all three, the constraint solver's own algebra.** The solver
+  answers these questions itself, before or instead of asking the backend.
+  They are ported from the upstream prover, and on proved-only too they are
+  Rust, not proved code. Answering them through Lean cost about 75 s more on
+  a 110 s sample of the corpus.
+  - Unification of term equations (`EquationStore::add_eqs_inner` in
+    `tools/equation_store.rs`, reached from `solve_term_eqs_ac` in
+    `constraint/solver/reduction.rs`, which first drops equations whose
+    sides are the same term). The free unifier `unify_lnterm_factored`
+    (`tamarin-term/src/unification.rs`) runs first. If it finds no unifier,
+    the constraint system is contradictory. If it leaves no AC or C
+    equation, its most general unifier is the answer. Otherwise only the
+    remaining AC and C equations go to the backend, and Rust composes the
+    reply with the free unifier. A request with a natural-number sum that
+    the free unifier cannot sort goes to the backend whole.
+  - The normal-form check behind the "non-normal terms" contradiction
+    (`has_non_normal_terms` and `SubstNfChecker` in
+    `constraint/solver/contradictions.rs`, through
+    `norm::nf_via_haskell_maude_with_sig`, `go_nf` in
+    `tamarin-term/src/norm.rs`). It uses hand-written patterns for
+    Diffie-Hellman, exclusive or and bilinear pairing, the free matcher for
+    every rule whose left side has no AC or C operator, and the rule that
+    two different AC operators at the root never match. Only the remaining
+    AC and C matches go to the backend. A "not normal" verdict closes a
+    branch.
+  - Matching without AC or C operators: in source refinement
+    (`prepare_source_match` in `constraint/solver/sources.rs`, through
+    `solve_match_lterm`), and of the guards of formulas against the
+    system's actions (`try_match_all_guards` and `match_atom_via_maude` in
+    `constraint/solver/simplify.rs`, through `structural_match`, and two
+    ground guard terms compared as terms). Only a match that needs AC or C
+    goes to the backend. Before source refinement asks for a match,
+    `source_goal_may_match` (`sources.rs`) rejects a source whose fact tag,
+    or whose head symbol under `KU`, differs from the goal's.
+  - Equality of terms in canonical form (AC arguments flattened and
+    sorted, C arguments sorted) read as equality modulo AC and C, wherever
+    the solver compares terms. This covers the repeated-variable checks of
+    the matchers above, the ground shortcut of `equal_subst_up_to_renaming`
+    in `EquationStore::remove_permutations`, the subterm store
+    (`tools/subterm_store.rs`), the merging of nodes and facts with equal
+    terms in `simplify.rs`, and the deduplication of goals, cases and
+    formulas.
+  - Variants the solver never asks for. The Diffie-Hellman and bilinear
+    pairing intruder rules come from precomputed variant files
+    (`intruder_variants.rs`, as upstream). A rule without a reducible
+    symbol is taken as its own only variant (`tools/rule_variants.rs`).
+  - The constraint rules that encode the built-in equations, like every
+    other constraint-solving rule. These include forbidden exponentiation
+    and pairing, impossible chains, and the sort checks of `Fr` facts in
+    `contradictions.rs`.
+
+  `TAM_MAUDE_CACHE_STATS=1` counts these answers on a line of their own,
+  `[ALGEBRA_PROVENANCE] solver (…)`, next to the backend's tallies, which
+  see only what reaches the backend.
+- **On `maude` and `native`, the backend's Rust front ends**
+  (`crates/tamarin-term/src/maude_proc.rs`), which proved-only does not
+  run:
+  - the free unifier and its composition with the engine's answer
+    (`factor_unification`, `free_composition`, `decode_unify_reply`);
+  - the normal-form checks of `reduce`: a term without reducible symbols,
+    or one `norm::nf_via_haskell` finds in normal form, is its own normal
+    form (`reduce_by_symbol`, `reduce_by_structure`);
+  - the matching front end (an empty request, rigid patterns compared as
+    terms: `match_front_end`, `rigid_match_equal`);
+  - the syntactic checks of `unifiable` and, on a module without AC or C
+    operators, its answer from the free unifier;
+  - `may_match` in `EquationStore::remove_permutations`
+    (`AlgebraBackend::may_settle_matches_in_rust`).
 - **On native**, the reading of the port's and the generator's replies as
   Maude replies, and the Maude backend's decoding and composition of them,
   as on `maude`.
 - **On native and proved-only**, the encoders of the requests sent to the
   proved exports and the decoders of their replies
   (`crates/tamarin-term/src/lean_unification/whole/` and the term
-  conversions of `maude_types.rs` they use, including the rows of
+  conversions of `maude_types.rs` they use). These include the rows of
   native's family sent to the unify check and the reading of the family
   those rows stand for, and the reading of the proved listing of variants
-  through the Maude backend's variant decoder), the composition of the
-  tuple unpacker with the total unifier and matcher, and the C bridge and
-  Lean runtime boundary of tamarin-algebra.
+  through the Maude backend's variant decoder. Also trusted: the
+  composition of the tuple unpacker with the total unifier and matcher,
+  and the C bridge and Lean runtime boundary of tamarin-algebra.
 - **On all three**, the AC coherence warning outside the questions it asks
   the backend (the extension of each equation, the shortcut through a
   variable that absorbs the extra arguments, the comparison of normal
   forms), like the rest of the wellformedness report. It decides a
   warning, not a verdict.
 
-Code that only proposes is not trusted: native's own variant solvers, the
-unproved generator of Maude's listings, the factoring that lists native's
-family of unifiers for the unify check on proved-only, and the names
-proposed for the witnesses of a unifier (`unifier_presentation.rs`). Their
-output is used only once a proved check has accepted it. The ranks of
-Maude's term order (`maude_ranks.rs`) and the module's equations in the
-order of its text steer only the order and the names of a family, whose
-correctness theorem holds for any of them.
+So on proved-only, every algebra question that reaches the backend
+(`MaudeHandle`) is answered by a contract export of tamarin-algebra, or
+with a family that a contract export has certified. Each answer is read
+through the trusted encoders and decoders above. A table the certifier did
+not accept adds the premise that the equations are convergent (see
+[Convergence](#convergence)). The questions the solver settles itself are
+answered by the trusted Rust of the first item, on proved-only as on the
+other two backends.
+
+Code that only proposes is not trusted. This covers native's own variant
+solvers, the unproved generator of Maude's listings, the factoring that
+lists native's family of unifiers for the unify check on proved-only, and
+the names proposed for the witnesses of a unifier
+(`unifier_presentation.rs`). Their output is used only once a proved check
+has accepted it. The ranks of Maude's term order (`maude_ranks.rs`) and the
+module's equations in the order of its text steer only the order and the
+names of a family, whose correctness theorem holds for any of them.
+
+Whether the Lean proofs were checked is a property of the build. Building
+tamarin-algebra elaborates its proof root and runs its export audit before
+it links the runtime, unless `TAMARIN_ALGEBRA_SKIP_PROOFS` is set. A build
+with the Lean backends says which tamarin-algebra source it compiled, and
+whether that is the pinned revision, on the last line of `--version`, for
+example
+`tamarin-algebra git:d76ec45… (the pinned revision), proofs checked`. A run
+on native or proved-only prints the same line on stderr; `--quiet` drops it
+unless it reads `PROOFS NOT CHECKED` or names a source other than the
+pinned revision. Standard output does not change. The backend gate refuses
+a binary whose line does not end in `proofs checked`.
+
+A change of the Lean toolchain (`lean/lean-toolchain` in tamarin-algebra)
+or of the pinned revision is reviewed by reading the diff of the three
+manifests (`ExportManifest.txt`, `SpecManifest.txt`,
+`BehaviourManifest.txt`) between the two revisions, since they state what
+the proofs cover. Nothing checks that review automatically.
 
 [TESTING.md](TESTING.md#algebra-backends) describes the bounds, the
 diagnostics, the tests and the regression gate that compares the backends.

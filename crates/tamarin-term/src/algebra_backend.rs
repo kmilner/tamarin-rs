@@ -1,13 +1,22 @@
 //! Selection of the algebra backend: Maude, or the in-process Lean library.
 //! README.md, "Algebra backends", describes the three and what each trusts.
 //!
+//! The backend answers the questions that reach the handle
+//! ([`crate::maude_proc::MaudeHandle`]). On every backend the constraint
+//! solver settles many algebra questions in trusted Rust first: the free
+//! part of a unification in the equation store, the normal-form check, and
+//! matches that need no AC or C reasoning (README, "What is trusted";
+//! counted by [`crate::algebra_provenance::SolverAnswer`]).
+//!
 //! Proved-only starts no Maude process. Its unifier, matcher and normalizer
 //! are Lean exports that carry whole-command theorems; a unification may
 //! instead be answered with native's family where a proved export certifies
 //! it. Its families of variants come from the contract export of Maude's
-//! listings, whose family is complete by its theorem, or are used only
-//! after the Lean certificate checker accepted them. The Rust encoding of
-//! requests and replies and the C/Lean runtime boundary remain trusted code.
+//! listings, whose family is complete by its theorem on a canonical table,
+//! or are used only after the Lean certificate checker accepted them. It
+//! runs none of the Rust front ends of the Maude backend. The Rust encoding
+//! of requests and replies and the C/Lean runtime boundary remain trusted
+//! code.
 //!
 //! Native starts no Maude process either. It runs the code of the Maude
 //! backend, whose Rust front ends answer most requests, and hands each
@@ -39,9 +48,12 @@ impl AlgebraBackend {
         self == Self::Maude
     }
 
-    /// Whether a trusted Rust shortcut may decide that a match does not
-    /// exist without asking the matcher. Proved-only promises that proved
-    /// code answers every algebra query, so only Maude and native may.
+    /// Whether a trusted Rust shortcut of the backend's caller may decide
+    /// that a match does not exist without asking the matcher (`may_match`
+    /// in `EquationStore::remove_permutations`). Proved-only runs no Rust
+    /// front end of the backend, so only Maude and native may. The solver's
+    /// own matching shortcuts run on every backend (README, "What is
+    /// trusted").
     pub fn may_settle_matches_in_rust(self) -> bool {
         self != Self::ProvedOnly
     }
