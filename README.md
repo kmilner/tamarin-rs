@@ -92,6 +92,23 @@ it. All three
 backends print the AC coherence warning described below for that theory. It is faster
 than proved-only on theories with many unification queries.
 
+Proved-only sends its variant queries to the same proved export first, in
+the same form, so it too lists Maude's variants in Maude's order and
+numbering. On a rewrite table the certifier described below accepted, it
+uses the family as native does; on any other table it uses it only once the
+proved certificate checker has accepted it, as it does every family there,
+so that equations that are not convergent still stop the run. Where the
+export gives up, does not take the query because the theory's rewrite table
+has a name constant, or the checker refuses its family, proved-only does not
+ask the unproved generator: its own variant solvers answer, and each of their
+families is used only once the checker has accepted it. Proved-only
+therefore prints what the Maude backend prints on 431 of the 451 theories of
+the regression corpus. On 19 of the others its proved AC unifier lists its
+unifiers in another order and numbers their witnesses differently, which
+renames variables and renumbers cases in lemma proofs but changes no
+verdict; the 20th is the theory above whose equation is not AC-coherent,
+where it prints what native prints.
+
 Tamarin requires a theory's equations to be convergent and has always taken
 the author's word for it. The native backend checks instead: a proved
 certifier examines the theory's rewrite table. It accepts the tables of the
@@ -118,12 +135,12 @@ did not finish. Before the error it prints on stderr the theory's Subterm
 Convergence and AC Coherence warnings, in the words of the wellformedness
 report, which such a run does not reach. No incomplete set of variants is
 used, Maude is not asked, and nothing is written to standard output. On
-native the proved export of Maude's listings runs first and gives up after
-1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
+native and proved-only the proved export of Maude's listings runs first and
+gives up after 1024 narrowing layers (`TAM_RS_MAUDE_VARIANTS_FUEL`), 17 s on
 `f(s(x)) = s(f(x))`. Its reply says that its search ran out, so the
 generator behind it, which would run the same search to the same end, is not
-asked, and native fails there after 29 s. The heaviest variant queries of the
-regression corpus need at most 48 layers. On the Maude
+asked, and both backends fail there after 29 s. The heaviest variant queries
+of the regression corpus need at most 48 layers. On the Maude
 backend, Maude's variant computation does not return on such a theory.
 
 The wellformedness report's "AC Coherence Warning" (upstream PR 992, carried
