@@ -2,13 +2,18 @@
 """backend_gate.py — regression gate for the proved-only algebra backend.
 
 Every answer that reaches the proved-only backend is proved correct, on
-the build's word that its Lean proofs were checked; the constraint solver's
-own algebra in front of the backend is trusted Rust on every backend
-(README, "What is trusted"). That proved-only answers at all, and how fast,
+the build's word that its Lean proofs were checked, and on proved-only the
+constraint solver's unifications, normal-form verdicts and matches all
+reach it (what Rust still decides: README, "What is trusted"). That
+proved-only answers at all, and how fast,
 is not proved, so this gate measures both against the Maude backend of the
 same binary. It refuses a binary whose `--version` does not say that its
 build of tamarin-algebra checked the proofs (PROOFS_UNCHECKED; override
-with --allow-unchecked-proofs for local development). It proves every theory of a list on both
+with --allow-unchecked-proofs for local development), or that this build
+is of the pinned revision (ALGEBRA_UNPINNED: a modified or other source, a
+build with a path patch to another checkout, another Lean toolchain or
+TAMARIN_LAKE; override with --allow-unpinned-algebra for local
+development). It proves every theory of a list on both
 (`--algebra-backend=maude` and `=proved-only`), each prover process under its
 own memory cap and timeout, and fails when
 
@@ -570,6 +575,24 @@ def refuse_unchecked(line, allow):
     return reason
 
 
+def refuse_unpinned(line, allow):
+    """The reason the gate refuses a binary whose algebra build `line` is not
+    of the pinned revision of tamarin-algebra, or None. A `-dirty` source, a
+    source with another commit, Lean toolchain or Lake, and one without Git
+    data all say something other than `(the pinned revision)`. A binary that
+    prints no line is left to `refuse_unchecked`. `allow`
+    (--allow-unpinned-algebra) turns the refusal into a warning, for local
+    builds with a path patch to a tamarin-algebra checkout."""
+    if line is None or "(the pinned revision)" in line:
+        return None
+    reason = f"the binary's tamarin-algebra build is not the pinned revision: {line}"
+    if allow:
+        print(f"backend_gate: warning: {reason}; going on (--allow-unpinned-algebra)",
+              file=sys.stderr)
+        return None
+    return reason
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -611,6 +634,11 @@ def main():
                         help="run a binary whose tamarin-algebra build skipped the Lean proofs "
                         "(TAMARIN_ALGEBRA_SKIP_PROOFS) or does not say; for local development "
                         "only: such a binary is otherwise refused")
+    parser.add_argument("--allow-unpinned-algebra", action="store_true",
+                        help="run a binary whose tamarin-algebra build is not the pinned revision "
+                        "(a -dirty or other source, a [patch] path to another checkout, another "
+                        "Lean toolchain or TAMARIN_LAKE); for local development only: such a "
+                        "binary is otherwise refused")
     parser.add_argument("--steps", action="store_true", help="list step-count differences")
     parser.add_argument("--verbose", "-v", action="store_true", help="print every run and every row")
     args = parser.parse_args()
@@ -635,11 +663,20 @@ def main():
 
     args.bin = resolve_bin(args.bin)
     build = algebra_build(args.bin)
-    refused = refuse_unchecked(build, args.allow_unchecked_proofs)
-    if refused:
+    refusals = [
+        (status, reason)
+        for status, reason in [
+            ("PROOFS_UNCHECKED", refuse_unchecked(build, args.allow_unchecked_proofs)),
+            ("ALGEBRA_UNPINNED", refuse_unpinned(build, args.allow_unpinned_algebra)),
+        ]
+        if reason
+    ]
+    if refusals:
         print(f"backend gate ({name}): binary {args.bin}")
-        print(f"FAIL PROOFS_UNCHECKED: {refused}")
-        print("DONE_BACKEND_GATE verdict=FAIL theories=0 PROOFS_UNCHECKED=1")
+        for status, reason in refusals:
+            print(f"FAIL {status}: {reason}")
+        counts = " ".join(f"{status}=1" for status, _ in refusals)
+        print(f"DONE_BACKEND_GATE verdict=FAIL theories=0 {counts}")
         sys.exit(1)
     maude = resolve_maude(args.maude)
     os.environ["PATH"] = os.path.dirname(maude) + os.pathsep + os.environ.get("PATH", "")

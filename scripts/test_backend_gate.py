@@ -153,17 +153,48 @@ class BackendGate(unittest.TestCase):
         self.assertEqual((code, statuses), (1, {}), output)
         self.assertIn("did not check the Lean proofs", output)
         self.assertIn("DONE_BACKEND_GATE verdict=FAIL theories=0 PROOFS_UNCHECKED=1", output)
+        # Its source is not the pinned revision either.
+        self.assertIn("FAIL ALGEBRA_UNPINNED: ", output)
         # A binary that does not say is refused too.
         code, statuses, output = self.gate(["fine"], algebra="")
         self.assertEqual((code, statuses), (1, {}), output)
         self.assertIn("does not report its tamarin-algebra build", output)
-        # The override runs it, and says so.
+        # The overrides run it, and say so.
         code, statuses, output = self.gate(
-            ["fine"], algebra=unchecked, extra=["--allow-unchecked-proofs"]
+            ["fine"], algebra=unchecked,
+            extra=["--allow-unchecked-proofs", "--allow-unpinned-algebra"],
         )
         self.assertEqual((code, statuses), (0, {"fine": "OK"}), output)
         self.assertIn("--allow-unchecked-proofs", output)
+        self.assertIn("--allow-unpinned-algebra", output)
         self.assertIn("DONE_BACKEND_GATE verdict=OK", output)
+
+    def test_a_binary_of_another_algebra_source_is_refused(self):
+        pinned = "0" * 40
+        for source, pin in [
+            # A modified checkout of the pinned commit.
+            (f"git:{pinned}-dirty", f"NOT the pinned revision {pinned}"),
+            # Another commit, as a path patch to a work tree selects.
+            ("git:" + "2" * 40, f"NOT the pinned revision {pinned}"),
+            # The pinned commit, its proofs checked by another toolchain.
+            (f"git:{pinned}+toolchain:leanprover--lean4---v4.99.0",
+             f"NOT the pinned revision {pinned}"),
+            # No Git data to compare.
+            ("sha256:" + "f" * 64, f"no Git data to compare with the pinned revision {pinned}"),
+        ]:
+            line = f"tamarin-algebra {source} ({pin}), proofs checked"
+            code, statuses, output = self.gate(["fine"], algebra=line)
+            self.assertEqual((code, statuses), (1, {}), output)
+            self.assertIn("FAIL ALGEBRA_UNPINNED: ", output)
+            self.assertIn(source, output)
+            self.assertNotIn("PROOFS_UNCHECKED", output)
+            self.assertIn("DONE_BACKEND_GATE verdict=FAIL theories=0 ALGEBRA_UNPINNED=1", output)
+            code, statuses, output = self.gate(
+                ["fine"], algebra=line, extra=["--allow-unpinned-algebra"]
+            )
+            self.assertEqual((code, statuses), (0, {"fine": "OK"}), output)
+            self.assertIn("going on (--allow-unpinned-algebra)", output)
+            self.assertIn("DONE_BACKEND_GATE verdict=OK", output)
 
     def test_stale_exception_fails(self):
         listed = ["fine.spthy\tlemma_a\tverified\tfalsified\tfixed since"]

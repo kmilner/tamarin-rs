@@ -2,12 +2,16 @@
 //! README.md, "Algebra backends", describes the three and what each trusts.
 //!
 //! The backend answers the questions that reach the handle
-//! ([`crate::maude_proc::MaudeHandle`]). On every backend the constraint
+//! ([`crate::maude_proc::MaudeHandle`]). On Maude and native the constraint
 //! solver settles many algebra questions in trusted Rust first: the free
-//! part of a unification in the equation store and the normal-form check,
-//! and, except on proved-only, matches that need no AC or C reasoning
-//! (README, "What is trusted"; counted by
-//! [`crate::algebra_provenance::SolverAnswer`]).
+//! part of a unification in the equation store, the normal-form check, and
+//! matches that need no AC or C reasoning. On proved-only it settles none of
+//! them in Rust: every unification (the equation store's included), every
+//! normal-form verdict and every match goes to the handle, and what Rust
+//! still decides around them (the composition of the store's split, which
+//! subterms are asked, shape tests, equality of canonical terms) is listed
+//! in README, "What is trusted" (counted by
+//! [`crate::algebra_provenance::SolverAnswer`]; see the predicates below).
 //!
 //! Proved-only starts no Maude process. Its unifier, matcher and normalizer
 //! are Lean exports that carry whole-command theorems; a unification may
@@ -62,7 +66,8 @@ impl AlgebraBackend {
 
     /// Whether the constraint solver may take its normal-form verdicts
     /// from the trusted Rust check `norm::nf_via_haskell`, or from any other
-    /// Rust shortcut such as "a variable is normal". On proved-only every
+    /// Rust shortcut such as "a variable or a constant is normal" or "no
+    /// term is non-normal without a reducible symbol". On proved-only every
     /// such verdict is the proved normalizer's reply compared with the term
     /// ([`crate::maude_proc::MaudeHandle::is_normal_form`]).
     pub fn may_decide_normal_forms_in_rust(self) -> bool {
@@ -151,8 +156,12 @@ pub fn pinned_algebra_revision() -> Option<&'static str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlgebraBuild {
     /// `git:<commit>`, `git:<commit>-dirty`, or `sha256:<hex>` of the Lean
-    /// manifests and roots where the source had no Git data; `unknown` for
-    /// a revision of tamarin-algebra that does not record it.
+    /// manifests and roots where the source had no Git data, followed by
+    /// `+toolchain:<name>` where the Lean toolchain that built it was not the
+    /// one the source pins, and `+lake:<path>` where `TAMARIN_LAKE` chose the
+    /// Lake binary (tamarin-algebra's `build.rs`, `source_identity`; a
+    /// revision before that records neither suffix). `unknown` where the
+    /// build does not say.
     pub source: &'static str,
     /// Whether the build elaborated the proof root and ran the export audit
     /// before linking the runtime (not when `TAMARIN_ALGEBRA_SKIP_PROOFS`
@@ -166,11 +175,12 @@ pub struct AlgebraBuild {
 pub fn algebra_build() -> Option<AlgebraBuild> {
     #[cfg(feature = "lean-unification")]
     {
-        // tamarin-algebra's build script records both as Cargo metadata,
-        // which this crate's build script passes on (`build.rs`).
+        // The constants tamarin-algebra's build script writes for the very
+        // build that is linked, so no other build script has to rerun for
+        // them to be current.
         Some(AlgebraBuild {
-            source: env!("TAMARIN_ALGEBRA_SOURCE"),
-            proofs_checked: matches!(env!("TAMARIN_ALGEBRA_PROOFS_CHECKED"), "true"),
+            source: tamarin_algebra_sys::LEAN_SOURCE,
+            proofs_checked: tamarin_algebra_sys::PROOFS_CHECKED,
         })
     }
     #[cfg(not(feature = "lean-unification"))]
@@ -254,6 +264,20 @@ mod tests {
             )
         );
         assert!(dirty.is_unusual(Some(pin)));
+        // A build whose proofs another Lean toolchain checked is not the
+        // pinned one.
+        let toolchain = build(
+            "git:d76ec45188e28a8d4daef40565e9134ce3d0a60b+toolchain:leanprover--lean4---v4.37.0",
+            true,
+        );
+        assert_eq!(
+            toolchain.describe(Some(pin)),
+            format!(
+                "tamarin-algebra git:{pin}+toolchain:leanprover--lean4---v4.37.0 \
+                 (NOT the pinned revision {pin}), proofs checked"
+            )
+        );
+        assert!(toolchain.is_unusual(Some(pin)));
         let hashed = build("sha256:00ff", true);
         assert!(hashed
             .describe(Some(pin))
