@@ -2473,6 +2473,23 @@ impl MaudeHandle {
         self.backend
     }
 
+    /// This session with the default settings of its Lean calls, whatever
+    /// `TAM_RS_NATIVE_REFERENCE` and the bound variables say: the check of the
+    /// precomputed intruder rules on proved-only answers the same way in
+    /// every run. The Maude backend has no such settings.
+    pub fn with_default_settings(self) -> Self {
+        #[cfg(feature = "lean-unification")]
+        {
+            let mut session = self;
+            session.reference = Reference::default();
+            session
+        }
+        #[cfg(not(feature = "lean-unification"))]
+        {
+            self
+        }
+    }
+
     /// Normalize, list variants and unify through the whole-command exports
     /// alone, or not.
     #[cfg(all(test, feature = "lean-unification"))]
@@ -2581,6 +2598,11 @@ impl MaudeHandle {
     /// Which component has answered each command of this session so far.
     pub fn provenance(&self) -> crate::algebra_provenance::ProvenanceSnapshot {
         self.caches.provenance.snapshot()
+    }
+
+    /// The families of variants this session obtained by `route` so far.
+    pub fn variant_route_count(&self, route: crate::algebra_provenance::VariantRoute) -> u64 {
+        self.caches.provenance.route(route)
     }
 
     /// Count an algebra question the constraint solver settled in trusted

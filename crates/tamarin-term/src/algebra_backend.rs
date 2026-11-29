@@ -80,6 +80,18 @@ impl AlgebraBackend {
         self != Self::ProvedOnly
     }
 
+    /// Whether the theory loader may supply variants without asking the
+    /// backend: take a rule without reducible function symbols as its own
+    /// only variant (`tools/rule_variants.rs` in tamarin-theory), and use
+    /// the precomputed Diffie-Hellman and bilinear-pairing intruder rules as
+    /// read (`intruder_variants.rs`). Proved-only asks instead: the backend's
+    /// family for such a rule must be the identity, and the precomputed rules
+    /// are checked once per process against the rules built from the proved
+    /// variants. Maude and native take them, as upstream Tamarin does.
+    pub fn may_supply_variants_in_rust(self) -> bool {
+        self != Self::ProvedOnly
+    }
+
     /// The value of `--algebra-backend` that selects this backend.
     pub fn name(self) -> &'static str {
         match self {
