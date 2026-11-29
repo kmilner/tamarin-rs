@@ -96,9 +96,9 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
   proved code: it runs none of the Rust front ends the other two backends
   put before their engine. The constraint solver itself still settles many
   algebra questions in trusted Rust before it asks any backend, on
-  proved-only as on the other two: the free part of a unification, the
-  normal-form check, and matches without AC or C operators (see
-  [What is trusted](#what-is-trusted)). A unification that reaches the
+  proved-only as on the other two: the free part of a unification and the
+  normal-form check (see [What is trusted](#what-is-trusted)). Its
+  matches all go to the proved matcher. A unification that reaches the
   backend is answered with the family of the proved total unifier, or
   with the family native would list
   where a further proved export, `tamarin_theory_unify_check`, certifies
@@ -201,15 +201,21 @@ not proved:
     two different AC operators at the root never match. Only the remaining
     AC and C matches go to the backend. A "not normal" verdict closes a
     branch.
-  - Matching without AC or C operators: in source refinement
-    (`prepare_source_match` in `constraint/solver/sources.rs`, through
-    `solve_match_lterm`), and of the guards of formulas against the
-    system's actions (`try_match_all_guards` and `match_atom_via_maude` in
+  - On `maude` and `native` only, matching without AC or C operators: in
+    source refinement (`prepare_source_match` in
+    `constraint/solver/sources.rs`, through `solve_match_lterm`), and of
+    the guards of formulas against the system's actions
+    (`try_match_all_guards` and `match_atom_via_maude` in
     `constraint/solver/simplify.rs`, through `structural_match`, and two
     ground guard terms compared as terms). Only a match that needs AC or C
     goes to the backend. Before source refinement asks for a match,
-    `source_goal_may_match` (`sources.rs`) rejects a source whose fact tag,
-    or whose head symbol under `KU`, differs from the goal's.
+    `source_goal_may_match` (`sources.rs`) rejects a source whose head
+    symbol under `KU` differs from the goal's. On proved-only
+    (`AlgebraBackend::may_settle_matches_in_rust`) all of these send every
+    match to the proved matcher and take its answer, and an error of the
+    matcher fails the proof instead of reading as "no match". A source
+    whose fact tag differs from the goal's is skipped on every backend:
+    that is the shape of the constraint, not a match.
   - Equality of terms in canonical form (AC arguments flattened and
     sorted, C arguments sorted) read as equality modulo AC and C, wherever
     the solver compares terms. This covers the repeated-variable checks of

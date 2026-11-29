@@ -957,6 +957,11 @@ asking the backend (`unify free_mgu`, `contradiction`;
 `normal_form structural`; `source_match local`, `guard_match local`) and
 those it passed on (`sent_on`); the lines after it count only what reached
 the backend (README, "What is trusted").
+On proved-only `source_match local` and `guard_match local` are 0: every
+match goes to the proved matcher.
+`proved_only_solver_asks_the_proved_matcher_for_every_match`
+(`crates/tamarin-prover/tests/lean_unification.rs`) checks this on
+`Tutorial.spthy`, and that the output equals native's.
 
 ### The "assumed convergent" line
 
@@ -1128,7 +1133,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_SIMP_NOOP_STATS=1` | Simplify no-op shortcut hit/miss counters to stderr |
 | `TAM_RS_CANON_TABLE_STATS=1` | canon-table cache hit/rebuild counters to stderr |
 | `TAM_RS_TRACE_STATE=1` | one `[STATE]` line per evaluated proof node and a `[PICK]` line per goal ranking, variable indices suppressed (compare with a locally instrumented Haskell build) |
-| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]` and, on proved-only, `[UNIFY_CHECK]` |
+| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, on proved-only `[UNIFY_CHECK]`, and on native and proved-only `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) |
 | `TAM_DBG_MAUDE_IO=1` | maude: every command sent to Maude and its reply, cut to 200 characters (`=full` for all of it) |
 | `TAM_DBG_MAUDE_IO_FILTER=<text>` | limit that dump to commands that contain `<text>` (for example `unify`) |
 | `TAM_DBG_MAUDE_INTERRUPT=1` | maude: a line each time a parallel job interrupts a Maude exchange of a later job, with how long that exchange had run |
