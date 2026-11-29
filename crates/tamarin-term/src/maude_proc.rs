@@ -4405,7 +4405,15 @@ impl MaudeHandle {
         #[cfg(not(test))]
         let ask = true;
         let mut proved_gave_up = None;
-        if ask && let Some(table) = self.reduction_table()? {
+        // On a table the certifier did not accept, the export's family is
+        // complete only on the theory author's premise that the equations
+        // are convergent. A raw proved-only session takes no answer on that
+        // premise (see `proved_reduce`): its own route answers.
+        let premise = self.backend != AlgebraBackend::ProvedOnly || self.theory_fallback;
+        if ask
+            && let Some(table) = self.reduction_table()?
+            && (premise || table.certified())
+        {
             let started = std::time::Instant::now();
             let reply = crate::lean_unification::proved_maude_variants(
                 &table,
