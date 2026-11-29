@@ -1224,3 +1224,28 @@ fn simp_minimize_matches_pairwise_dedup() {
         assert_simp_minimize_matches_pairwise(disjs);
     }
 }
+
+/// `applyBound`'s lift of system variables is an error on proved-only, whose
+/// sound families never leave a left-side variable unbound, and unchanged on
+/// the other two backends. No sound family reaches the lift with a variable
+/// to lift, so the guard is tested by itself.
+#[test]
+fn proved_only_refuses_to_lift_a_system_variable() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    let k = LVar::new("k", LSort::Fresh, 3);
+    for backend in [
+        AlgebraBackend::Maude,
+        AlgebraBackend::Native,
+        AlgebraBackend::ProvedOnly,
+    ] {
+        assert!(refuse_lift_on_proved_only(backend, &[]).is_ok());
+    }
+    assert!(refuse_lift_on_proved_only(AlgebraBackend::Maude, &[k]).is_ok());
+    assert!(refuse_lift_on_proved_only(AlgebraBackend::Native, &[k]).is_ok());
+    let Err(AddEqsError::Maude(message)) =
+        refuse_lift_on_proved_only(AlgebraBackend::ProvedOnly, &[k])
+    else {
+        panic!("proved-only lifts a system variable");
+    };
+    assert!(message.contains("proved-only does not lift"), "{message}");
+}

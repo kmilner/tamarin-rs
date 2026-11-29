@@ -1495,7 +1495,12 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   they apply a member (`freshToFree`, `composeVFresh`, the renaming in the
   equation store's `applyBound`) or only ask which places of a range share a
   variable (`isRenaming` in `equalRuleUpToRenaming`), so a range variable
-  spelled like a request variable is not that variable. The Maude backend
+  spelled like a request variable is not that variable. The one step that
+  reads names, `applyBound`'s lift of system variables, has nothing to lift
+  on a family that is sound under this reading: the two sides of its request
+  share no variable and AC and C are regular, so a member that left a
+  left-side variable unbound would not be a unifier. On proved-only a
+  nonempty lift is therefore an error (`refuse_lift_on_proved_only`). The Maude backend
   lists such members: `composeVFresh` renames the range of the free unifier
   above the variables it binds or names, not above the request's others, so
   a witness can land on the name of a variable the member leaves unbound.

@@ -839,6 +839,38 @@ impl From<tamarin_term::maude_proc::MaudeError> for AddEqsError {
     }
 }
 
+/// `applyBound`'s lift of system variables (in [`EquationStore::apply_eq_store`])
+/// never fires on proved-only; `to_lift` names the variables it would lift.
+///
+/// In the request of `applyBound` every variable of a left side has an index
+/// at most the avoid bound and every variable of a right side one above it,
+/// so no variable occurs on both sides. The family of the handle's `unify` is
+/// read with the variables of each member's range fresh. A member that leaves
+/// a variable `w` of a left side unbound keeps `w` in that side's instance,
+/// and the other side's instance cannot contain `w`: its variables are
+/// right-side variables or fresh ones. Unification here is modulo AC and C,
+/// which are regular theories (equal terms have the same variables), so such
+/// a member is not a unifier. On a sound family every variable of the left
+/// sides is therefore bound, and the lift, which asks only about such
+/// variables, has nothing to do. The proved total unifier's family and a
+/// family the unify check accepted are sound, so on proved-only a nonempty
+/// `to_lift` means an unsound family got through: an error, not a reading to
+/// act on. Maude and native keep the lift: the free unifier of the Maude
+/// backend writes such members, with the unbound variable meaning itself.
+fn refuse_lift_on_proved_only(
+    backend: tamarin_term::algebra_backend::AlgebraBackend,
+    to_lift: &[LVar],
+) -> Result<(), AddEqsError> {
+    if to_lift.is_empty() || backend.may_settle_unification_in_rust() {
+        return Ok(());
+    }
+    Err(AddEqsError::Maude(format!(
+        "applyEqStore: a unifier leaves the variables {to_lift:?} of its request's left \
+         sides unbound and names them in its range, so under the fresh reading of its \
+         range it is not a unifier; proved-only does not lift them"
+    )))
+}
+
 fn subst_domain_range_overlap(asubst: &LNSubst) -> bool {
     let mut dom_range_overlap = false;
     {
@@ -2189,6 +2221,7 @@ impl EquationStore {
                             }
                         });
                     }
+                    refuse_lift_on_proved_only(aes_maude.backend(), &to_lift)?;
                     // For each S in to_lift, allocate a fresh witness W
                     // of S's sort.  Use the local applyBound handle so
                     // these witnesses share the per-call counter and

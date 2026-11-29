@@ -15,11 +15,16 @@
 //! rename them before they apply a member (`freshToFree`, or the uniform
 //! renaming of `composeVFresh` and of the equation store's `applyBound`), or
 //! only compare which places of the range share a variable (`isRenaming`).
-//! One piece of the store reads a name: `applyBound`'s lift of system
-//! variables takes a range variable spelled like an unbound variable of the
-//! left sides of its own request for that variable. It is given the same
-//! family, names and all, on every backend; that reading is its own and
-//! outside what is certified here. So a variable of a range that happens to be spelled like a variable of
+//! `applyBound`'s lift of system variables looks at names: it takes a range
+//! variable spelled like an unbound variable of the left sides of its own
+//! request for that variable. On a family that is sound under the fresh
+//! reading it has nothing to lift: the request's two sides share no
+//! variable, AC and C are regular, so a member that left a left-side
+//! variable unbound would keep it on one side only and not be a unifier.
+//! Proved-only therefore refuses a nonempty lift as an error
+//! (`refuse_lift_on_proved_only` in tamarin-theory's equation store), and the
+//! fresh reading is the only one its families are used under.
+//! So a variable of a range that happens to be spelled like a variable of
 //! the request is not that variable: `{y ↦ x, z ↦ x}` with `x` unbound says
 //! `y` and `z` are one fresh variable and `x` is free. The Maude backend
 //! lists such members: `composeVFresh` renames the range of a free unifier
