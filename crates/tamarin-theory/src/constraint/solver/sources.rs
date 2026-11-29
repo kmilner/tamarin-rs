@@ -2010,14 +2010,19 @@ fn prepare_source_match(
         tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(renamed_abstract_node)),
     ));
 
+    // The local matcher's verdicts are trusted Rust on every backend; the
+    // session's tally counts them beside the backend's own answers.
+    use tamarin_term::algebra_provenance::SolverAnswer;
     use tamarin_term::unification::MatchOutcome;
-    let match_pairs = match tamarin_term::unification::solve_match_lterm::<
-        tamarin_term::lterm::Name,
-        _,
-    >(
+    let local = tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _>(
         &tamarin_term::lterm::sort_of_name,
         tamarin_term::rewriting::Match::DelayedMatches(pairs.clone()),
-    ) {
+    );
+    ctx.maude.record_solver(match local {
+        MatchOutcome::NeedsAc => SolverAnswer::SourceMatchSentOn,
+        _ => SolverAnswer::SourceMatchLocal,
+    });
+    let match_pairs = match local {
         MatchOutcome::Matched(subst) => subst.to_list(),
         MatchOutcome::NoMatcher => return Ok(None),
         MatchOutcome::NeedsAc => {

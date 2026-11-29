@@ -1,8 +1,15 @@
 //! Which component produced each algebra answer of a session.
 //!
-//! The tallies measure how much of a run rests on a whole-command theorem.
-//! Classification is conservative: an answer assembled in Rust from several
-//! checked kernels counts as native Rust, not as proved.
+//! The tallies by [`Origin`] measure how much of the answers of the backend
+//! handle ([`crate::maude_proc::MaudeHandle`]) rest on a whole-command
+//! theorem. Classification is conservative: an answer assembled in Rust from
+//! several checked kernels counts as native Rust, not as proved.
+//!
+//! They count only the questions that reach the handle. The constraint
+//! solver settles many algebra questions itself, in trusted Rust, on every
+//! backend, before or instead of asking the handle (README, "What is
+//! trusted"). [`SolverAnswer`] counts those, so that a report of the
+//! handle's origins is read beside what never reached it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -66,9 +73,41 @@ pub enum VariantRoute {
     ProvedMaudeListing,
 }
 
+/// An algebra question the constraint solver answered in trusted Rust on
+/// every backend, or passed on to the backend handle after a Rust front end
+/// looked at it. The handle's own tallies count what it then answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolverAnswer {
+    /// The equation store's free unifier solved a request alone: its most
+    /// general unifier is the answer and the handle is not asked.
+    UnifyFree,
+    /// The equation store's free unifier found no unifier: the store is
+    /// contradictory and the handle is not asked.
+    UnifyContradiction,
+    /// The equation store sent the AC/C equations left by the free unifier
+    /// to the handle, and composes its answer with the free unifier's.
+    UnifySentOn,
+    /// The normal-form check decided a term without asking the handle.
+    NormalFormStructural,
+    /// The normal-form check asked the handle's matcher at least once.
+    NormalFormSentOn,
+    /// Source refinement: the local matcher found the match, or found that
+    /// there is none.
+    SourceMatchLocal,
+    /// Source refinement: the request needed matching modulo AC/C and went
+    /// to the handle.
+    SourceMatchSentOn,
+    /// The guards of a formula: the local matcher (or a comparison of ground
+    /// terms) decided the match.
+    GuardMatchLocal,
+    /// The guards of a formula: the request went to the handle.
+    GuardMatchSentOn,
+}
+
 const COMMANDS: usize = 4;
 const ORIGINS: usize = 5;
 const ROUTES: usize = 5;
+const SOLVER_ANSWERS: usize = 9;
 
 /// Fresh answers and cache hits, by command and by the origin of the answer.
 #[derive(Default)]
@@ -76,6 +115,24 @@ pub struct Provenance {
     fresh: [[AtomicU64; ORIGINS]; COMMANDS],
     cached: [[AtomicU64; ORIGINS]; COMMANDS],
     routes: [AtomicU64; ROUTES],
+    solver: [SolverStripe; SOLVER_STRIPES],
+}
+
+/// The solver's tallies are bumped millions of times in a run, from every
+/// worker: each thread counts in a stripe of its own cache line, and a
+/// report adds the stripes up.
+const SOLVER_STRIPES: usize = 16;
+
+#[derive(Default)]
+#[repr(align(128))]
+struct SolverStripe([AtomicU64; SOLVER_ANSWERS]);
+
+fn solver_stripe() -> usize {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static STRIPE: usize = (NEXT.fetch_add(1, Ordering::Relaxed) as usize) % SOLVER_STRIPES;
+    }
+    STRIPE.with(|stripe| *stripe)
 }
 
 /// A copy of the tallies: `[command][origin]`, in declaration order.
@@ -115,6 +172,18 @@ impl Provenance {
         self.routes[route as usize].fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn record_solver(&self, answer: SolverAnswer) {
+        self.solver[solver_stripe()].0[answer as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The questions the solver settled or passed on as `answer`.
+    pub fn solver(&self, answer: SolverAnswer) -> u64 {
+        self.solver
+            .iter()
+            .map(|stripe| stripe.0[answer as usize].load(Ordering::Relaxed))
+            .sum()
+    }
+
     /// The families of variants native or proved-only obtained by `route`.
     pub fn route(&self, route: VariantRoute) -> u64 {
         self.routes[route as usize].load(Ordering::Relaxed)
@@ -136,7 +205,41 @@ impl Provenance {
         }
     }
 
-    /// One line per command that answered anything, for `TAM_MAUDE_CACHE_STATS`.
+    /// The solver's own answers, beside the handle's: one line, first, when
+    /// it counted any.
+    fn solver_report(&self) -> Option<String> {
+        use SolverAnswer::*;
+        let n = |answer| self.solver(answer);
+        let all = [
+            UnifyFree,
+            UnifyContradiction,
+            UnifySentOn,
+            NormalFormStructural,
+            NormalFormSentOn,
+            SourceMatchLocal,
+            SourceMatchSentOn,
+            GuardMatchLocal,
+            GuardMatchSentOn,
+        ];
+        if all.iter().all(|answer| n(*answer) == 0) {
+            return None;
+        }
+        Some(format!(
+            "[ALGEBRA_PROVENANCE] solver (trusted Rust on every backend; the lines below count only what reached the backend): unify free_mgu={} contradiction={} sent_on={} | normal_form structural={} sent_on={} | source_match local={} sent_on={} | guard_match local={} sent_on={}",
+            n(UnifyFree),
+            n(UnifyContradiction),
+            n(UnifySentOn),
+            n(NormalFormStructural),
+            n(NormalFormSentOn),
+            n(SourceMatchLocal),
+            n(SourceMatchSentOn),
+            n(GuardMatchLocal),
+            n(GuardMatchSentOn),
+        ))
+    }
+
+    /// One line for the solver's own answers, then one line per command the
+    /// handle answered anything of, for `TAM_MAUDE_CACHE_STATS`.
     pub(crate) fn report(&self) -> Vec<String> {
         let snapshot = self.snapshot();
         let names = ["proved", "assumed", "native_rust", "shared_rust", "maude"];
@@ -148,7 +251,7 @@ impl Provenance {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        ["unify", "match", "reduce", "variants"]
+        let handle = ["unify", "match", "reduce", "variants"]
             .iter()
             .enumerate()
             .filter(|(i, _)| {
@@ -178,7 +281,7 @@ impl Provenance {
                             self.route(VariantRoute::ProvedMaudeListing),
                         )
                     }),
-            )
-            .collect()
+            );
+        self.solver_report().into_iter().chain(handle).collect()
     }
 }

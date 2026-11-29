@@ -2425,6 +2425,18 @@ impl MaudeHandle {
         self.caches.provenance.snapshot()
     }
 
+    /// Count an algebra question the constraint solver settled in trusted
+    /// Rust, or passed on to this handle, in this session's tally
+    /// (`TAM_MAUDE_CACHE_STATS`). Counting changes no answer.
+    pub fn record_solver(&self, answer: crate::algebra_provenance::SolverAnswer) {
+        self.caches.provenance.record_solver(answer);
+    }
+
+    /// What [`Self::record_solver`] counted as `answer` in this session.
+    pub fn solver_count(&self, answer: crate::algebra_provenance::SolverAnswer) -> u64 {
+        self.caches.provenance.solver(answer)
+    }
+
     /// Whether this native or proved-only session rests on the theory author's premise
     /// that the equations are convergent: its rewrite table has been built
     /// and the Lean certifier did not accept it, or an answer was already

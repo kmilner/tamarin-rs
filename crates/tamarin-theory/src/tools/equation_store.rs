@@ -580,15 +580,24 @@ impl EquationStore {
         } else {
             tamarin_term::unification::unify_lnterm_factored(applied.clone())
         };
+        // The free unifier's verdicts are trusted Rust on every backend; the
+        // session's tally counts them beside the backend's own answers.
+        use tamarin_term::algebra_provenance::SolverAnswer;
         let local_result = match local_result {
             Some(r) => r,
             None => {
                 // Local non-AC failed → no unifier.
+                maude.record_solver(SolverAnswer::UnifyContradiction);
                 *self = self.clone().set_false();
                 return Ok(None);
             }
         };
         let (local_subst, ac_residuals) = local_result;
+        maude.record_solver(if ac_residuals.is_empty() {
+            SolverAnswer::UnifyFree
+        } else {
+            SolverAnswer::UnifySentOn
+        });
 
         // Fast path: no AC residuals.  Use local subst directly — this
         // mirrors Haskell's `solve _ (Just (m, [])) = (substFromMap m,

@@ -83,8 +83,26 @@ pub fn nf_via_haskell_maude(maude: &MaudeHandle, t: &LNTerm) -> bool {
 
 /// As [`nf_via_haskell_maude`], for callers that already hold the handle's
 /// [`MaudeSig`] — skips the per-call `Arc` clone.
+///
+/// The check is trusted Rust on every backend: only the matches of
+/// `rule_applies_ac` that need AC/C reach the handle. The handle's tally of
+/// the solver counts each check as decided structurally or as sent on.
 pub fn nf_via_haskell_maude_with_sig(msig: &MaudeSig, maude: &MaudeHandle, t: &LNTerm) -> bool {
-    go_nf(t, msig, Some(maude))
+    use crate::algebra_provenance::SolverAnswer;
+    let before = SENT_ON.with(std::cell::Cell::get);
+    let normal = go_nf(t, msig, Some(maude));
+    maude.record_solver(if SENT_ON.with(std::cell::Cell::get) == before {
+        SolverAnswer::NormalFormStructural
+    } else {
+        SolverAnswer::NormalFormSentOn
+    });
+    normal
+}
+
+thread_local! {
+    /// The matches [`rule_applies_ac`] sent to the handle on this thread, so
+    /// that a normal-form check can tell whether it asked the handle.
+    static SENT_ON: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> bool {
@@ -453,10 +471,13 @@ fn rule_applies_ac(
             // the handle latches the error, so no verdict can rest on the
             // placeholder (a cancelled request is discarded at its boundary).
             _ => maude.absorb(
-                maude.has_match_eqs(&[crate::rewriting::Equal {
-                    lhs: t.clone(),
-                    rhs: lhs.clone(),
-                }]),
+                {
+                    SENT_ON.with(|sent| sent.set(sent.get().wrapping_add(1)));
+                    maude.has_match_eqs(&[crate::rewriting::Equal {
+                        lhs: t.clone(),
+                        rhs: lhs.clone(),
+                    }])
+                },
                 || false,
             ),
         },

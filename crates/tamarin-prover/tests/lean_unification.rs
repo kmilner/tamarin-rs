@@ -51,6 +51,23 @@ fn provenance(stderr: &str, command: &str, origin: &str) -> u64 {
         .sum()
 }
 
+/// The algebra answers the solver settled in trusted Rust, or passed on to
+/// the backend, as the `[ALGEBRA_PROVENANCE] solver` line counts them, over
+/// every session of the run: `field` is e.g. `unify free_mgu`.
+fn solver_answers(stderr: &str, field: &str) -> u64 {
+    let (group, key) = field.split_once(' ').expect("group and key");
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("[ALGEBRA_PROVENANCE] solver "))
+        .filter_map(|line| line.split_once("): ").map(|(_, counts)| counts))
+        .flat_map(|counts| counts.split(" | "))
+        .filter_map(|part| part.strip_prefix(group)?.strip_prefix(' '))
+        .flat_map(|cells| cells.split_whitespace())
+        .filter_map(|cell| cell.strip_prefix(key)?.strip_prefix('='))
+        .map(|count| count.parse::<u64>().expect("solver count"))
+        .sum()
+}
+
 #[test]
 fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
     if !common::maude_available() {
@@ -70,8 +87,9 @@ fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
     );
     assert!(lean_calls(&native_stderr) > 0, "{native_stderr}");
     assert_eq!(lean_calls(&maude_stderr), 0, "{maude_stderr}");
-    // Every unification and every match of the native run is the answer of
-    // one proved export, or of the tuple unpacker composed with one.
+    // Every unification and every match of the native run that reached the
+    // backend is the answer of one proved export, or of the tuple unpacker
+    // composed with one. The solver line counts what did not reach it.
     assert!(
         provenance(&native_stderr, "unify", "proved") > 0,
         "{native_stderr}"
@@ -85,13 +103,27 @@ fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
             );
         }
     }
-    // No reduction of the native run is a Rust shortcut.
+    // No reduction of the native run that reached the backend is a Rust
+    // shortcut of the backend.
     assert_eq!(provenance(&native_stderr, "reduce", "shared_rust"), 0);
     for command in ["unify", "match", "reduce", "variants"] {
         assert_eq!(provenance(&native_stderr, command, "maude"), 0);
         assert_eq!(provenance(&maude_stderr, command, "proved"), 0);
     }
     assert!(provenance(&maude_stderr, "unify", "maude") > 0);
+    // Beside them, on every backend, the answers the solver settled in
+    // trusted Rust before asking the backend.
+    for stderr in [&native_stderr, &maude_stderr] {
+        let settled = [
+            "unify free_mgu",
+            "unify contradiction",
+            "normal_form structural",
+        ]
+        .iter()
+        .map(|field| solver_answers(stderr, field))
+        .sum::<u64>();
+        assert!(settled > 0, "{stderr}");
+    }
 }
 
 fn comparable_proof(stdout: &str) -> String {

@@ -1521,6 +1521,9 @@ fn try_match_all_guards(
                     // Compare at the LNTerm level (not raw parser AST) so
                     // structurally-equal terms still match.
                     (false, false) => {
+                        maude.record_solver(
+                            tamarin_term::algebra_provenance::SolverAnswer::GuardMatchLocal,
+                        );
                         if s_subst == t_subst {
                             rec(
                                 maude,
@@ -1557,6 +1560,12 @@ fn try_match_all_guards(
                 let mut struct_subst = std::collections::BTreeMap::new();
                 let struct_outcome =
                     structural_match(&pat_lnt, &subj_lnt, pattern_vars, &mut struct_subst);
+                maude.record_solver(match struct_outcome {
+                    StructMatch::NeedsAc => {
+                        tamarin_term::algebra_provenance::SolverAnswer::GuardMatchSentOn
+                    }
+                    _ => tamarin_term::algebra_provenance::SolverAnswer::GuardMatchLocal,
+                });
                 // Use native matching unless the terms require AC matching.
                 // Skolemize free system variables on both sides with the same
                 // map; only universal-bound variables may receive bindings.
@@ -1962,6 +1971,10 @@ fn match_atom_via_maude(
             }
         }
     }
+    maude.record_solver(match outcome {
+        StructMatch::NeedsAc => tamarin_term::algebra_provenance::SolverAnswer::GuardMatchSentOn,
+        _ => tamarin_term::algebra_provenance::SolverAnswer::GuardMatchLocal,
+    });
     let ms: Vec<Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>> = match outcome {
         // HS `(Right (), mappings) -> [substFromMap mappings]`
         // (Unification.hs): a single-element matcher list, NO Maude.
