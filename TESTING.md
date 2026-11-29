@@ -1497,6 +1497,35 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   the three checks of a 106-member family (about 45000 questions each,
   where the total unifier's own call on the request asks under 2000).
 
+- **The equation store's requests.** On Maude and native the store's free
+  unifier settles a unification alone or splits it, and only the AC and C
+  equations it leaves reach the backend. On proved-only it only proposes
+  (`MaudeHandle::certified_unify_split`): the whole request goes to the
+  proved total unifier, and the store keeps the free unifier and the
+  handle's unifiers of the equations it leaves (the form in which it keeps
+  every answer) only where their compositions, as `composeVFresh` composes
+  them, are the proved family member for member or the unify check above
+  accepts them; otherwise it keeps the proved family whole, under an empty
+  free unifier. A request with no unifier in the proved family is a
+  contradiction, whatever the free unifier says. The answers are kept by
+  the equations as sent. `[STORE_UNIFY]` in `TAM_MAUDE_CACHE_STATS=1`
+  counts the store's requests answered from that memo (`memo=`), with no
+  unifier (`none=`), as a split equal to the proved family (`equal=`) or
+  accepted by the check (`checked=`), and kept whole (`whole=`), and the
+  milliseconds spent on each part; `TAM_DBG_STORE_UNIFY=1` prints every
+  request kept whole. The `[ALGEBRA_PROVENANCE] solver` line counts every
+  store request on proved-only as `sent_on`, none as `free_mgu` or
+  `contradiction`, which `proved_only_proof_rests_on_the_proved_exports_and_matches_maude`
+  (`tamarin-prover/tests/lean_unification.rs`) holds it to. On
+  `idbased/BP_IBS_2` that is 516354 requests, 440846 of them from the memo;
+  of the rest 68363 have no unifier, 6238 are equal and 907 checked. In
+  November 2026, under load, best of three at `--processors=1`, it cost
+  0.28 s against 0.30 s on `classic/NSLPK3`, 2.08 against 2.17 on
+  `sp14/Joux`, 5.45 against 5.57 on `experiments/MTI_C0_eCK`, 8.22 against
+  8.85 on `features/xor/CH07` (with the matcher asked for the ground
+  permutations of `remove_permutations`) and 76.7 against 79.2 on
+  `idbased/BP_IBS_2`, with the same output on all of them.
+
 On the native backend the delayed AC and C equations of a request, which the
 Maude backend sends to Maude, go to `tamarin_lean_theory_maude_unify`, the
 proved port of Maude's unification algorithm. Rust sends the terms of the
