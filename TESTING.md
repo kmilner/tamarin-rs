@@ -951,17 +951,25 @@ proved-only, on one and eight workers, under a reduced
 The provenance tally (`[ALGEBRA_PROVENANCE]`, stderr) counts what the jobs
 asked, so its split between fresh and cached answers, and the requests of
 speculative jobs, vary with the number of workers and between runs. Its
-first line, `[ALGEBRA_PROVENANCE] solver (…)`, counts on every backend the
-algebra questions the constraint solver settled in trusted Rust without
+first line, `[ALGEBRA_PROVENANCE] solver (…)`, counts the constraint
+solver's own algebra questions: those it settled in trusted Rust without
 asking the backend (`unify free_mgu`, `contradiction`;
-`normal_form structural`; `source_match local`, `guard_match local`) and
-those it passed on (`sent_on`); the lines after it count only what reached
-the backend (README, "What is trusted").
-On proved-only `source_match local` and `guard_match local` are 0: every
-match goes to the proved matcher.
+`normal_form structural`; `source_match local`, `guard_match local`), which
+only `maude` and `native` do, and those it passed on (`sent_on`); the lines
+after it count only what reached the backend (README, "What is trusted").
+Its label says which backend's reading applies. On proved-only every
+cell but `sent_on` is 0: every unification of the equation store and every
+match goes to the proved exports, and its normal-form verdicts are counted
+under `[NORMAL_FORMS]` instead (below).
 `proved_only_solver_asks_the_proved_matcher_for_every_match`
 (`crates/tamarin-prover/tests/lean_unification.rs`) checks this on
-`Tutorial.spthy`, and that the output equals native's.
+`Tutorial.spthy`, and that the output equals native's. In the proved-only
+corpus run of November 2026 (451 theories, `TAM_MAUDE_CACHE_STATS=1`; 449
+finished within 300 s, and `sapic/export/5G_AKA/5G_AKA` and
+`sapic/export/States/canauth`, which did not, print no counters) the cells
+summed to `unify free_mgu=0 contradiction=0 sent_on=10212143`,
+`normal_form structural=0 sent_on=0`, `source_match local=0 sent_on=375722`
+and `guard_match local=0 sent_on=70732781`.
 
 ### The solver's normal-form check on proved-only
 
@@ -970,7 +978,16 @@ On proved-only the solver's normal-form verdicts (`has_non_normal_terms`,
 never from `norm::go_nf` (README, "What is trusted"). The cells
 `normal_form structural=` and `sent_on=` of `[ALGEBRA_PROVENANCE] solver (…)`
 in `TAM_MAUDE_CACHE_STATS=1` count `go_nf`'s verdicts, and are 0 on every
-proved-only run; `proved_only_takes_no_normal_form_verdict_from_rust`
+proved-only run. On proved-only a variable and a constant are asked too,
+and so is every candidate on a signature without reducible symbols, where
+the other two backends check nothing. `[NORMAL_FORMS]` counts the
+questions asked of the proved normalizer (`proved_asked=`), those answered
+from its memo (`memo_hits=`), and those decided afresh (`decided=`), of
+which `refuted=` were not normal. In the corpus run of November 2026 above
+(with a binary that did not yet ask about constants or signatures without
+reducible symbols) they summed to `proved_asked=86312872
+memo_hits=84679638 decided=1633234 refuted=11257`, 9.6 s in the
+normalizer. `proved_only_takes_no_normal_form_verdict_from_rust`
 (`native_backend.rs`) checks that on a certified and an uncertified table,
 and `proved_only_normal_forms_agree_with_go_nf_without_asking_it`
 (`norm_tests.rs`) that the two verdicts agree on every pattern `go_nf` knows.
@@ -1063,9 +1080,10 @@ the server by PID and ends in `INTERACTIVE_BACKEND_CHECK verdict=OK|FAIL`.
 
 ### Backend gate
 
-Every answer that reaches the proved-only backend is proved correct (the
-solver's own algebra in front of it is trusted Rust on every backend:
-README, "What is trusted"). That it answers at all, and in reasonable time,
+Every answer that reaches the proved-only backend is proved correct, and
+on proved-only the constraint solver's unifications, normal-form verdicts
+and matches all reach it (what Rust still decides there: README, "What is
+trusted"). That it answers at all, and in reasonable time,
 is not proved, so `scripts/backend_gate.py` measures both against
 the Maude backend of the same binary. It proves each theory of a list on
 Maude and on proved-only (`--processors=1 --derivcheck-timeout=30`), every prover
@@ -1080,6 +1098,7 @@ process under its own memory cap and timeout, and fails when
 | `XPASS` | a pending theory now finishes within the limits: remove its line |
 | `STALE_EXCEPTION` | a listed verdict exception no longer differs: remove its line |
 | `PROOFS_UNCHECKED` | the binary's `--version` does not end its `tamarin-algebra` line in `proofs checked`: its build of tamarin-algebra skipped the Lean proofs and the export audit (`TAMARIN_ALGEBRA_SKIP_PROOFS`) or does not say. The gate stops before running anything; `--allow-unchecked-proofs` runs such a binary for local development |
+| `ALGEBRA_UNPINNED` | the binary's `tamarin-algebra` line does not say `(the pinned revision)`: the source is `-dirty`, another commit (a `[patch]` path to another checkout), had no Git data, or was built with another Lean toolchain (`+toolchain:`) or with `TAMARIN_LAKE` (`+lake:`). The gate stops before running anything; `--allow-unpinned-algebra` runs such a binary for local development |
 
 `XFAIL` (a pending theory that still fails) and `EXCEPTION` (a listed
 verdict difference, with exactly the listed verdicts) are reported and do not
@@ -1092,7 +1111,15 @@ cargo build --profile ci -p tamarin-prover --features lean-unification
 scripts/backend_gate.py --smoke      # 33 theories, about two minutes; what CI runs
 scripts/backend_gate.py --full       # the 454-theory corpus; manual or nightly
 scripts/backend_gate.py --list my.tsv --timeout 300 --runs 3
+# A build against a local tamarin-algebra checkout ([patch] path):
+scripts/backend_gate.py --smoke --allow-unpinned-algebra --bin <binary>
 ```
+
+A build with a `[patch]` path to a local tamarin-algebra checkout (see
+"Algebra backends") reports that checkout's commit, `-dirty` if it has
+changes, and is refused as `ALGEBRA_UNPINNED` unless the run passes
+`--allow-unpinned-algebra`; CI builds the pinned revision and passes
+neither override.
 
 - **`--smoke`** reads `scripts/backend_gate/smoke.tsv`: fast theories over
   Diffie-Hellman, XOR, bilinear pairing, multisets, natural numbers, user
@@ -1167,7 +1194,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_SIMP_NOOP_STATS=1` | Simplify no-op shortcut hit/miss counters to stderr |
 | `TAM_RS_CANON_TABLE_STATS=1` | canon-table cache hit/rebuild counters to stderr |
 | `TAM_RS_TRACE_STATE=1` | one `[STATE]` line per evaluated proof node and a `[PICK]` line per goal ranking, variable indices suppressed (compare with a locally instrumented Haskell build) |
-| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, and those decided "not normal") and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) |
+| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra questions of the constraint solver that it settled in trusted Rust, which only maude and native do, or passed on to the backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, those decided afresh and, of those, the ones refuted) and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) |
 | `TAM_DBG_MAUDE_IO=1` | maude: every command sent to Maude and its reply, cut to 200 characters (`=full` for all of it) |
 | `TAM_DBG_MAUDE_IO_FILTER=<text>` | limit that dump to commands that contain `<text>` (for example `unify`) |
 | `TAM_DBG_MAUDE_INTERRUPT=1` | maude: a line each time a parallel job interrupts a Maude exchange of a later job, with how long that exchange had run |
@@ -1523,20 +1550,21 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   (`tamarin-prover/tests/lean_unification.rs`) compares a whole proof with
   Maude's.
 
-  On the corpus run of November 2026 (451 theories, `TAM_MAUDE_CACHE_STATS=1`)
-  proved-only printed what the Maude backend prints on 450; the other is
-  `native_ac_marker_trace`, whose equation is not AC-coherent. Of 1941374
-  requests answered afresh, native's family was the proved one on 1928367,
-  12820 went to the check (10411 of them with a stored verdict) and all were
-  accepted, none was refused, too large or out of its bound, and 187
-  could not be written, all of them
-  families whose range names a request variable that the member leaves
-  unbound (in the `csf26-ac/fast` copies of `KCL07`, `NSLPK3xor` and
-  `chaum_offline_anonymity`, and one in `SCADA/opc_ua_secure_conversation`),
-  which the rows did not yet write as fresh variables; those took the
-  proved family. They are written now: on each of the three `csf26-ac/fast`
-  theories `unencodable=` went from 62 to 0, with the 62 requests accepted
-  and nothing refused, and the output did not change. The
+  In the proved-only corpus run of November 2026 (451 theories,
+  `TAM_MAUDE_CACHE_STATS=1`; the two that did not finish within 300 s print
+  no counters), of 1843888 requests answered afresh native's family was
+  the proved one on 1830929 and 12959 went to the check (10492 of them with
+  a stored verdict); all were accepted, and none was refused, too large,
+  out of its bound or unencodable (`[UNIFY_CHECK]` summed over the run). An
+  earlier run of the corpus, in which proved-only printed what the Maude
+  backend prints on 450 of the 451 theories (the other is
+  `native_ac_marker_trace`, whose equation is not AC-coherent), still had
+  187 families that could not be written: their range named a request
+  variable that the member leaves unbound (in the `csf26-ac/fast` copies of
+  `KCL07`, `NSLPK3xor` and `chaum_offline_anonymity`, and one in
+  `SCADA/opc_ua_secure_conversation`). The rows write such variables as
+  fresh now, and on each of the three `csf26-ac/fast` theories the 62
+  requests are accepted, with the output unchanged. The
   check costs most on `features/xor/CRxor` (0.45 s without it, 1.32 s with
   it, best of three, `--processors=1`): 0.85 s in the export, nearly all in
   the three checks of a 106-member family (about 45000 questions each,
@@ -1561,12 +1589,21 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   the equations as sent. `[STORE_UNIFY]` in `TAM_MAUDE_CACHE_STATS=1`
   counts the store's requests answered from that memo (`memo=`), with no
   unifier (`none=`), as a split equal to the proved family (`equal=`) or
-  accepted by the check (`checked=`), and kept whole (`whole=`), and the
-  milliseconds spent on each part; `TAM_DBG_STORE_UNIFY=1` prints every
-  request kept whole. The `[ALGEBRA_PROVENANCE] solver` line counts every
-  store request on proved-only as `sent_on`, none as `free_mgu` or
-  `contradiction`, which `proved_only_proof_rests_on_the_proved_exports_and_matches_maude`
-  (`tamarin-prover/tests/lean_unification.rs`) holds it to. On
+  accepted by the check (`checked=`), and kept whole (`whole=`, of which
+  `failed=` because the proposal failed with an error after the proved
+  family was in hand: that error is not latched for the session, and a
+  cancellation stays a cancellation), and the milliseconds spent on each
+  part; `TAM_DBG_STORE_UNIFY=1` prints every request kept whole. A request
+  with a natural-number sum the free unifier cannot sort is not split, as
+  the Maude backend does not split it. The `[ALGEBRA_PROVENANCE] solver`
+  line counts every store request on proved-only as `sent_on`, none as
+  `free_mgu` or `contradiction`, which
+  `proved_only_proof_rests_on_the_proved_exports_and_matches_maude`
+  (`tamarin-prover/tests/lean_unification.rs`) holds it to. In the corpus
+  run of November 2026 above that is 10212143 requests, 8896630 of them
+  from the memo; of the rest 842840 have no unifier, 460826 splits are
+  equal to the proved family, 11847 were accepted by the check, and none
+  was kept whole. On
   `idbased/BP_IBS_2` that is 516354 requests, 440846 of them from the memo;
   of the rest 68363 have no unifier, 6238 are equal and 907 checked. Until
   the check was sent the fresh reading of a range variable spelled like a

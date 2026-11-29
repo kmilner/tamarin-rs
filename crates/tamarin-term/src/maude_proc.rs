@@ -492,6 +492,9 @@ pub struct SharedMaudeCaches {
     /// whose result is used: a parallel job holds its own failure until
     /// then (see [`SharedMaudeCaches::fail`]).
     native_failure: std::sync::OnceLock<NativeFailure>,
+    /// The backend of the handles that share these caches (they all have
+    /// the same), for the label of the solver's tally at teardown.
+    backend: std::sync::OnceLock<AlgebraBackend>,
     /// Memo for the complete answers of the proved unifier, keyed by the
     /// equations as the caller sent them, with the origin each answer counts
     /// under. The export names its witnesses from the query alone and the
@@ -832,7 +835,8 @@ impl Drop for SharedMaudeCaches {
                     ms(&t.nanos_memo),
                 );
             }
-            for line in self.provenance.report() {
+            let backend = self.backend.get().copied().unwrap_or_default();
+            for line in self.provenance.report(backend) {
                 eprintln!("{line}");
             }
             #[cfg(feature = "lean-unification")]
@@ -2443,6 +2447,7 @@ impl MaudeHandle {
         caches: Arc<SharedMaudeCaches>,
     ) -> Result<Self, MaudeError> {
         backend.validate().map_err(MaudeError::Other)?;
+        caches.backend.get_or_init(|| backend);
         // Wrap once: `inner`, the handle, and every `with_fresh_counter_from`
         // clone share this single immutable signature.
         let sig = Arc::new(sig);

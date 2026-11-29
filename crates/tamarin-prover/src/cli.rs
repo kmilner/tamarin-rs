@@ -338,12 +338,13 @@ struct LoadOpts {
 #[derive(Debug, Clone, ClapArgs)]
 struct ToolOpts {
     /// Algebra backend (default: maude). proved-only answers every algebra
-    /// query that reaches the backend with proved code; the solver's own
-    /// algebra in front of it (free unification, normal-form checks,
-    /// matching without AC) is trusted Rust on every backend. native answers
+    /// query that reaches the backend with proved code, and the solver sends
+    /// it every unification, normal-form verdict and match; what Rust still
+    /// decides is listed in README.md, "What is trusted". native answers
     /// each query the Maude backend hands to Maude with proved code, and
-    /// every other query exactly as the Maude backend does. Both need
-    /// lean-unification and never start Maude.
+    /// every other query exactly as the Maude backend does, which settles
+    /// free unification, normal-form checks and matching without AC in Rust.
+    /// Both need lean-unification and never start Maude.
     #[arg(long = "algebra-backend", global = true, value_name = "BACKEND",
           value_parser = ["maude", "proved-only", "native"])]
     algebra_backend: Option<String>,

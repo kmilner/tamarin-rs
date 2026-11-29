@@ -73,9 +73,10 @@ pub enum VariantRoute {
     ProvedMaudeListing,
 }
 
-/// An algebra question the constraint solver answered in trusted Rust on
-/// every backend, or passed on to the backend handle after a Rust front end
-/// looked at it. The handle's own tallies count what it then answered.
+/// An algebra question of the constraint solver's own: answered in trusted
+/// Rust (on Maude and native only; proved-only answers none of them in Rust,
+/// so it counts only the `*SentOn` kinds), or passed on to the backend
+/// handle. The handle's own tallies count what it then answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SolverAnswer {
     /// The equation store's free unifier solved a request alone: its most
@@ -84,8 +85,10 @@ pub enum SolverAnswer {
     /// The equation store's free unifier found no unifier: the store is
     /// contradictory and the handle is not asked.
     UnifyContradiction,
-    /// The equation store sent the AC/C equations left by the free unifier
-    /// to the handle, and composes its answer with the free unifier's.
+    /// The equation store asked the handle: on Maude and native for the
+    /// AC/C equations left by the free unifier, whose answer it composes with
+    /// the free unifier's; on proved-only for the whole request
+    /// (`MaudeHandle::certified_unify_split`).
     UnifySentOn,
     /// The normal-form check decided a term without asking the handle.
     NormalFormStructural,
@@ -206,8 +209,9 @@ impl Provenance {
     }
 
     /// The solver's own answers, beside the handle's: one line, first, when
-    /// it counted any.
-    fn solver_report(&self) -> Option<String> {
+    /// it counted any. Its label says how to read it on `backend`; tests and
+    /// scripts read the counts after the label's `): `.
+    fn solver_report(&self, backend: crate::algebra_backend::AlgebraBackend) -> Option<String> {
         use SolverAnswer::*;
         let n = |answer| self.solver(answer);
         let all = [
@@ -224,8 +228,13 @@ impl Provenance {
         if all.iter().all(|answer| n(*answer) == 0) {
             return None;
         }
+        let label = if backend.may_settle_unification_in_rust() {
+            "trusted Rust on maude and native, sent_on what went on to the backend"
+        } else {
+            "proved-only settles none in Rust, sent_on is every one; normal forms are under [NORMAL_FORMS]"
+        };
         Some(format!(
-            "[ALGEBRA_PROVENANCE] solver (trusted Rust on every backend; the lines below count only what reached the backend): unify free_mgu={} contradiction={} sent_on={} | normal_form structural={} sent_on={} | source_match local={} sent_on={} | guard_match local={} sent_on={}",
+            "[ALGEBRA_PROVENANCE] solver ({label}; the lines below count only what reached the backend): unify free_mgu={} contradiction={} sent_on={} | normal_form structural={} sent_on={} | source_match local={} sent_on={} | guard_match local={} sent_on={}",
             n(UnifyFree),
             n(UnifyContradiction),
             n(UnifySentOn),
@@ -239,8 +248,8 @@ impl Provenance {
     }
 
     /// One line for the solver's own answers, then one line per command the
-    /// handle answered anything of, for `TAM_MAUDE_CACHE_STATS`.
-    pub(crate) fn report(&self) -> Vec<String> {
+    /// handle answered anything of, for `TAM_MAUDE_CACHE_STATS` on `backend`.
+    pub(crate) fn report(&self, backend: crate::algebra_backend::AlgebraBackend) -> Vec<String> {
         let snapshot = self.snapshot();
         let names = ["proved", "assumed", "native_rust", "shared_rust", "maude"];
         let row = |cells: &[u64; ORIGINS]| {
@@ -282,6 +291,9 @@ impl Provenance {
                         )
                     }),
             );
-        self.solver_report().into_iter().chain(handle).collect()
+        self.solver_report(backend)
+            .into_iter()
+            .chain(handle)
+            .collect()
     }
 }
