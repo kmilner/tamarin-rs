@@ -260,9 +260,6 @@ pub struct MaudeStats {
     /// Unification requests the proved Lean export answered afresh. Always
     /// zero on the Maude backend.
     pub lean_unify_count: u64,
-    /// Those among them whose witnesses kept the export's names, because the
-    /// family was not the composition the Maude backend builds.
-    pub lean_unify_unspelled: u64,
     /// Existence questions for unification the proved Lean existence export
     /// decided afresh, without listing a family. Always zero on the Maude
     /// backend.
@@ -3481,7 +3478,6 @@ impl MaudeHandle {
         match spelled {
             Some(spelled) => Ok(spelled),
             None => {
-                self.bump_stats(|stats| stats.lean_unify_unspelled += 1);
                 let unspelled = &self.caches.stats.lean_unify_unspelled;
                 unspelled.fetch_add(1, Ordering::Relaxed);
                 family
@@ -3987,7 +3983,6 @@ impl MaudeHandle {
             .engine_named(residual, &family)
             .map_err(|e| self.lean_error(e))?;
         if !named {
-            self.bump_stats(|stats| stats.lean_unify_unspelled += 1);
             let unspelled = &self.caches.stats.lean_unify_unspelled;
             unspelled.fetch_add(1, Ordering::Relaxed);
         }
