@@ -191,16 +191,26 @@ not proved:
     remaining AC and C equations go to the backend, and Rust composes the
     reply with the free unifier. A request with a natural-number sum that
     the free unifier cannot sort goes to the backend whole.
-  - The normal-form check behind the "non-normal terms" contradiction
-    (`has_non_normal_terms` and `SubstNfChecker` in
-    `constraint/solver/contradictions.rs`, through
+  - On `maude` and `native` only, the normal-form check behind the
+    "non-normal terms" contradiction (`has_non_normal_terms` and
+    `SubstNfChecker` in `constraint/solver/contradictions.rs`, through
     `norm::nf_via_haskell_maude_with_sig`, `go_nf` in
     `tamarin-term/src/norm.rs`). It uses hand-written patterns for
     Diffie-Hellman, exclusive or and bilinear pairing, the free matcher for
     every rule whose left side has no AC or C operator, and the rule that
     two different AC operators at the root never match. Only the remaining
     AC and C matches go to the backend. A "not normal" verdict closes a
-    branch.
+    branch. On proved-only (`AlgebraBackend::may_decide_normal_forms_in_rust`)
+    every such verdict, a variable's included, is the proved normalizer's
+    reply on the term compared with the term (`MaudeHandle::is_normal_form`):
+    on a certified table the reply is the unique normal form, so the
+    comparison decides; on any other table it is an irreducible reduct, so
+    an equal reply proves the term normal and a different one refutes it on
+    the premise that the equations are convergent. A refusal is an error,
+    never "normal". What stays Rust there is which subterms are asked,
+    Tamarin's definition, read from the signature's irreducible symbols, and
+    `SubstNfChecker`'s rule that a term the substitution leaves unchanged is
+    not created by it.
   - On `maude` and `native` only, matching without AC or C operators: in
     source refinement (`prepare_source_match` in
     `constraint/solver/sources.rs`, through `solve_match_lterm`), and of
@@ -275,7 +285,7 @@ through the trusted encoders and decoders above. A table the certifier did
 not accept adds the premise that the equations are convergent (see
 [Convergence](#convergence)). The questions the solver settles itself are
 answered by the trusted Rust of the first item, on proved-only as on the
-other two backends.
+other two backends, except its normal forms.
 
 Code that only proposes is not trusted. This covers native's own variant
 solvers, the unproved generator of Maude's listings, the factoring that

@@ -963,6 +963,18 @@ match goes to the proved matcher.
 (`crates/tamarin-prover/tests/lean_unification.rs`) checks this on
 `Tutorial.spthy`, and that the output equals native's.
 
+### The solver's normal-form check on proved-only
+
+On proved-only the solver's normal-form verdicts (`has_non_normal_terms`,
+`SubstNfChecker` in `contradictions.rs`) come from the proved normalizer,
+never from `norm::go_nf` (README, "What is trusted"). The cells
+`normal_form structural=` and `sent_on=` of `[ALGEBRA_PROVENANCE] solver (…)`
+in `TAM_MAUDE_CACHE_STATS=1` count `go_nf`'s verdicts, and are 0 on every
+proved-only run; `proved_only_takes_no_normal_form_verdict_from_rust`
+(`native_backend.rs`) checks that on a certified and an uncertified table,
+and `proved_only_normal_forms_agree_with_go_nf_without_asking_it`
+(`norm_tests.rs`) that the two verdicts agree on every pattern `go_nf` knows.
+
 ### The "assumed convergent" line
 
 On native and proved-only a proved certifier examines the session's rewrite
@@ -1133,7 +1145,7 @@ reference path whose output is byte-identical):
 | `TAM_RS_SIMP_NOOP_STATS=1` | Simplify no-op shortcut hit/miss counters to stderr |
 | `TAM_RS_CANON_TABLE_STATS=1` | canon-table cache hit/rebuild counters to stderr |
 | `TAM_RS_TRACE_STATE=1` | one `[STATE]` line per evaluated proof node and a `[PICK]` line per goal ranking, variable indices suppressed (compare with a locally instrumented Haskell build) |
-| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, on proved-only `[UNIFY_CHECK]`, and on native and proved-only `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) |
+| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra answers the constraint solver settled in trusted Rust or passed on, on every backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, and those decided "not normal") and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) |
 | `TAM_DBG_MAUDE_IO=1` | maude: every command sent to Maude and its reply, cut to 200 characters (`=full` for all of it) |
 | `TAM_DBG_MAUDE_IO_FILTER=<text>` | limit that dump to commands that contain `<text>` (for example `unify`) |
 | `TAM_DBG_MAUDE_INTERRUPT=1` | maude: a line each time a parallel job interrupts a Maude exchange of a later job, with how long that exchange had run |
