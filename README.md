@@ -255,7 +255,10 @@ not proved:
     (about 0.4 s for Diffie-Hellman, 0.7 s more for bilinear pairing). The
     building of intruder rules from variants, its filters
     (`intruder_rules.rs`) and the comparison of rules through the proved
-    matcher are trusted Rust on every backend.
+    matcher are trusted Rust on every backend. On proved-only the
+    minimisation of intruder rules does not reject a pair of rules because
+    their terms cannot unify (a clash of head symbols); the backend's
+    unifier answers that (`AlgebraBackend::may_settle_unification_in_rust`).
   - The constraint rules that encode the built-in equations, like every
     other constraint-solving rule. These include forbidden exponentiation
     and pairing, impossible chains, and the sort checks of `Fr` facts in

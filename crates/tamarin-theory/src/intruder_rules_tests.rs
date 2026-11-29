@@ -228,18 +228,18 @@ fn fingerprint_rejects_are_shape_clashes_only() {
 
     // Differing top symbol (and arity): `unifyRaw`'s NoEq arm needs
     // `lfsym == rfsym`, so the zipped conclusion equation has no unifier.
-    assert!(!fp(&pair_rule).may_be_duplicate(&fp(&fst_rule)));
-    assert!(!fp(&pair_rule).may_be_subset(&fp(&fst_rule)));
+    assert!(!fp(&pair_rule).may_be_duplicate(&fp(&fst_rule), true));
+    assert!(!fp(&pair_rule).may_be_subset(&fp(&fst_rule), true));
     // `Var` against `FApp`: any unifier binds the variable to a
     // non-variable, which `isRenaming` rejects.
-    assert!(!fp(&pair_rule).may_be_duplicate(&fp(&var_rule)));
-    assert!(!fp(&pair_rule).may_be_subset(&fp(&var_rule)));
+    assert!(!fp(&pair_rule).may_be_duplicate(&fp(&var_rule), true));
+    assert!(!fp(&pair_rule).may_be_subset(&fp(&var_rule), true));
     // Colliding fingerprints (same tags, same top symbols) pass both
     // prechecks even though the rules are not duplicates.
-    assert!(fp(&pair_rule).may_be_duplicate(&fp(&nested_rule)));
-    assert!(fp(&pair_rule).may_be_subset(&fp(&nested_rule)));
+    assert!(fp(&pair_rule).may_be_duplicate(&fp(&nested_rule), true));
+    assert!(fp(&pair_rule).may_be_subset(&fp(&nested_rule), true));
     // Identical rules pass, as they must: they ARE duplicates.
-    assert!(fp(&pair_rule).may_be_duplicate(&fp(&pair_rule)));
+    assert!(fp(&pair_rule).may_be_duplicate(&fp(&pair_rule), true));
 
     // A rule with no conclusion can never be `equalSubsetRuleUpToRenaming`
     // (`head co2`/`head co1` have nothing to unify).
@@ -255,14 +255,23 @@ fn fingerprint_rejects_are_shape_clashes_only() {
         vec![],
         vec![],
     );
-    assert!(!fp(&no_conc).may_be_subset(&fp(&pair_rule)));
-    assert!(!fp(&pair_rule).may_be_subset(&fp(&no_conc)));
+    assert!(!fp(&no_conc).may_be_subset(&fp(&pair_rule), true));
+    assert!(!fp(&pair_rule).may_be_subset(&fp(&no_conc), true));
 
     // A one-argument AC application is `Opaque`: HS assumes such terms
     // never occur (Term/Unification.hs), so it licenses no reject.
     let ac_singleton = ku_rule_over_var("a", |a| unsafe_f_app(FunSym::Ac(AcSym::Mult), vec![a]));
-    assert!(fp(&ac_singleton).may_be_duplicate(&fp(&var_rule)));
-    assert!(fp(&ac_singleton).may_be_duplicate(&fp(&pair_rule)));
+    assert!(fp(&ac_singleton).may_be_duplicate(&fp(&var_rule), true));
+    assert!(fp(&ac_singleton).may_be_duplicate(&fp(&pair_rule), true));
+
+    // Proved-only (no `settle`) rejects no pair for a clash of terms, which
+    // is the unifier's verdict; the rejects that rest on the syntax of facts
+    // and of a renaming stay.
+    assert!(fp(&pair_rule).may_be_duplicate(&fp(&fst_rule), false));
+    assert!(fp(&pair_rule).may_be_subset(&fp(&fst_rule), false));
+    assert!(fp(&pair_rule).may_be_duplicate(&fp(&var_rule), false));
+    assert!(fp(&pair_rule).may_be_subset(&fp(&var_rule), false));
+    assert!(!fp(&no_conc).may_be_subset(&fp(&pair_rule), false));
 }
 
 // `minimize_intruder_rules`' fingerprint prechecks are pure filters: on a
@@ -309,13 +318,13 @@ fn minimize_keeps_order_across_differing_and_colliding_fingerprints() {
             }
             let dup = equal_duplicate_rule_up_to_renaming(&maude, &rules[i], &rules[j]).unwrap();
             let sub = equal_subset_rule_up_to_renaming(&maude, &rules[i], &rules[j]).unwrap();
-            if !fp_i.may_be_duplicate(fp_j) {
+            if !fp_i.may_be_duplicate(fp_j, true) {
                 assert!(!dup);
                 rejected += 1;
             } else if !dup {
                 passed_but_false += 1;
             }
-            if !fp_i.may_be_subset(fp_j) {
+            if !fp_i.may_be_subset(fp_j, true) {
                 assert!(!sub);
                 rejected += 1;
             }

@@ -586,11 +586,16 @@ impl RuleFingerprint {
     /// `matchFacts` over `zip (pr1++co1++ac1) (pr2++co2++ac2)`, failing on a
     /// fact-tag mismatch and otherwise extending the equation set by
     /// `zipWith Equal t1 t2`; both zips truncate, and so do these.
-    fn may_be_duplicate(&self, other: &RuleFingerprint) -> bool {
+    ///
+    /// Without `settle` (proved-only,
+    /// `AlgebraBackend::may_settle_unification_in_rust`) no pair is rejected
+    /// for a clash of terms: that is a verdict of the unifier, and the
+    /// check's own unification answers it.
+    fn may_be_duplicate(&self, other: &RuleFingerprint, settle: bool) -> bool {
         self.facts
             .iter()
             .zip(other.facts.iter())
-            .all(|(a, b)| a.tag == b.tag && !a.clashes_with(b))
+            .all(|(a, b)| a.tag == b.tag && !(settle && a.clashes_with(b)))
     }
 
     /// Necessary condition for `equal_subset_rule_up_to_renaming(r1, r2)`,
@@ -604,12 +609,19 @@ impl RuleFingerprint {
     ///    that `isRenamingPerRule` already accepted, hence a
     ///    variable-to-variable `σ`, so every `r2` premise needs an `r1`
     ///    premise it can be mapped onto.
-    fn may_be_subset(&self, other: &RuleFingerprint) -> bool {
+    ///
+    /// Without `settle`, as in [`Self::may_be_duplicate`], the clash of the
+    /// conclusions' terms is left to the check's unification. The rest is
+    /// about the syntax of facts and of a renaming, not about the unifier.
+    fn may_be_subset(&self, other: &RuleFingerprint, settle: bool) -> bool {
         let (Some(i1), Some(i2)) = (self.head_conc, other.head_conc) else {
             return false;
         };
         let (co1, co2) = (&self.facts[i1], &other.facts[i2]);
-        if co1.tag != co2.tag || co1.terms.len() != co2.terms.len() || co1.clashes_with(co2) {
+        if co1.tag != co2.tag
+            || co1.terms.len() != co2.terms.len()
+            || (settle && co1.clashes_with(co2))
+        {
             return false;
         }
         other.facts[..other.prems].iter().all(|p2| {
@@ -693,6 +705,9 @@ fn minimize_intruder_rules(
     // summarises each rule once and rejects pairs whose full check provably
     // answers false, before the rule clone / `renameAvoiding` / unifier call.
     let fps: Vec<RuleFingerprint> = rules.iter().map(RuleFingerprint::of).collect();
+    // On proved-only no pair is rejected because its terms cannot unify:
+    // the check asks the backend's unifier instead.
+    let settle = maude.backend().may_settle_unification_in_rust();
     let mut kept: Vec<bool> = vec![false; n];
     for i in 0..n {
         let r_i = &rules[i];
@@ -710,10 +725,10 @@ fn minimize_intruder_rules(
                 continue;
             }
             let r_j = &rules[j];
-            if (fps[i].may_be_duplicate(&fps[j])
+            if (fps[i].may_be_duplicate(&fps[j], settle)
                 && equal_duplicate_rule_up_to_renaming(maude, r_i, r_j)?)
                 || (!diff
-                    && fps[i].may_be_subset(&fps[j])
+                    && fps[i].may_be_subset(&fps[j], settle)
                     && equal_subset_rule_up_to_renaming(maude, r_i, r_j)?)
             {
                 dropped = true;
