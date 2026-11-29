@@ -1417,7 +1417,8 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   products (`uniform_ac_multiplicities_keep_wide_principal_sums`,
   `ac_output_budget_covers_every_two_by_six_allocation` in
   `tamarin-term/tests/native_backend.rs`) asked more than 2^24 questions
-  where the total unifier asked far fewer; past the bound the proved
+  where the total unifier asked far fewer (the largest check of the corpus
+  asks 91246, in `features/xor/CH07`); past the bound the proved
   family, already in hand, answers (`over_budget=`) and the session goes
   on. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
 
@@ -1443,7 +1444,8 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   `native_ac_marker_trace`, whose equation is not AC-coherent. Of 1941374
   requests answered afresh, native's family was the proved one on 1928367,
   12820 went to the check (10411 of them with a stored verdict) and all were
-  accepted, none was refused, and 187 could not be written, all of them
+  accepted, none was refused, too large or out of its bound, and 187
+  could not be written, all of them
   families whose range names a request variable that the member leaves
   unbound (in the `csf26-ac/fast` copies of `KCL07`, `NSLPK3xor` and
   `chaum_offline_anonymity`, and one in `SCADA/opc_ua_secure_conversation`);

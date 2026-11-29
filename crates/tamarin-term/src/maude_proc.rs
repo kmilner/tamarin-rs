@@ -1219,9 +1219,9 @@ pub fn is_variant_failure(message: &str) -> bool {
 /// family proposed, which can cost far more than listing it: on two stress
 /// tests of wide AC products it asked more than 2^24 questions where the
 /// total unifier asked a fraction. Past this bound the proved family, which
-/// is in hand, is the answer. The largest check of the corpus asks 46551
-/// questions. The count is a function of the request, so the bound is
-/// deterministic.
+/// is in hand, is the answer. The largest check of the corpus asks 91246
+/// questions (`features/xor/CH07` and its copies). The count is a function
+/// of the request, so the bound is deterministic.
 #[cfg(feature = "lean-unification")]
 const UNIFY_CHECK_WORK: u64 = 1 << 20;
 
@@ -3676,16 +3676,13 @@ impl MaudeHandle {
             return;
         }
         let why = match verdict {
-            UnifyCheck::Refused { reason, member } => {
-                let text = match reason {
-                    1 => "its rows name the request's variables otherwise",
-                    2 => "a term has no sort at or below its variable's",
-                    3 => "it is no unifier",
-                    4 => "it covers no member of the proved family, at index",
-                    _ => "an unknown reason",
-                };
-                format!("refused, reason {reason}: member {member}: {text}")
-            }
+            UnifyCheck::Refused { reason, member } => match reason {
+                1 => format!("reason 1: member {member} names the request's variables otherwise"),
+                2 => format!("reason 2: a term of member {member} has the wrong sort"),
+                3 => format!("reason 3: member {member} is no unifier"),
+                4 => format!("reason 4: member {member} of the proved family is covered by none"),
+                _ => format!("reason {reason}, member {member}"),
+            },
             UnifyCheck::Malformed => "malformed rows".to_owned(),
             UnifyCheck::GaveUp => "the check gave up".to_owned(),
             UnifyCheck::Accepted => return,
@@ -3693,7 +3690,7 @@ impl MaudeHandle {
         let request = unify_request_text(eqs);
         eprintln!(
             "[UNIFY_CHECK] warning: the proved check did not accept native's {native} unifiers \
-             ({why}); the proved unifier's {proved} answer instead, for {request}"
+             ({why}); answered with the proved unifier's {proved} instead, for {request}"
         );
     }
 

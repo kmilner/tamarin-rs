@@ -352,9 +352,7 @@ impl Proposal {
                     }
                 }
             }
-            let hint = if !fits {
-                at
-            } else if rows.get(at) == Some(&written) {
+            let hint = if !fits || rows.get(at) == Some(&written) {
                 at
             } else if let Some(&j) = by_rows.get(written.as_slice()) {
                 j
