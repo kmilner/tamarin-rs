@@ -1885,8 +1885,11 @@ pub(crate) enum SourceMatch<T> {
 
 /// Cheap half of Haskell's `maybeMatcher`.  In particular, reject action
 /// sources with incompatible application heads before forcing their lazy
-/// saturated cases or asking Maude for an AC match.
+/// saturated cases or asking Maude for an AC match.  The head comparison
+/// decides that a match does not exist, so proved-only leaves it to the
+/// matcher (`AlgebraBackend::may_settle_matches_in_rust`).
 pub(super) fn source_goal_may_match(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
     source: &crate::constraint::constraints::Goal,
     live: &crate::constraint::constraints::Goal,
 ) -> bool {
@@ -1905,7 +1908,20 @@ pub(super) fn source_goal_may_match(
                 && live_fact.terms.len() == 1 =>
         {
             match (&source_fact.terms[0], &live_fact.terms[0]) {
-                (Term::App(source_head, _), Term::App(live_head, _)) => source_head == live_head,
+                (Term::App(_, _), Term::App(_, _))
+                    if !maude.backend().may_settle_matches_in_rust() =>
+                {
+                    true
+                }
+                (Term::App(source_head, _), Term::App(live_head, _)) => {
+                    let may_match = source_head == live_head;
+                    if !may_match {
+                        maude.record_solver(
+                            tamarin_term::algebra_provenance::SolverAnswer::SourceMatchLocal,
+                        );
+                    }
+                    may_match
+                }
                 // Do not reject a non-Fresh live term for the abstract
                 // `t:Fresh` source here.  Current Haskell checks
                 // `sortOfLNTerm tPat` after already pattern-matching tPat as
@@ -1940,7 +1956,7 @@ fn find_prepared_source(
 ) -> Result<Option<(Vec<SourceCase>, PreparedSourceMatch)>, crate::prove::ProveError> {
     // Goal matching uses the layout alone. Force the proof's sources only
     // after finding a candidate. Saturation supplies its iteration directly.
-    let matches = |source: &Source| source_goal_may_match(&source.goal, live_goal);
+    let matches = |source: &Source| source_goal_may_match(&ctx.maude, &source.goal, live_goal);
     let materialized;
     let sources = match iteration {
         Some(sources) => sources,
@@ -2010,14 +2026,21 @@ fn prepare_source_match(
         tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(renamed_abstract_node)),
     ));
 
-    // The local matcher's verdicts are trusted Rust on every backend; the
-    // session's tally counts them beside the backend's own answers.
+    // The local matcher's verdicts are trusted Rust; the session's tally
+    // counts them beside the backend's own answers. Proved-only asks the
+    // matcher every time. Its complete set has one member where Rust finds
+    // one, binding every pattern variable in variable order as `to_list`
+    // does.
     use tamarin_term::algebra_provenance::SolverAnswer;
     use tamarin_term::unification::MatchOutcome;
-    let local = tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _>(
-        &tamarin_term::lterm::sort_of_name,
-        tamarin_term::rewriting::Match::DelayedMatches(pairs.clone()),
-    );
+    let local = if ctx.maude.backend().may_settle_matches_in_rust() {
+        tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _>(
+            &tamarin_term::lterm::sort_of_name,
+            tamarin_term::rewriting::Match::DelayedMatches(pairs.clone()),
+        )
+    } else {
+        MatchOutcome::NeedsAc
+    };
     ctx.maude.record_solver(match local {
         MatchOutcome::NeedsAc => SolverAnswer::SourceMatchSentOn,
         _ => SolverAnswer::SourceMatchLocal,

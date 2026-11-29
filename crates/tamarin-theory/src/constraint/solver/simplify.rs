@@ -1521,10 +1521,28 @@ fn try_match_all_guards(
                     // Compare at the LNTerm level (not raw parser AST) so
                     // structurally-equal terms still match.
                     (false, false) => {
-                        maude.record_solver(
-                            tamarin_term::algebra_provenance::SolverAnswer::GuardMatchLocal,
-                        );
-                        if s_subst == t_subst {
+                        // Proved-only asks the matcher whether the two
+                        // sides are equal modulo the theory
+                        // (`AlgebraBackend::may_settle_matches_in_rust`).
+                        let equal = if maude.backend().may_settle_matches_in_rust() {
+                            maude.record_solver(
+                                tamarin_term::algebra_provenance::SolverAnswer::GuardMatchLocal,
+                            );
+                            s_subst == t_subst
+                        } else {
+                            maude.record_solver(
+                                tamarin_term::algebra_provenance::SolverAnswer::GuardMatchSentOn,
+                            );
+                            let eqs = [tamarin_term::rewriting::Equal {
+                                lhs: s_subst,
+                                rhs: t_subst,
+                            }];
+                            !maude
+                                .match_eqs_skolemize_both(&eqs, pattern_vars)
+                                .map_err(crate::prove::ProveError::from)?
+                                .is_empty()
+                        };
+                        if equal {
                             rec(
                                 maude,
                                 vars,
@@ -1558,8 +1576,13 @@ fn try_match_all_guards(
                 // depends only on `vars`).
                 let (pat_lnt, subj_lnt) = (pat_term, subj_term);
                 let mut struct_subst = std::collections::BTreeMap::new();
-                let struct_outcome =
-                    structural_match(&pat_lnt, &subj_lnt, pattern_vars, &mut struct_subst);
+                // Proved-only asks the matcher every time
+                // (`AlgebraBackend::may_settle_matches_in_rust`).
+                let struct_outcome = if maude.backend().may_settle_matches_in_rust() {
+                    structural_match(&pat_lnt, &subj_lnt, pattern_vars, &mut struct_subst)
+                } else {
+                    StructMatch::NeedsAc
+                };
                 maude.record_solver(match struct_outcome {
                     StructMatch::NeedsAc => {
                         tamarin_term::algebra_provenance::SolverAnswer::GuardMatchSentOn
@@ -1961,13 +1984,18 @@ fn match_atom_via_maude(
     // through ONE shared `mappings` State via `forM_`, short-circuiting on
     // the FIRST `Left`.  Mirror that: a shared `struct_subst`, stop on the
     // first non-`Matched` outcome and remember WHICH (NoMatcher vs NeedsAc).
-    let mut outcome = StructMatch::Matched;
-    for eq in &eqs {
-        match structural_match(&eq.lhs, &eq.rhs, pattern_vars, &mut struct_subst) {
-            StructMatch::Matched => {}
-            other => {
-                outcome = other;
-                break;
+    // Proved-only asks the matcher every time
+    // (`AlgebraBackend::may_settle_matches_in_rust`).
+    let mut outcome = StructMatch::NeedsAc;
+    if maude.backend().may_settle_matches_in_rust() {
+        outcome = StructMatch::Matched;
+        for eq in &eqs {
+            match structural_match(&eq.lhs, &eq.rhs, pattern_vars, &mut struct_subst) {
+                StructMatch::Matched => {}
+                other => {
+                    outcome = other;
+                    break;
+                }
             }
         }
     }

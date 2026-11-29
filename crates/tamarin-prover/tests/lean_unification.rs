@@ -126,6 +126,44 @@ fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
     }
 }
 
+/// The solver's source matcher and guard matcher, and the head filter in
+/// front of the sources, answer matches in Rust on native (`local`). On
+/// proved-only they send every match to the proved matcher (`sent_on`), and
+/// the proof is the same.
+#[test]
+fn proved_only_solver_asks_the_proved_matcher_for_every_match() {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tamarin-prover/examples/Tutorial.spthy");
+    let stats = [("TAM_MAUDE_CACHE_STATS", "1")];
+    let (proved_stdout, proved_stderr) =
+        run_model_with(&example, "proved-only", &["--prove"], &stats);
+    assert!(
+        proved_stdout.contains("Client_auth (all-traces): verified"),
+        "{proved_stdout}"
+    );
+    for site in ["source_match", "guard_match"] {
+        let local = solver_answers(&proved_stderr, &format!("{site} local"));
+        let sent_on = solver_answers(&proved_stderr, &format!("{site} sent_on"));
+        assert_eq!(local, 0, "{site}: {proved_stderr}");
+        assert!(sent_on > 0, "{site}: {proved_stderr}");
+    }
+    assert_eq!(provenance(&proved_stderr, "match", "shared_rust"), 0);
+    if !common::maude_available() {
+        return;
+    }
+    let (native_stdout, native_stderr) = run_model_with(&example, "native", &["--prove"], &stats);
+    for site in ["source_match", "guard_match"] {
+        let local = solver_answers(&native_stderr, &format!("{site} local"));
+        assert!(local > 0, "{site}: {native_stderr}");
+    }
+    assert_parity(
+        Parity::Output,
+        &proved_stdout,
+        &native_stdout,
+        "Tutorial.spthy",
+    );
+}
+
 fn comparable_proof(stdout: &str) -> String {
     common::normalize_stdout(stdout)
         .lines()

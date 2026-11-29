@@ -793,8 +793,12 @@ fn source_probe_rejects_incompatible_action_heads_early() {
     let mult = action(AcSym::Mult);
     let xor = action(AcSym::Xor);
 
-    assert!(source_goal_may_match(&mult, &mult));
-    assert!(!source_goal_may_match(&mult, &xor));
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::dh_maude_sig());
+    assert!(source_goal_may_match(&maude, &mult, &mult));
+    assert!(!source_goal_may_match(&maude, &mult, &xor));
 }
 
 #[test]
@@ -899,7 +903,11 @@ fn source_probe_preserves_haskell_fresh_pattern_semantics() {
     );
     let live = Goal::Action(nvar(2), crate::fact::ku_fact(mterm(3)));
 
-    assert!(source_goal_may_match(&source, &live));
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    assert!(source_goal_may_match(&maude, &source, &live));
 }
 
 #[test]

@@ -4,9 +4,10 @@
 //! The backend answers the questions that reach the handle
 //! ([`crate::maude_proc::MaudeHandle`]). On every backend the constraint
 //! solver settles many algebra questions in trusted Rust first: the free
-//! part of a unification in the equation store, the normal-form check, and
-//! matches that need no AC or C reasoning (README, "What is trusted";
-//! counted by [`crate::algebra_provenance::SolverAnswer`]).
+//! part of a unification in the equation store and the normal-form check,
+//! and, except on proved-only, matches that need no AC or C reasoning
+//! (README, "What is trusted"; counted by
+//! [`crate::algebra_provenance::SolverAnswer`]).
 //!
 //! Proved-only starts no Maude process. Its unifier, matcher and normalizer
 //! are Lean exports that carry whole-command theorems; a unification may
@@ -48,12 +49,13 @@ impl AlgebraBackend {
         self == Self::Maude
     }
 
-    /// Whether a trusted Rust shortcut of the backend's caller may decide
-    /// that a match does not exist without asking the matcher (`may_match`
-    /// in `EquationStore::remove_permutations`). Proved-only runs no Rust
-    /// front end of the backend, so only Maude and native may. The solver's
-    /// own matching shortcuts run on every backend (README, "What is
-    /// trusted").
+    /// Whether trusted Rust may answer a match without asking the matcher:
+    /// decide that none exists (`may_match` in
+    /// `EquationStore::remove_permutations`, the head filter in front of the
+    /// sources), or compute the one matcher of a problem with no AC or C
+    /// symbol facing another (the solver's source and guard matchers).
+    /// Proved-only promises that proved code answers every match, so only
+    /// Maude and native may.
     pub fn may_settle_matches_in_rust(self) -> bool {
         self != Self::ProvedOnly
     }
