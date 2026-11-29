@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """backend_gate.py — regression gate for the proved-only algebra backend.
 
-That the native backend answers correctly is a theorem. That it answers at
-all, and how fast, is not, so this gate measures both against the Maude
-backend of the same binary. It proves every theory of a list on both backends
+That the proved-only backend answers correctly is a theorem. That it
+answers at all, and how fast, is not, so this gate measures both against the
+Maude backend of the same binary. It proves every theory of a list on both
 (`--algebra-backend=maude` and `=proved-only`), each prover process under its
 own memory cap and timeout, and fails when
 

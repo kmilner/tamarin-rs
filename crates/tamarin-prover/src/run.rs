@@ -858,7 +858,7 @@ fn ensure_maude(args: &Args, maude_path: &str) -> (bool, String) {
 /// for both the version check and every later maude spawn (Console.hs), so the reported version is always the invoked binary's.
 fn maude_invocation_path(args: &Args) -> String {
     if !args.algebra_backend.uses_maude() {
-        // Do not even resolve/probe a default binary in proved-only mode.
+        // Do not even resolve/probe a default binary on native or proved-only.
         return args.maude_path.clone().unwrap_or_default();
     }
     args.maude_path.clone().unwrap_or_else(default_maude_path)
