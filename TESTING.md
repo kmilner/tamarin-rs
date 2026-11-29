@@ -1019,6 +1019,28 @@ user-defined exclusive or. `every_backend_prints_the_same_ac_coherence_warning`
 wellformedness block of the marker theory and of its coherent extension
 (`native_ac_coherent_extension.spthy`) across the backends of the binary.
 
+### Variants the loader supplies on proved-only
+
+On Maude and native the theory loader supplies two kinds of variants without
+asking the backend, as upstream Tamarin does: a protocol rule without a
+reducible function symbol is its own only variant
+(`tools/rule_variants.rs`), and the Diffie-Hellman and bilinear-pairing
+intruder rules are read from the precomputed files
+`data/intruder_variants_{dh,bp}.spthy` (`intruder_variants.rs`).
+Proved-only (`AlgebraBackend::may_supply_variants_in_rust`) asks the backend
+for the variants of such a rule and fails unless they are the identity. It
+uses a precomputed file only after `certify_intruder_variant_rules` has
+compared it, once per process, with the rules built from the variants that
+the proved export of Maude's listings gives on the file's own signature
+(about 0.4 s for the Diffie-Hellman file, 0.7 s for the bilinear-pairing
+one). With `TAM_DBG_VARIANTS=1` a run prints the comparison's counts on
+stderr. Three tests in `crates/tamarin-prover/tests/native_backend.rs` pin
+this: `proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols`,
+`the_precomputed_intruder_rules_are_certified_by_the_proved_variants` (every
+answer of the comparing session is proved, and two variant queries per file
+come from the proved listing) and `a_tampered_precomputed_intruder_rule_is_refused`
+(a changed rule and a missing rule).
+
 ### Interactive mode on proved-only
 
 `tamarin-rs interactive --algebra-backend=proved-only <theories>` serves the

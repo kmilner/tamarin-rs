@@ -928,3 +928,148 @@ fn native_installation_self_test_is_rejected_without_probing() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("native supports batch"));
     assert!(!fixture.dir.join("called").exists());
 }
+
+/// A theory whose first two rules have no reducible function symbol, beside
+/// one that has (`sdec`).
+#[cfg(feature = "lean-unification")]
+const IRREDUCIBLE_RULES: &str = "theory IrreducibleRules\nbegin\n\
+     builtins: symmetric-encryption\n\
+     rule A:\n  [ Fr(~k) ] --[ S(~k) ]-> [ Out(senc(~k, ~k)) ]\n\
+     rule B:\n  [ In(x), Fr(~n) ] --> [ Out(<x, ~n>) ]\n\
+     rule C:\n  [ In(c), Fr(~k) ] --> [ Out(sdec(c, ~k)) ]\n\
+     end\n";
+
+/// A rule without reducible function symbols is its own only variant. Native
+/// takes it so without asking, as the Maude backend does; proved-only asks
+/// the backend for the variants of its terms, gets the identity from the
+/// proved export of Maude's listings, and keeps the rule as native does.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_provenance::{Command, Origin, VariantRoute};
+    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_theory::theory::TheoryItem;
+
+    let load = |backend| {
+        let parsed = tamarin_parser::parse_theory(IRREDUCIBLE_RULES, &[]).expect("parse");
+        let mut theory = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
+        let maude = MaudeHandle::start_for_tamarin_theory(
+            "",
+            theory.signature.clone(),
+            backend,
+            Default::default(),
+        )
+        .expect("start");
+        tamarin_theory::tools::rule_variants::populate_rule_variants(&mut theory, &maude, None)
+            .expect("populate variants");
+        (theory, maude)
+    };
+    let (native, native_maude) = load(AlgebraBackend::Native);
+    let (proved, proved_maude) = load(AlgebraBackend::ProvedOnly);
+    let asked = |maude: &MaudeHandle| maude.provenance().total(Command::Variants);
+    // Native asks for the variants of `C` alone, proved-only for all three.
+    assert_eq!(asked(&native_maude), 1);
+    assert_eq!(asked(&proved_maude), 3);
+    let snapshot = proved_maude.provenance();
+    assert_eq!(snapshot.fresh(Command::Variants, Origin::Proved), 3);
+    assert_eq!(
+        proved_maude.variant_route_count(VariantRoute::ProvedMaudeListing),
+        3
+    );
+    // Both keep the two irreducible rules as they are.
+    let rules = |theory: &tamarin_theory::theory::Theory| {
+        theory
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TheoryItem::Rule(rule) => Some(rule.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (native, proved) = (rules(&native), rules(&proved));
+    assert_eq!(native.len(), 3);
+    for (n, p) in native.iter().zip(&proved).take(2) {
+        assert!(p.abstracted_rule.is_none() && p.variant_substs.is_empty());
+        assert_eq!(n.abstracted_rule, p.abstracted_rule);
+        assert_eq!(n.variant_substs, p.variant_substs);
+    }
+}
+
+/// The precomputed Diffie-Hellman and bilinear-pairing intruder rules are
+/// the rules built from the variants the proved export of Maude's listings
+/// gives (two queries per file), and every answer of the session that built
+/// them is proved.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
+    use tamarin_term::algebra_provenance::{Command, Origin};
+    use tamarin_theory::intruder_variants::{
+        certify_intruder_variant_rules, mk_bp_intruder_variants, mk_dh_intruder_variants,
+        IntruderVariantsFile,
+    };
+    for (file, rules) in [
+        (
+            IntruderVariantsFile::Dh,
+            mk_dh_intruder_variants(&tamarin_term::maude_sig::dh_maude_sig()),
+        ),
+        (
+            IntruderVariantsFile::Bp,
+            mk_bp_intruder_variants(&tamarin_term::maude_sig::bp_maude_sig()),
+        ),
+    ] {
+        let certificate = certify_intruder_variant_rules(file, &rules).expect("certified");
+        assert_eq!(
+            certificate.equal + certificate.subsumed,
+            certificate.candidates
+        );
+        assert_eq!(certificate.proved_listings, 2, "{certificate:?}");
+        let provenance = certificate.provenance;
+        assert_eq!(provenance.fresh(Command::Variants, Origin::Proved), 2);
+        for command in [
+            Command::Unify,
+            Command::Match,
+            Command::Reduce,
+            Command::Variants,
+        ] {
+            let proved = provenance.fresh(command, Origin::Proved)
+                + provenance.cached(command, Origin::Proved);
+            assert_eq!(provenance.total(command), proved, "{certificate:?}");
+        }
+    }
+}
+
+/// A precomputed rule that is not built from the proved variants is refused,
+/// and so is a file that lacks one of the built rules.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn a_tampered_precomputed_intruder_rule_is_refused() {
+    use tamarin_theory::intruder_variants::{
+        certify_intruder_variant_rules, mk_dh_intruder_variants, IntruderVariantsFile,
+    };
+    let rules = mk_dh_intruder_variants(&tamarin_term::maude_sig::dh_maude_sig());
+    // A destructor whose conclusion is another destructor's.
+    let (first, other) = (rules.len() - 3, rules.len() - 2);
+    assert_ne!(rules[first].conclusions, rules[other].conclusions);
+    let mut tampered = rules.clone();
+    tampered[first].conclusions = rules[other].conclusions.clone();
+    let refusal = certify_intruder_variant_rules(IntruderVariantsFile::Dh, &tampered)
+        .expect_err("a tampered rule");
+    assert!(
+        refusal
+            .to_string()
+            .contains(&format!("its rule {} (`rule (modulo AC) d_exp:", first + 1)),
+        "{refusal}"
+    );
+    let mut lacking = rules.clone();
+    lacking.pop();
+    let refusal = certify_intruder_variant_rules(IntruderVariantsFile::Dh, &lacking)
+        .expect_err("a missing rule");
+    assert!(
+        refusal
+            .to_string()
+            .contains("it lacks the rule `rule (modulo AC) d_inv:"),
+        "{refusal}"
+    );
+}

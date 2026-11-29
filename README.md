@@ -244,10 +244,18 @@ not proved:
     (`tools/subterm_store.rs`), the merging of nodes and facts with equal
     terms in `simplify.rs`, and the deduplication of goals, cases and
     formulas.
-  - Variants the solver never asks for. The Diffie-Hellman and bilinear
-    pairing intruder rules come from precomputed variant files
-    (`intruder_variants.rs`, as upstream). A rule without a reducible
+  - The rules built from variants. On maude and native the Diffie-Hellman
+    and bilinear pairing intruder rules come from precomputed variant files
+    (`intruder_variants.rs`, as upstream), and a rule without a reducible
     symbol is taken as its own only variant (`tools/rule_variants.rs`).
+    Proved-only asks the backend for the variants of such a rule and fails
+    unless they are the identity. It uses a precomputed file only once its
+    rules match, up to renaming, the rules built from the variants that the
+    proved export of Maude's listings gives; the check runs once per process
+    (about 0.4 s for Diffie-Hellman, 0.7 s more for bilinear pairing). The
+    building of intruder rules from variants, its filters
+    (`intruder_rules.rs`) and the comparison of rules through the proved
+    matcher are trusted Rust on every backend.
   - The constraint rules that encode the built-in equations, like every
     other constraint-solving rule. These include forbidden exponentiation
     and pairing, impossible chains, and the sort checks of `Fr` facts in
