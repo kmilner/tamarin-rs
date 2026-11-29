@@ -307,7 +307,9 @@ struct MaudeCacheStats {
     maude_port_gave_up: AtomicU64,
     maude_port_declined: AtomicU64,
     /// On native and proved-only, the families of variants the contract
-    /// export of Maude's listings answered without the checker, and the
+    /// export of Maude's listings answered without the checker (on
+    /// proved-only, on a table the certifier did not accept, once the
+    /// checker accepted them), and the
     /// requests on which it gave up, which then went, on native, to the
     /// generator below unless its search had run out, and on proved-only to
     /// its own route; and those give-ups by the export's reason: its search
@@ -326,8 +328,10 @@ struct MaudeCacheStats {
     /// the checker accepted, and the requests on which native's own route
     /// answered instead: the generator gave up, the checker refused its
     /// family, or a term was outside the theory. Proved-only asks no
-    /// generator: it counts under `maude_variants_declined` the requests the
-    /// export did not take (a term outside the theory, a table with a name).
+    /// generator: it counts under `maude_variants_refused` the export's
+    /// families the checker refused, and under `maude_variants_declined` the
+    /// requests the export did not take (a term outside the theory, a table
+    /// with a name).
     maude_variants: AtomicU64,
     maude_variants_gave_up: AtomicU64,
     maude_variants_refused: AtomicU64,
@@ -551,7 +555,9 @@ enum MaudeVariants {
     /// On proved-only, the contract export gave up for another reason. The
     /// generator, a proposer, is not asked there.
     Unproposed,
-    /// The checker did not accept the family.
+    /// The checker did not accept the family: the generator's, or, on
+    /// proved-only, the contract export's on a table the certifier did not
+    /// accept.
     Refused,
     /// A term was outside the theory, or, on proved-only, the contract
     /// export did not take the request (the table has a name).
@@ -4236,8 +4242,11 @@ impl MaudeHandle {
     /// whenever the listing is what Maude lists.
     ///
     /// Proved-only asks the contract export in the same way and takes its
-    /// family in the same way. Where the export gives up or does not take the
-    /// request, it asks no generator: its own route answers.
+    /// family in the same way on a table the certifier accepted. On any other
+    /// table it takes the family only once the checker accepted it, as its
+    /// own route takes every family there. Where the export gives up or does
+    /// not take the request, or the checker refuses its family, it asks no
+    /// generator: its own route answers.
     ///
     /// `None` when the export's search ran out, the generator gave up as
     /// well (or, on proved-only, was not asked), the checker did not accept
@@ -4297,8 +4306,17 @@ impl MaudeHandle {
             }
             .fetch_add(1, Ordering::Relaxed);
         }
-        let msubsts = match memo.verdict {
-            MaudeVariants::Proved(msubsts, origin) => {
+        // On a table the certifier did not accept, the export's family is
+        // complete only on the theory author's premise that the equations
+        // are convergent. Proved-only, whose own route submits every family
+        // on such a table to the certificate checker and fails where the
+        // checker finds the premise false, submits this one too, as native
+        // does a proposal: its own route answers if the checker refuses it.
+        let check_listing = self.backend == AlgebraBackend::ProvedOnly;
+        let (msubsts, listed) = match memo.verdict {
+            MaudeVariants::Proved(msubsts, origin)
+                if !(check_listing && origin == Origin::Assumed) =>
+            {
                 let answers = decode_variants(&msubsts, &ctx)?;
                 stats.maude_variants_proved.fetch_add(1, Ordering::Relaxed);
                 self.caches
@@ -4314,7 +4332,8 @@ impl MaudeHandle {
                 trace_variant_family(t, &answers);
                 return Ok(Some(answers));
             }
-            MaudeVariants::Proposed(msubsts) => msubsts,
+            MaudeVariants::Proved(msubsts, _) => (msubsts, true),
+            MaudeVariants::Proposed(msubsts) => (msubsts, false),
             other => {
                 other.count(stats);
                 return Ok(None);
@@ -4331,10 +4350,16 @@ impl MaudeHandle {
         };
         match self.check_family(t, &answers)? {
             Ok((origin, cached)) => {
-                stats.maude_variants.fetch_add(1, Ordering::Relaxed);
-                self.caches
-                    .provenance
-                    .record_route(VariantRoute::MaudeListing);
+                let (counter, route) = if listed {
+                    (
+                        &stats.maude_variants_proved,
+                        VariantRoute::ProvedMaudeListing,
+                    )
+                } else {
+                    (&stats.maude_variants, VariantRoute::MaudeListing)
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                self.caches.provenance.record_route(route);
                 if cached {
                     self.caches
                         .provenance

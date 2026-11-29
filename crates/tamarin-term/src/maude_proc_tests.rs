@@ -2014,6 +2014,78 @@ mod maude_listing {
         h.check_backend_status().unwrap();
     }
 
+    /// A theory session on a table the certifier does not accept: `f(g(x))
+    /// -> x` and `g(a) -> b` beside pairing.
+    fn uncertified(backend: AlgebraBackend) -> MaudeHandle {
+        use crate::function_symbols::{Constructability, NoEqSym, Privacy};
+        use crate::rewriting::RRule;
+        use crate::subterm_rule::rrule_to_ctxt_st_rule;
+        use crate::term::f_app_no_eq;
+        let sym = |name: &[u8], arity| {
+            NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
+        };
+        let (f, g, a, b) = (sym(b"f", 1), sym(b"g", 1), sym(b"a", 0), sym(b"b", 0));
+        let x = var("x", 0);
+        let mut sig = pair_maude_sig();
+        sig.st_fun_syms.extend([f, g, a, b]);
+        for rule in [
+            RRule::new(f_app_no_eq(f, vec![f_app_no_eq(g, vec![x.clone()])]), x),
+            RRule::new(
+                f_app_no_eq(g, vec![f_app_no_eq(a, vec![])]),
+                f_app_no_eq(b, vec![]),
+            ),
+        ] {
+            sig.st_rules.insert(rrule_to_ctxt_st_rule(&rule).unwrap());
+        }
+        MaudeHandle::start_for_tamarin_theory(
+            "/nonexistent/maude",
+            sig.refresh(),
+            backend,
+            Arc::new(SharedMaudeCaches::default()),
+        )
+        .unwrap()
+    }
+
+    /// On a table the certifier did not accept, proved-only takes the
+    /// contract export's listing only once the checker accepted it, where
+    /// native takes it at once. A listing the checker refuses (a member
+    /// dropped) is answered by proved-only's own route, and kept for the
+    /// session.
+    #[test]
+    fn proved_only_checks_the_contract_exports_listing_on_an_uncertified_table() {
+        let native = uncertified(AlgebraBackend::Native);
+        let family = native.variants(&projection()).unwrap();
+        assert_eq!(counts(&native), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(checks(&native), 0);
+        let h = uncertified(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(checks(&h), 1);
+        assert_eq!(
+            h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
+            1
+        );
+        assert_eq!(h.provenance().fresh(Command::Variants, Origin::Assumed), 1);
+        assert_eq!(h.variants(&projection()).unwrap(), family);
+        assert_eq!(h.provenance().cached(Command::Variants, Origin::Assumed), 1);
+        h.check_backend_status().unwrap();
+
+        fn drop_last(family: &mut Substitutions) {
+            family.pop();
+        }
+        let mut own = uncertified(AlgebraBackend::ProvedOnly);
+        own.set_proved_maude_variants(false);
+        let reference = own.variants(&projection()).unwrap();
+        let mut h = uncertified(AlgebraBackend::ProvedOnly);
+        h.set_maude_variants_tamper(Some(drop_last));
+        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        assert_eq!(counts(&h), [0, 0, 0, 0, 1, 0]);
+        h.check_backend_status().unwrap();
+        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        assert_eq!(counts(&h), [0, 0, 0, 0, 2, 0]);
+        h.check_backend_status().unwrap();
+    }
+
     #[test]
     fn native_takes_maudes_listing_once_the_checker_accepts_it() {
         let h = generator();
