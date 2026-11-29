@@ -668,18 +668,25 @@ mod tests {
     /// The closure test is not exponential in the width of a kind-level AC
     /// product: only the factors outside the sort of the operator are ever
     /// set aside. With the splits of the whole product it took 5.4 s and
-    /// 1.43 GB on 20 factors and did not finish 129 under a 12 GB cap.
+    /// 1.43 GB on 20 factors and did not finish 129 under a 12 GB cap; now
+    /// each check takes milliseconds. The bound of one second separates the
+    /// two by orders of magnitude, and each width gets the fastest of five
+    /// checks, so that a loaded machine does not fail the test.
     #[test]
     fn kind_level_product_check_is_not_exponential() {
         let mut slow = Vec::new();
         for factors in [16, 20, 129] {
-            let (verdict, elapsed) = kind_level_identity(factors);
-            assert_eq!(verdict, FamilyCheck::Accepted, "{factors} factors");
-            if elapsed > Duration::from_millis(100) {
-                slow.push(format!("{factors} factors: {elapsed:?}"));
+            let mut fastest = Duration::MAX;
+            for _ in 0..5 {
+                let (verdict, elapsed) = kind_level_identity(factors);
+                assert_eq!(verdict, FamilyCheck::Accepted, "{factors} factors");
+                fastest = fastest.min(elapsed);
+            }
+            if fastest > Duration::from_secs(1) {
+                slow.push(format!("{factors} factors: {fastest:?}"));
             }
         }
-        assert!(slow.is_empty(), "closure test above 100 ms: {slow:?}");
+        assert!(slow.is_empty(), "closure test above 1 s: {slow:?}");
     }
 
     /// Time the certifier on the builtin group tables, alone and with the
