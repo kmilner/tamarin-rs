@@ -402,7 +402,9 @@ impl Drop for Timed<'_> {
 /// stands (`equal`) or once the unify check accepted it (`checked`), and
 /// those the store took as the proved family whole (`whole`), all afresh,
 /// and those answered from the memo of these answers (`memo`), with the time
-/// spent on the proved family, on the split and in the memo.
+/// spent on the proved family, on the split and in the memo. Of `whole`,
+/// `failed` are those whose split failed with an error after the proved
+/// family was in hand.
 #[derive(Default)]
 struct StoreSplitStats {
     memo: AtomicU64,
@@ -410,6 +412,7 @@ struct StoreSplitStats {
     equal: AtomicU64,
     checked: AtomicU64,
     whole: AtomicU64,
+    failed: AtomicU64,
     nanos_whole: AtomicU64,
     nanos_split: AtomicU64,
     nanos_memo: AtomicU64,
@@ -817,12 +820,13 @@ impl Drop for SharedMaudeCaches {
             {
                 let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                 eprintln!(
-                    "[STORE_UNIFY] memo={} none={} equal={} checked={} whole={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
+                    "[STORE_UNIFY] memo={} none={} equal={} checked={} whole={} failed={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
                     count(&t.memo),
                     count(&t.none),
                     count(&t.equal),
                     count(&t.checked),
                     count(&t.whole),
+                    count(&t.failed),
                     ms(&t.nanos_whole),
                     ms(&t.nanos_split),
                     ms(&t.nanos_memo),
@@ -1209,6 +1213,20 @@ struct Reference {
     /// proposes it to the check.
     #[cfg(test)]
     tamper_unifiers: Option<fn(&mut crate::lean_unification::Substitutions)>,
+    /// An error of the equation store's split on proved-only.
+    #[cfg(test)]
+    split_fault: Option<SplitFault>,
+}
+
+/// Where [`Reference::split_fault`] makes the equation store's split on
+/// proved-only fail, and with which error of the Lean exports.
+#[cfg(all(test, feature = "lean-unification"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SplitFault {
+    /// The handle's unification of the equations the free unifier leaves.
+    Residual(crate::lean_unification::Error),
+    /// The unify check of the split's compositions.
+    Check(crate::lean_unification::Error),
 }
 
 #[cfg(feature = "lean-unification")]
@@ -1232,6 +1250,8 @@ impl Default for Reference {
             proved_maude_variants: true,
             #[cfg(test)]
             tamper_unifiers: None,
+            #[cfg(test)]
+            split_fault: None,
         }
     }
 }
@@ -1505,16 +1525,50 @@ enum NativeFailure {
 /// recovers from the returned error still cannot publish a result, see
 /// [`MaudeHandle::check_backend_status`]. Only native and proved-only reach
 /// Lean.
+///
+/// Inside [`proposing`] an error is returned without being latched: the
+/// work there only proposes, and its caller falls back to an answer it
+/// already holds.
 #[cfg(feature = "lean-unification")]
 fn native_runtime_error(
     caches: &Arc<SharedMaudeCaches>,
     error: crate::lean_unification::Error,
 ) -> MaudeError {
-    if error == crate::lean_unification::Error::Cancelled {
+    if error == crate::lean_unification::Error::Cancelled || cancellation::check().is_err() {
         MaudeError::Cancelled
+    } else if PROPOSING.get() != 0 {
+        MaudeError::NativeFailure(error.to_string())
     } else {
         caches.fail(|| NativeFailure::Runtime(error.to_string()))
     }
+}
+
+#[cfg(feature = "lean-unification")]
+thread_local! {
+    /// How many [`proposing`] scopes are open on this thread.
+    static PROPOSING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `work`, whose result only proposes an answer that a proved check
+/// decides, with the runtime errors of the Lean exports returned instead of
+/// latched for the session ([`native_runtime_error`]). Its caller already
+/// holds a proved answer and falls back to it on an error, so the error
+/// must not fail the session. Nothing is lost by not latching: an error is
+/// returned along the whole path to the caller, so no part of `work` goes on
+/// with a placeholder, and a memo keeps only what was computed without one.
+/// A placeholder of a caller with no error channel
+/// ([`MaudeHandle::record_failure`]) is still latched.
+#[cfg(feature = "lean-unification")]
+fn proposing<T>(work: impl FnOnce() -> T) -> T {
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            PROPOSING.set(PROPOSING.get() - 1);
+        }
+    }
+    PROPOSING.set(PROPOSING.get() + 1);
+    let _scope = Scope;
+    work()
 }
 
 impl NativeFailure {
@@ -2515,6 +2569,12 @@ impl MaudeHandle {
     ) {
         self.reference.unify = alone;
         self.reference.tamper_unifiers = tamper;
+    }
+
+    /// Make the equation store's split on proved-only fail at `fault`.
+    #[cfg(all(test, feature = "lean-unification"))]
+    pub(crate) fn set_split_fault(&mut self, fault: Option<SplitFault>) {
+        self.reference.split_fault = fault;
     }
 
     /// Check proposed families with the work bound `work` (zero for none),
@@ -3675,9 +3735,25 @@ impl MaudeHandle {
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let split = self.proposed_unify_split(eqs, &whole);
+        let split = proposing(|| self.proposed_unify_split(eqs, &whole));
         add(&stats.nanos_split, started);
-        Ok(Some(match split? {
+        let split = match split {
+            Ok(split) => split,
+            Err(MaudeError::Cancelled) => return Err(MaudeError::Cancelled),
+            // The proved family is in hand: an error of the split leaves it
+            // the answer.
+            Err(error) => {
+                stats.failed.fetch_add(1, Ordering::Relaxed);
+                if tamarin_utils::env_gate!("TAM_DBG_STORE_UNIFY") {
+                    eprintln!(
+                        "[STORE_UNIFY] the split of {} failed: {error}",
+                        unify_request_text(eqs)
+                    );
+                }
+                None
+            }
+        };
+        Ok(Some(match split {
             Some(split) => split,
             None => {
                 stats.whole.fetch_add(1, Ordering::Relaxed);
@@ -3693,14 +3769,17 @@ impl MaudeHandle {
     /// The split of `eqs` the store's free unifier proposes, with the
     /// handle's unifiers of the equations it leaves, where its compositions
     /// are `whole`, the proved unifier's nonempty family for `eqs`, or the
-    /// unify check accepts them as a family of unifiers of `eqs`.
+    /// unify check accepts them as a family of unifiers of `eqs`. Not asked
+    /// where `eqs` has an open natural sum the free unifier cannot sort
+    /// ([`has_kind_sum`]), as the Maude backend does not ask it. An error is
+    /// the caller's to absorb ([`Self::fresh_unify_split`]).
     #[cfg(feature = "lean-unification")]
     fn proposed_unify_split(
         &self,
         eqs: &[Equal<LNTerm>],
         whole: &crate::lean_unification::Substitutions,
     ) -> Result<Option<UnifySplit>, MaudeError> {
-        if self.reference.unify {
+        if self.reference.unify || has_kind_sum(&self.sig, eqs) {
             return Ok(None);
         }
         let Some((free, residual)) = crate::unification::unify_lnterm_factored(eqs.to_vec()) else {
@@ -3709,6 +3788,10 @@ impl MaudeHandle {
         let (unifiers, composed) = if residual.is_empty() {
             (Vec::new(), vec![free_composition(&free)])
         } else {
+            #[cfg(test)]
+            if let Some(SplitFault::Residual(error)) = self.reference.split_fault {
+                return Err(self.lean_error(error));
+            }
             let unifiers = self.unify(&residual)?;
             let composed = compose_residual_arms(unifiers.clone(), &free);
             (unifiers, composed)
@@ -3764,7 +3847,13 @@ impl MaudeHandle {
             Conjunction::Rows(rows) => rows,
             Conjunction::Clash | Conjunction::Unsupported => return Ok(false),
         };
-        match self.check_unifiers(theory, &rows, composed, whole) {
+        let checked = self.check_unifiers(theory, &rows, composed, whole);
+        #[cfg(test)]
+        let checked = match self.reference.split_fault {
+            Some(SplitFault::Check(error)) => Err(error),
+            _ => checked,
+        };
+        match checked {
             Ok(Ok((proposal, UnifyCheck::Accepted, _))) => Ok(proposal.family() == composed),
             Ok(_) | Err(Error::SearchBudget { .. }) => Ok(false),
             Err(error) => Err(self.lean_error(error)),

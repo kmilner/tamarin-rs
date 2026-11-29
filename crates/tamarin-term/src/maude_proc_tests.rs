@@ -2840,4 +2840,70 @@ mod certified_unifiers {
         assert_eq!(split.unifiers, proved(&eqs));
         assert_eq!(store(&h), [0, 0, 0, 0, 1]);
     }
+
+    /// The splits that failed after the proved family was in hand.
+    fn failed(h: &MaudeHandle) -> u64 {
+        h.caches.stats.store_split.failed.load(Ordering::Relaxed)
+    }
+
+    /// An error of the handle's unification of the equations the free
+    /// unifier leaves, or of the unify check, comes after the proved family
+    /// is in hand: the store keeps that family whole, the failure is
+    /// counted, and the session goes on. A cancellation at either place
+    /// stays a cancellation.
+    #[test]
+    fn an_error_of_the_split_keeps_the_proved_family_whole() {
+        use crate::lean_unification::Error;
+        use crate::maude_proc::SplitFault;
+        let eqs = sums();
+        let faults = |error| [SplitFault::Residual(error), SplitFault::Check(error)];
+        for fault in faults(Error::InvalidStatus(7)) {
+            let mut h = start(AlgebraBackend::ProvedOnly);
+            h.set_split_fault(Some(fault));
+            let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+            assert!(split.free.is_empty(), "{fault:?}");
+            assert_eq!(split.residual, eqs, "{fault:?}");
+            assert_eq!(split.unifiers, proved(&eqs), "{fault:?}");
+            assert_eq!(store(&h), [0, 0, 0, 0, 1], "{fault:?}");
+            assert_eq!(failed(&h), 1, "{fault:?}");
+            h.check_backend_status().unwrap();
+        }
+        for fault in faults(Error::Cancelled) {
+            let mut h = start(AlgebraBackend::ProvedOnly);
+            h.set_split_fault(Some(fault));
+            assert!(
+                matches!(h.certified_unify_split(&eqs), Err(MaudeError::Cancelled)),
+                "{fault:?}"
+            );
+            assert_eq!(failed(&h), 0, "{fault:?}");
+            h.check_backend_status().unwrap();
+        }
+    }
+
+    /// A request with an open natural sum that the free unifier cannot sort
+    /// is not split: the store keeps the proved family whole, as the Maude
+    /// backend sends such a request to its engine whole.
+    #[test]
+    fn the_store_does_not_split_an_open_natural_sum() {
+        let h = MaudeHandle::start_with_backend(
+            "/nonexistent/maude",
+            crate::maude_sig::nat_maude_sig(),
+            AlgebraBackend::ProvedOnly,
+        )
+        .unwrap();
+        let sum = f_app_ac(
+            AcSym::NatPlus,
+            vec![var("y", LSort::Msg), var("n", LSort::Nat)],
+        );
+        let eqs = vec![Equal::new(var("x", LSort::Msg), sum)];
+        assert!(has_kind_sum(&h.maude_sig(), &eqs));
+        let whole = h.unify(&eqs).unwrap();
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert!(split.free.is_empty());
+        assert_eq!(split.residual, eqs);
+        assert_eq!(split.unifiers, whole);
+        assert_eq!(store(&h), [0, 0, 0, 0, 1]);
+        assert_eq!(failed(&h), 0);
+        h.check_backend_status().unwrap();
+    }
 }
