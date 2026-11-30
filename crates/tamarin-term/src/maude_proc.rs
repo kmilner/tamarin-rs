@@ -393,20 +393,25 @@ struct MaudeCacheStats {
 
 /// Adds the time from its creation to its drop to a counter of nanoseconds.
 #[cfg(feature = "lean-unification")]
-struct Timed<'a>(&'a AtomicU64, std::time::Instant);
+/// It reads the clock only where `TAM_MAUDE_CACHE_STATS` asks for the
+/// counters, which nothing else reads.
+struct Timed<'a>(&'a AtomicU64, Option<std::time::Instant>);
 
 #[cfg(feature = "lean-unification")]
 impl<'a> Timed<'a> {
     fn new(counter: &'a AtomicU64) -> Self {
-        Self(counter, std::time::Instant::now())
+        let start = tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS").then(std::time::Instant::now);
+        Self(counter, start)
     }
 }
 
 #[cfg(feature = "lean-unification")]
 impl Drop for Timed<'_> {
     fn drop(&mut self) {
-        let nanos = u64::try_from(self.1.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::Relaxed);
+        if let Some(start) = self.1 {
+            let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.0.fetch_add(nanos, Ordering::Relaxed);
+        }
     }
 }
 
@@ -532,10 +537,10 @@ pub struct SharedMaudeCaches {
     /// pattern variables to subterms of the subject and introduces no
     /// witness, so the answer is a pure function of this key.
     #[cfg(feature = "lean-unification")]
-    total_match: Mutex<tamarin_utils::FastMap<MatchKey, Vec<Vec<(crate::lterm::LVar, LNTerm)>>>>,
+    total_match: Mutex<HashedMemo<MatchKey, Vec<Vec<(crate::lterm::LVar, LNTerm)>>>>,
     /// Memo for the proved existence decision, under the key of `total_match`.
     #[cfg(feature = "lean-unification")]
-    has_match: Mutex<tamarin_utils::FastMap<MatchKey, bool>>,
+    has_match: Mutex<HashedMemo<MatchKey, bool>>,
     /// Memo for `reduce(...)` queries.  Maude `reduce` is a pure
     /// function of the input term modulo the (fixed-per-session) theory
     /// signature, so successful reductions can be cached across calls.
@@ -591,7 +596,7 @@ pub struct SharedMaudeCaches {
     /// Proved-only stores here what the proved existence export decided; it
     /// reads a family in `proved_unify` first, and never reads an entry of
     /// this memo as a family.
-    unifiable: Mutex<tamarin_utils::FastMap<EqsKey, (bool, Origin)>>,
+    unifiable: Mutex<HashedMemo<EqsKey, (bool, Origin)>>,
     /// Memo for the RAW REPLY BYTES of the witness-producing Maude commands
     /// (`unify in MSG`, `get variants in MSG`, and the
     /// two `match in MSG` matchers), keyed by the *exact command
@@ -923,17 +928,121 @@ pub(crate) struct EqsKey {
 }
 
 impl EqsKey {
+    #[cfg(feature = "lean-unification")]
     fn new(eqs: &[Equal<LNTerm>]) -> Self {
+        Self::with_hash(Self::hash_of(eqs, false), eqs, false)
+    }
+
+    /// The hash of the key of `eqs`, or of `eqs` with the sides of every
+    /// equation swapped where `swapped`, computed without building the key.
+    fn hash_of(eqs: &[Equal<LNTerm>], swapped: bool) -> u64 {
         let mut hash = TermHash::default();
         hash.add(eqs.len() as u64);
         for e in eqs {
-            hash.term(&e.lhs);
-            hash.term(&e.rhs);
+            let (l, r) = sides(e, swapped);
+            hash.term(l);
+            hash.term(r);
         }
+        hash.0
+    }
+
+    /// The key of `eqs` (sides swapped where `swapped`), whose hash is `hash`
+    /// ([`Self::hash_of`]).
+    fn with_hash(hash: u64, eqs: &[Equal<LNTerm>], swapped: bool) -> Self {
         Self {
-            hash: hash.0,
-            eqs: eqs.iter().map(|e| (e.lhs.clone(), e.rhs.clone())).collect(),
+            hash,
+            eqs: eqs
+                .iter()
+                .map(|e| {
+                    let (l, r) = sides(e, swapped);
+                    (l.clone(), r.clone())
+                })
+                .collect(),
         }
+    }
+
+    /// Whether this is the key of `eqs` (sides swapped where `swapped`).
+    fn is(&self, eqs: &[Equal<LNTerm>], swapped: bool) -> bool {
+        self.eqs.len() == eqs.len()
+            && self.eqs.iter().zip(eqs).all(|((kl, kr), e)| {
+                let (l, r) = sides(e, swapped);
+                kl == l && kr == r
+            })
+    }
+}
+
+/// `eqs`, with the sides of every equation swapped where `swapped`.
+#[cfg(feature = "lean-unification")]
+fn oriented(eqs: &[Equal<LNTerm>], swapped: bool) -> std::borrow::Cow<'_, [Equal<LNTerm>]> {
+    if swapped {
+        let swapped = eqs
+            .iter()
+            .map(|eq| Equal::new(eq.rhs.clone(), eq.lhs.clone()));
+        std::borrow::Cow::Owned(swapped.collect())
+    } else {
+        std::borrow::Cow::Borrowed(eqs)
+    }
+}
+
+/// The sides of `e`, swapped where `swapped`.
+fn sides(e: &Equal<LNTerm>, swapped: bool) -> (&LNTerm, &LNTerm) {
+    if swapped {
+        (&e.rhs, &e.lhs)
+    } else {
+        (&e.lhs, &e.rhs)
+    }
+}
+
+/// A memo filed by the content hash of its keys ([`TermHash`]). A lookup
+/// compares the request with the keys of one bucket in place, so a hit builds
+/// no key: only an insertion does.
+pub(crate) struct HashedMemo<K, V> {
+    buckets: tamarin_utils::FastMap<u64, Vec<(K, V)>>,
+    len: usize,
+}
+
+impl<K, V> Default for HashedMemo<K, V> {
+    fn default() -> Self {
+        Self {
+            buckets: Default::default(),
+            len: 0,
+        }
+    }
+}
+
+impl<K: PartialEq, V> HashedMemo<K, V> {
+    /// The value kept for the key with hash `hash` that `is` accepts.
+    fn get(&self, hash: u64, is: impl Fn(&K) -> bool) -> Option<&V> {
+        let bucket = self.buckets.get(&hash)?;
+        bucket.iter().find(|(k, _)| is(k)).map(|(_, v)| v)
+    }
+
+    /// Keep `value` for `key`, whose hash is `hash`.
+    fn insert(&mut self, hash: u64, key: K, value: V) {
+        let bucket = self.buckets.entry(hash).or_default();
+        match bucket.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = value,
+            None => {
+                bucket.push((key, value));
+                self.len += 1;
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "lean-unification"))]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[cfg(all(test, feature = "lean-unification"))]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(feature = "lean-unification")]
+    fn clear(&mut self) {
+        self.buckets.clear();
+        self.len = 0;
     }
 }
 
@@ -1040,17 +1149,49 @@ impl Bindable<'_> {
         }
     }
 
-    /// The memo key of `oriented` under this scope: the scope as it is
-    /// given, of which the matcher reads the variables of the request.
-    fn key(&self, oriented: &[Equal<LNTerm>]) -> MatchKey {
+    /// The hash of the memo key of a request whose equations hash to
+    /// `eqs` ([`EqsKey::hash_of`]) under this scope.
+    fn hash_with(&self, eqs: u64) -> u64 {
+        let mut hash = TermHash(eqs);
+        match self {
+            Self::All => hash.add(u64::MAX),
+            Self::Pattern(vars) => {
+                hash.add(vars.len() as u64);
+                for (name, idx) in vars.iter() {
+                    hash.bytes(name.as_bytes());
+                    hash.add(*idx);
+                }
+            }
+        }
+        hash.0
+    }
+
+    /// The memo key of `eqs` (sides swapped where `swapped`) under this
+    /// scope: the scope as it is given, of which the matcher reads the
+    /// variables of the request. `eqs_hash` is [`EqsKey::hash_of`] of the
+    /// same.
+    fn key(&self, eqs: &[Equal<LNTerm>], swapped: bool, eqs_hash: u64) -> MatchKey {
         let bindable = match self {
             Self::All => None,
             Self::Pattern(vars) => Some(vars.iter().copied().collect()),
         };
         MatchKey {
-            eqs: EqsKey::new(oriented),
+            eqs: EqsKey::with_hash(eqs_hash, eqs, swapped),
             bindable,
         }
+    }
+
+    /// Whether `key` is the memo key of `eqs` (sides swapped where
+    /// `swapped`) under this scope.
+    fn is_key(&self, key: &MatchKey, eqs: &[Equal<LNTerm>], swapped: bool) -> bool {
+        let same_scope = match (self, &key.bindable) {
+            (Self::All, None) => true,
+            (Self::Pattern(vars), Some(kept)) => {
+                vars.len() == kept.len() && vars.iter().zip(kept.iter()).all(|(a, b)| a == b)
+            }
+            _ => false,
+        };
+        same_scope && key.eqs.is(eqs, swapped)
     }
 }
 
@@ -1058,7 +1199,7 @@ impl Bindable<'_> {
 #[cfg(feature = "lean-unification")]
 #[derive(Default)]
 struct UnifyMemo {
-    answers: tamarin_utils::FastMap<EqsKey, (crate::lean_unification::Substitutions, Origin)>,
+    answers: HashedMemo<EqsKey, (crate::lean_unification::Substitutions, Origin)>,
     /// The term nodes the keys and answers hold.
     nodes: usize,
 }
@@ -1093,7 +1234,8 @@ impl UnifyMemo {
             self.nodes = 0;
         }
         self.nodes += nodes;
-        self.answers.insert(key, (answers.clone(), origin));
+        self.answers
+            .insert(key.hash, key, (answers.clone(), origin));
     }
 }
 
@@ -3537,12 +3679,14 @@ impl MaudeHandle {
             tally(Origin::SharedRust);
             return Ok(local.is_ok());
         }
-        let key = EqsKey::new(eqs);
+        let hash = EqsKey::hash_of(eqs, false);
         // Cache locks below are scoped to the single `get` / `insert`
         // statement and released before any Maude IPC (lock-order
         // invariant on `SharedMaudeCaches`).
         cancellation::check()?;
-        let hit = self.caches.unifiable.lock().unwrap().get(&key).copied();
+        let hit = (self.caches.unifiable.lock().unwrap())
+            .get(hash, |k| k.is(eqs, false))
+            .copied();
         if let Some((hit, origin)) = hit {
             self.caches
                 .stats
@@ -3559,11 +3703,11 @@ impl MaudeHandle {
             .unifiable_misses
             .fetch_add(1, Ordering::Relaxed);
         if self.intact() {
-            self.caches
-                .unifiable
-                .lock()
-                .unwrap()
-                .insert(key, (answer, origin));
+            self.caches.unifiable.lock().unwrap().insert(
+                hash,
+                EqsKey::with_hash(hash, eqs, false),
+                (answer, origin),
+            );
         }
         Ok(answer)
     }
@@ -3610,12 +3754,12 @@ impl MaudeHandle {
         // proved-only does: the answer of the Maude backend's code is a
         // function of the request alone.
         #[cfg(feature = "lean-unification")]
-        let key = (self.backend == AlgebraBackend::Native).then(|| EqsKey::new(eqs));
+        let hash = (self.backend == AlgebraBackend::Native).then(|| EqsKey::hash_of(eqs, false));
         #[cfg(feature = "lean-unification")]
-        if let Some(key) = &key {
+        if let Some(hash) = hash {
             cancellation::check()?;
             let memo = self.caches.proved_unify.lock().unwrap();
-            if let Some((answers, origin)) = memo.answers.get(key).cloned() {
+            if let Some((answers, origin)) = memo.answers.get(hash, |k| k.is(eqs, false)).cloned() {
                 drop(memo);
                 self.caches.provenance.record_cached(Asked::Unify, origin);
                 LAST_UNIFY_ORIGIN.set(match origin {
@@ -3648,12 +3792,12 @@ impl MaudeHandle {
         }
         LAST_UNIFY_ORIGIN.set(trace);
         #[cfg(feature = "lean-unification")]
-        if let Some(key) = key
+        if let Some(hash) = hash
             && self.intact()
         {
             let origin = last_unify_origin();
             let mut memo = self.caches.proved_unify.lock().unwrap();
-            memo.insert(key, &answers, origin);
+            memo.insert(EqsKey::with_hash(hash, eqs, false), &answers, origin);
         }
         Ok(answers)
     }
@@ -4005,14 +4149,10 @@ impl MaudeHandle {
     ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
         self.check_backend_status()?;
         cancellation::check()?;
-        let key = EqsKey::new(eqs);
-        let hit = self
-            .caches
-            .proved_unify
-            .lock()
-            .unwrap()
+        let hash = EqsKey::hash_of(eqs, false);
+        let hit = (self.caches.proved_unify.lock().unwrap())
             .answers
-            .get(&key)
+            .get(hash, |k| k.is(eqs, false))
             .cloned();
         let provenance = &self.caches.provenance;
         if let Some((answers, origin)) = hit {
@@ -4021,11 +4161,11 @@ impl MaudeHandle {
         }
         let (answers, origin) = self.proved_family(eqs, !self.reference.unify)?;
         if self.intact() {
-            self.caches
-                .proved_unify
-                .lock()
-                .unwrap()
-                .insert(key, &answers, origin);
+            self.caches.proved_unify.lock().unwrap().insert(
+                EqsKey::with_hash(hash, eqs, false),
+                &answers,
+                origin,
+            );
         }
         Ok(answers)
     }
@@ -4542,7 +4682,7 @@ impl MaudeHandle {
     fn proved_unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, MaudeError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction};
         cancellation::check()?;
-        let key = EqsKey::new(eqs);
+        let hash = EqsKey::hash_of(eqs, false);
         let origin = if crate::lean_unification::is_single_export(eqs) {
             Origin::Proved
         } else {
@@ -4555,9 +4695,12 @@ impl MaudeHandle {
             .lock()
             .unwrap()
             .answers
-            .get(&key)
+            .get(hash, |k| k.is(eqs, false))
             .map(|(answers, _)| !answers.is_empty());
-        let decided = listed.or_else(|| Some(self.caches.unifiable.lock().unwrap().get(&key)?.0));
+        let decided = listed.or_else(|| {
+            let unifiable = self.caches.unifiable.lock().unwrap();
+            Some(unifiable.get(hash, |k| k.is(eqs, false))?.0)
+        });
         if let Some(found) = decided {
             provenance.record_cached(Asked::Unify, origin);
             return Ok(found);
@@ -4590,11 +4733,11 @@ impl MaudeHandle {
             provenance.record(Asked::Unify, origin);
         }
         if self.intact() {
-            self.caches
-                .unifiable
-                .lock()
-                .unwrap()
-                .insert(key, (found, origin));
+            self.caches.unifiable.lock().unwrap().insert(
+                hash,
+                EqsKey::with_hash(hash, eqs, false),
+                (found, origin),
+            );
         }
         Ok(found)
     }
@@ -4838,14 +4981,18 @@ impl MaudeHandle {
     #[cfg(feature = "lean-unification")]
     fn total_match(
         &self,
-        oriented: &[Equal<LNTerm>],
+        eqs: &[Equal<LNTerm>],
+        swapped: bool,
         bindable: Bindable<'_>,
     ) -> Result<Option<crate::lean_unification::Substitutions>, MaudeError> {
         let _timed = Timed::new(&self.caches.stats.match_nanos);
-        let key = bindable.key(oriented);
-        let origin = match_origin(oriented);
+        let eqs_hash = EqsKey::hash_of(eqs, swapped);
+        let hash = bindable.hash_with(eqs_hash);
+        let origin = match_origin(eqs);
         cancellation::check()?;
-        let cached = self.caches.total_match.lock().unwrap().get(&key).cloned();
+        let cached = (self.caches.total_match.lock().unwrap())
+            .get(hash, |k| bindable.is_key(k, eqs, swapped))
+            .cloned();
         if let Some(answers) = cached {
             self.caches.provenance.record_cached(Asked::Match, origin);
             return Ok(Some(answers));
@@ -4854,9 +5001,11 @@ impl MaudeHandle {
         let Some(theory) = self.native_theory() else {
             return Ok(None);
         };
+        let oriented = oriented(eqs, swapped);
+        let key = bindable.key(eqs, swapped, eqs_hash);
         match crate::lean_unification::match_in(
             theory,
-            oriented,
+            &oriented,
             |v| bindable.contains(v),
             self.shared_replies(),
         )
@@ -4870,11 +5019,8 @@ impl MaudeHandle {
                 answers.sort_unstable();
                 answers.dedup();
                 if self.intact() {
-                    self.caches
-                        .total_match
-                        .lock()
-                        .unwrap()
-                        .insert(key, answers.clone());
+                    let mut memo = self.caches.total_match.lock().unwrap();
+                    memo.insert(hash, key, answers.clone());
                 }
                 self.caches.provenance.record(Asked::Match, origin);
                 Ok(Some(answers))
@@ -4888,23 +5034,22 @@ impl MaudeHandle {
     #[cfg(feature = "lean-unification")]
     fn proved_has_match(
         &self,
-        oriented: &[Equal<LNTerm>],
+        eqs: &[Equal<LNTerm>],
+        swapped: bool,
         bindable: Bindable<'_>,
         operation: &'static str,
     ) -> Result<bool, MaudeError> {
         let _timed = Timed::new(&self.caches.stats.match_nanos);
-        let key = bindable.key(oriented);
-        let origin = match_origin(oriented);
+        let eqs_hash = EqsKey::hash_of(eqs, swapped);
+        let hash = bindable.hash_with(eqs_hash);
+        let is = |k: &MatchKey| bindable.is_key(k, eqs, swapped);
+        let origin = match_origin(eqs);
         cancellation::check()?;
         let cached = {
-            let listed = self
-                .caches
-                .total_match
-                .lock()
-                .unwrap()
-                .get(&key)
+            let listed = (self.caches.total_match.lock().unwrap())
+                .get(hash, is)
                 .map(|answers| !answers.is_empty());
-            listed.or_else(|| self.caches.has_match.lock().unwrap().get(&key).copied())
+            listed.or_else(|| self.caches.has_match.lock().unwrap().get(hash, is).copied())
         };
         if let Some(found) = cached {
             self.caches.provenance.record_cached(Asked::Match, origin);
@@ -4914,7 +5059,7 @@ impl MaudeHandle {
         let found = match self.native_theory() {
             Some(theory) => crate::lean_unification::has_match_in(
                 theory,
-                oriented,
+                &oriented(eqs, swapped),
                 |v| bindable.contains(v),
                 self.shared_replies(),
             )
@@ -4923,7 +5068,12 @@ impl MaudeHandle {
         }
         .ok_or_else(|| self.unsupported_native_operation(operation))?;
         if self.intact() {
-            self.caches.has_match.lock().unwrap().insert(key, found);
+            let key = bindable.key(eqs, swapped, eqs_hash);
+            self.caches
+                .has_match
+                .lock()
+                .unwrap()
+                .insert(hash, key, found);
         }
         self.caches.provenance.record(Asked::Match, origin);
         Ok(found)
@@ -4932,11 +5082,12 @@ impl MaudeHandle {
     #[cfg(feature = "lean-unification")]
     fn proved_match(
         &self,
-        oriented: &[Equal<LNTerm>],
+        eqs: &[Equal<LNTerm>],
+        swapped: bool,
         bindable: Bindable<'_>,
         operation: &'static str,
     ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
-        self.total_match(oriented, bindable)?
+        self.total_match(eqs, swapped, bindable)?
             .ok_or_else(|| self.unsupported_native_operation(operation))
     }
 
@@ -5008,11 +5159,8 @@ impl MaudeHandle {
             {
                 return Ok(!answers.is_empty());
             }
-            let oriented: Vec<_> = eqs
-                .iter()
-                .map(|eq| Equal::new(eq.rhs.clone(), eq.lhs.clone()))
-                .collect();
-            return self.proved_has_match(&oriented, Bindable::All, "matching");
+            // The matcher takes each equation pattern first.
+            return self.proved_has_match(eqs, true, Bindable::All, "matching");
         }
         self.match_eqs_impl(eqs).map(|answers| !answers.is_empty())
     }
@@ -5140,11 +5288,8 @@ impl MaudeHandle {
             {
                 return Ok(answers);
             }
-            let oriented: Vec<_> = eqs
-                .iter()
-                .map(|eq| Equal::new(eq.rhs.clone(), eq.lhs.clone()))
-                .collect();
-            return self.proved_match(&oriented, Bindable::All, "matching");
+            // The matcher takes each equation pattern first.
+            return self.proved_match(eqs, true, Bindable::All, "matching");
         }
         if let Some(answers) = self.match_front_end(eqs)? {
             return Ok(answers);
@@ -5212,6 +5357,7 @@ impl MaudeHandle {
         if self.backend == AlgebraBackend::ProvedOnly {
             let mut answers = self.proved_match(
                 eqs,
+                false,
                 Bindable::Pattern(pattern_vars),
                 "rigid-context matching",
             )?;
@@ -5254,6 +5400,7 @@ impl MaudeHandle {
         if self.backend == AlgebraBackend::Native {
             let mut answers = self.proved_match(
                 eqs,
+                false,
                 Bindable::Pattern(pattern_vars),
                 "rigid-context matching",
             )?;

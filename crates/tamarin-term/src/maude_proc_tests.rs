@@ -1522,9 +1522,12 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
         // Each decision comes before the family that would answer it.
         assert!(handle.proved_unifiable(&eqs).unwrap());
         assert!(handle
-            .proved_has_match(&eqs, Bindable::All, "matching")
+            .proved_has_match(&eqs, false, Bindable::All, "matching")
             .unwrap());
-        assert!(handle.total_match(&eqs, Bindable::All).unwrap().is_some());
+        assert!(handle
+            .total_match(&eqs, false, Bindable::All)
+            .unwrap()
+            .is_some());
         assert!(handle.reduction_table().unwrap().is_some());
         assert_eq!(handle.proved_reduce(&term).unwrap().0, var("a"));
     };
@@ -1587,14 +1590,14 @@ fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
         [&replies.match_hits, &replies.match_misses].map(|n| n.load(Ordering::Relaxed))
     };
     let first = handle
-        .total_match(&request(["x", "y", "a", "b"]), Bindable::All)
+        .total_match(&request(["x", "y", "a", "b"]), false, Bindable::All)
         .unwrap()
         .unwrap();
     assert_eq!(first.len(), 2, "{first:?}");
     assert_eq!(counts(&handle), [0, 1]);
     let renamed = request(["u", "v", "c", "d"]);
     let second = handle
-        .total_match(&renamed, Bindable::All)
+        .total_match(&renamed, false, Bindable::All)
         .unwrap()
         .unwrap();
     assert_eq!(counts(&handle), [1, 1]);
@@ -1626,7 +1629,12 @@ fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
     assert_eq!(second, expected);
     // The existence export keeps its own replies under the same words.
     assert!(handle
-        .proved_has_match(&request(["p", "q", "r", "s"]), Bindable::All, "matching")
+        .proved_has_match(
+            &request(["p", "q", "r", "s"]),
+            false,
+            Bindable::All,
+            "matching"
+        )
         .unwrap());
     assert!(handle
         .proved_has_match(
@@ -1637,6 +1645,7 @@ fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
                     rhs: e.lhs.clone(),
                 })
                 .collect::<Vec<_>>(),
+            false,
             Bindable::All,
             "matching"
         )
