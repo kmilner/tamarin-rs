@@ -63,10 +63,6 @@ pub enum VariantRoute {
     /// finite variant property, proposed the family and the certificate
     /// checker accepted it.
     GeneralExport,
-    /// On native, the generator of Maude's listings
-    /// (`tamarin_maude_variants`) proposed the family and the certificate
-    /// checker accepted it.
-    MaudeListing,
     /// On native and proved-only, the contract export of Maude's listings
     /// (`tamarin_theory_maude_variants`) listed the family, which is
     /// complete without a run of the certificate checker.
@@ -109,7 +105,7 @@ pub enum SolverAnswer {
 
 const COMMANDS: usize = 4;
 const ORIGINS: usize = 5;
-const ROUTES: usize = 5;
+const ROUTES: usize = 4;
 const SOLVER_ANSWERS: usize = 9;
 
 /// Fresh answers and cache hits, by command and by the origin of the answer.
@@ -282,11 +278,10 @@ impl Provenance {
                     .any(|n| n.load(Ordering::Relaxed) != 0)
                     .then(|| {
                         format!(
-                            "[VARIANT_ROUTES] proposer={} checked_export={} general_export={} maude_listing={} proved_maude_listing={}",
+                            "[VARIANT_ROUTES] proposer={} checked_export={} general_export={} proved_maude_listing={}",
                             self.route(VariantRoute::Proposer),
                             self.route(VariantRoute::CheckedExport),
                             self.route(VariantRoute::GeneralExport),
-                            self.route(VariantRoute::MaudeListing),
                             self.route(VariantRoute::ProvedMaudeListing),
                         )
                     }),

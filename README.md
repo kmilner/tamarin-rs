@@ -89,10 +89,9 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
   table it is the theory author's premise (see [Convergence](#convergence)).
   Where that export gives up
   (for example, its fuel or work bound ran out, the equations are not
-  AC-coherent, or an observation is a kind-level product), native asks the
-  unproved generator behind it (unless a bound ran out) and then its own
-  variant solvers, and uses a family from either only once the proved
-  certificate checker has accepted it.
+  AC-coherent, or an observation is a kind-level product), native's own
+  variant solvers propose a family, which it uses only once the proved
+  certificate checker has accepted it, as proved-only does.
 - **`proved-only`** answers every question that reaches the backend with
   proved code: it runs none of the Rust front ends the other two backends
   put before their engine, and the constraint solver sends it every
@@ -111,9 +110,9 @@ tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
   on a table the certifier below did not accept, its family is used only
   once the certificate checker has accepted it. Where the export gives up
   or is not asked (a rewrite table with a name constant), proved-only's own
-  variant solvers propose a family and the checker decides it; the unproved
-  generator is never asked. `TAM_RS_NATIVE_REFERENCE=unify` turns off the
-  certified use of native's unifiers.
+  variant solvers propose a family and the checker decides it.
+  `TAM_RS_NATIVE_REFERENCE=unify` turns off the certified use of native's
+  unifiers.
 
 On the 451 theories of the regression corpus (November 2026) native and
 proved-only print what the Maude backend prints on all but one,
@@ -379,8 +378,8 @@ not proved:
     operators, its answer from the free unifier;
   - `may_match` in `EquationStore::remove_permutations`
     (`AlgebraBackend::may_settle_matches_in_rust`).
-- **On native**, the reading of the port's and the generator's replies as
-  Maude replies, and the Maude backend's decoding and composition of them,
+- **On native**, the reading of the port's and the variant export's replies
+  as Maude replies, and the Maude backend's decoding and composition of them,
   as on `maude`.
 - **On native and proved-only**, the encoders of the requests sent to the
   proved exports and the decoders of their replies
@@ -413,7 +412,7 @@ the rules built from variants and the pipeline around a protocol rule's
 variants, and the variants a theory supplies itself.
 
 Code that only proposes is not trusted. This covers native's own variant
-solvers, the unproved generator of Maude's listings, the factoring that
+solvers, the factoring that
 lists native's family of unifiers for the unify check on proved-only, and
 the names proposed for the witnesses of a unifier
 (`unifier_presentation.rs`). Their output is used only once a proved check

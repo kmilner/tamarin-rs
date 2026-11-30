@@ -1918,10 +1918,8 @@ mod variant_check {
 
 /// Native lists Maude's variants with the contract export of Maude's
 /// listings and uses its family without the certificate checker. Where the
-/// export gives up, the generator of Maude's listings is asked, and its
-/// family is used only after the certificate checker accepted it. Where the
-/// generator gives up too or the checker refuses its family, native's own
-/// route answers, as on proved-only, and the session goes on.
+/// export gives up, native's own route answers, as on proved-only, and the
+/// session goes on.
 #[cfg(feature = "lean-unification")]
 mod maude_listing {
     use super::*;
@@ -1938,14 +1936,6 @@ mod maude_listing {
         MaudeHandle::start_with_backend("/nonexistent/maude", pair_maude_sig(), backend).unwrap()
     }
 
-    /// A native session that asks the generator of Maude's listings
-    /// directly, as it does where the contract export gives up.
-    fn generator() -> MaudeHandle {
-        let mut h = start(AlgebraBackend::Native);
-        h.set_proved_maude_variants(false);
-        h
-    }
-
     /// Proved-only's own route, which does not ask the contract export.
     fn own_route() -> MaudeHandle {
         let mut h = start(AlgebraBackend::ProvedOnly);
@@ -1958,16 +1948,14 @@ mod maude_listing {
         f_app_list(vec![fst(var("x", 0)), var("x", 0)])
     }
 
-    /// The six counters of the statistics line: families the contract
-    /// export answered and requests it gave up on; families the generator's
-    /// listing answered, and requests given up, refused and declined.
-    fn counts(h: &MaudeHandle) -> [u64; 6] {
+    /// The four counters of the statistics line: families the contract
+    /// export answered and requests it gave up on; requests whose family the
+    /// checker refused and requests the export did not take.
+    fn counts(h: &MaudeHandle) -> [u64; 4] {
         let s = &h.caches.stats;
         [
             &s.maude_variants_proved,
             &s.maude_variants_proved_gave_up,
-            &s.maude_variants,
-            &s.maude_variants_gave_up,
             &s.maude_variants_refused,
             &s.maude_variants_declined,
         ]
@@ -1985,19 +1973,16 @@ mod maude_listing {
         let h = start(AlgebraBackend::Native);
         let family = h.variants(&projection()).unwrap();
         assert_eq!(family.len(), 2, "{family:?}");
-        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [1, 0, 0, 0]);
         assert_eq!(checks(&h), 0);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             1
         );
-        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
         assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
-        // The generator lists the same family, which the checker accepts.
-        assert_eq!(generator().variants(&projection()).unwrap(), family);
         // The reply is kept for the session.
         assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [2, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [2, 0, 0, 0]);
         assert_eq!(h.provenance().cached(Command::Variants, Origin::Proved), 1);
         assert_eq!(checks(&h), 0);
         h.check_backend_status().unwrap();
@@ -2011,7 +1996,7 @@ mod maude_listing {
         let family = h.variants(&projection()).unwrap();
         let native = start(AlgebraBackend::Native).variants(&projection());
         assert_eq!(family, native.unwrap());
-        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [1, 0, 0, 0]);
         assert_eq!(checks(&h), 0);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
@@ -2019,33 +2004,31 @@ mod maude_listing {
         );
         assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
         assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [2, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [2, 0, 0, 0]);
         assert_eq!(h.provenance().cached(Command::Variants, Origin::Proved), 1);
         h.check_backend_status().unwrap();
     }
 
-    /// Where the contract export gives up, proved-only asks no generator:
-    /// its own route answers, through the checker, and the give-up is kept
-    /// for the session. A request the export does not take is answered by
+    /// Where the contract export gives up, proved-only's own route answers,
+    /// through the checker, and the give-up is kept for the session. A request the export does not take is answered by
     /// that route as well.
     #[test]
     fn proved_only_answers_by_its_own_route_where_the_contract_export_gives_up() {
         let reference = own_route();
         let family = reference.variants(&projection()).unwrap();
-        assert_eq!(counts(&reference), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(counts(&reference), [0, 0, 0, 1]);
         assert_eq!(checks(&reference), 1);
         let mut h = start(AlgebraBackend::ProvedOnly);
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [0, 1, 0, 0]);
         assert_eq!(checks(&h), 1);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             0
         );
-        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
         assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [0, 2, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [0, 2, 0, 0]);
         h.check_backend_status().unwrap();
     }
 
@@ -2090,11 +2073,11 @@ mod maude_listing {
     fn proved_only_checks_the_contract_exports_listing_on_an_uncertified_table() {
         let native = uncertified(AlgebraBackend::Native);
         let family = native.variants(&projection()).unwrap();
-        assert_eq!(counts(&native), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&native), [1, 0, 0, 0]);
         assert_eq!(checks(&native), 0);
         let h = uncertified(AlgebraBackend::ProvedOnly);
         assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [1, 0, 0, 0]);
         assert_eq!(checks(&h), 1);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
@@ -2114,38 +2097,22 @@ mod maude_listing {
         let mut h = uncertified(AlgebraBackend::ProvedOnly);
         h.set_maude_variants_tamper(Some(drop_last));
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 0, 1, 0]);
+        assert_eq!(counts(&h), [0, 0, 1, 0]);
         h.check_backend_status().unwrap();
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 0, 2, 0]);
+        assert_eq!(counts(&h), [0, 0, 2, 0]);
         h.check_backend_status().unwrap();
     }
 
-    #[test]
-    fn native_takes_maudes_listing_once_the_checker_accepts_it() {
-        let h = generator();
-        let family = h.variants(&projection()).unwrap();
-        assert_eq!(family.len(), 2, "{family:?}");
-        assert_eq!(counts(&h), [0, 0, 1, 0, 0, 0]);
-        assert_eq!(checks(&h), 1);
-        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 1);
-        assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
-        // The reply is kept for the session; the verdict comes from the memo.
-        assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(h.provenance().cached(Command::Variants, Origin::Proved), 1);
-        h.check_backend_status().unwrap();
-    }
-
-    /// Out of work, the contract export's search gives up and says so. The
-    /// generator, which would run the same search under the same bound, is
-    /// not asked; native's own route answers.
+    /// Out of work, the contract export's search gives up and says so, and
+    /// native's own route answers, as proved-only's does.
     #[test]
     fn a_listing_whose_search_runs_out_is_answered_by_natives_own_route() {
         let reference = own_route().variants(&projection()).unwrap();
         let mut h = start(AlgebraBackend::Native);
         h.set_maude_variants_work(1);
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [0, 1, 0, 0]);
         let exhausted = || {
             h.caches
                 .stats
@@ -2157,43 +2124,10 @@ mod maude_listing {
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             0
         );
-        assert_eq!(h.caches.provenance.route(VariantRoute::MaudeListing), 0);
         // The give-up is kept for the session.
         assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 2, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [0, 2, 0, 0]);
         assert_eq!(exhausted(), 2);
-        h.check_backend_status().unwrap();
-    }
-
-    /// Asked directly, the generator gives up out of work too, and native's
-    /// own route answers.
-    #[test]
-    fn a_listing_the_generator_gives_up_on_is_answered_by_natives_own_route() {
-        let reference = own_route().variants(&projection()).unwrap();
-        let mut h = generator();
-        h.set_maude_variants_work(1);
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 1, 0, 0]);
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 2, 0, 0]);
-        h.check_backend_status().unwrap();
-    }
-
-    #[test]
-    fn a_listing_the_checker_refuses_is_answered_by_natives_own_route() {
-        // Without its last member the family does not cover the query.
-        fn drop_last(family: &mut Substitutions) {
-            family.pop();
-        }
-        let reference = own_route().variants(&projection()).unwrap();
-        let mut h = generator();
-        h.set_maude_variants_tamper(Some(drop_last));
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 0, 1, 0]);
-        // The refusal is no failure of the session, and is kept for it.
-        h.check_backend_status().unwrap();
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 0, 0, 2, 0]);
         h.check_backend_status().unwrap();
     }
 }

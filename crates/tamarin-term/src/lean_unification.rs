@@ -6,8 +6,7 @@
 //! decision, the total scoped matcher, the checked reducers and the
 //! certifier of a rewrite table, the variant certificate checker, the check
 //! of a proposed family of unifiers, the port of Maude's unification
-//! algorithm and the contract export and generator of Maude's variant
-//! listings. The Rust solvers in the other modules only propose families of
+//! algorithm and the contract export of Maude's variant listings. The Rust solvers in the other modules only propose families of
 //! variants, which are used after the Lean certificate checker accepted
 //! them. Protocol sessions fall back to the full table under Tamarin's
 //! canonical, finite-variant presentation assumptions for reduction and
@@ -22,10 +21,10 @@ pub(crate) use theory::Theory;
 mod whole;
 pub use whole::variants_for_convergent_theory;
 pub(crate) use whole::{
-    kind_level, maude_unify, maude_variants, module_equations, propose_unifiers,
-    proved_maude_variants, total_unify, total_unify_exists, unpack_conjunction, Conjunction,
-    FamilyCheck, GaveUp, Normality, PortReply, Proposal, Reduced, ReductionTable, Unifiers,
-    UnifyCheck, UnifyReplies, VariantsReply, FOLD_WORK_LIMIT, UNIFY_CHECK_ROWS,
+    kind_level, maude_unify, module_equations, propose_unifiers, proved_maude_variants,
+    total_unify, total_unify_exists, unpack_conjunction, Conjunction, FamilyCheck, GaveUp,
+    Normality, PortReply, Proposal, Reduced, ReductionTable, Unifiers, UnifyCheck, UnifyReplies,
+    VariantsReply, FOLD_WORK_LIMIT, UNIFY_CHECK_ROWS,
 };
 mod constructor_variants;
 pub(crate) use constructor_variants::RuleTable;

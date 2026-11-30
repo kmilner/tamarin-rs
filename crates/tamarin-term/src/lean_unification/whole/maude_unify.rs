@@ -37,12 +37,10 @@ pub(crate) enum PortReply {
 }
 
 /// The node rows of the terms of a request and the root of each term.
+/// A fact's arguments (`list(cons(…))`) are outside every request.
 #[derive(Default)]
 pub(super) struct Rows {
     pub(super) nodes: Vec<Vec<u64>>,
-    /// Whether a fact's arguments (`list(cons(…))`) are written, as the row
-    /// `5, children…`; otherwise such a term is outside the request.
-    pub(super) lists: bool,
 }
 
 impl Rows {
@@ -53,14 +51,6 @@ impl Rows {
             Term::Lit(MaudeLit::MaudeVar(id, s)) => vec![0, *id, sort_word(*s)],
             Term::Lit(MaudeLit::MaudeConst(id, s)) => vec![1, *id, sort_word(*s)],
             Term::Lit(MaudeLit::FreshVar(..)) => return None,
-            Term::App(FunSym::List, args) if self.lists => {
-                let mut row = Vec::with_capacity(args.len() + 1);
-                row.push(5);
-                for a in args.iter() {
-                    row.push(self.term(theory, a)?);
-                }
-                row
-            }
             Term::App(f, args) => {
                 let (kind, id) = theory.encode(*f, args.len())?;
                 let mut row = Vec::with_capacity(args.len() + 2);
