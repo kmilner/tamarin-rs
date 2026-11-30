@@ -84,19 +84,21 @@ pub fn match_modulo_attributes(
     bindable: impl Fn(&LVar) -> bool,
 ) -> Result<Outcome, Error> {
     match Theory::new(sig) {
-        Some(theory) => match_in(&Arc::new(theory), patterns_and_subjects, bindable),
+        Some(theory) => match_in(&Arc::new(theory), patterns_and_subjects, bindable, None),
         None => Ok(Outcome::Unsupported),
     }
 }
 
-/// [`match_modulo_attributes`] over the description of the signature.
+/// [`match_modulo_attributes`] over the description of the signature, with
+/// the replies of the export kept in `replies` where given.
 pub(crate) fn match_in(
     theory: &Arc<Theory>,
     patterns_and_subjects: &[Equal<LNTerm>],
     bindable: impl Fn(&LVar) -> bool,
+    replies: Option<&UnifyReplies>,
 ) -> Result<Outcome, Error> {
     unpack_conjunction(theory, patterns_and_subjects)?
-        .solve(|rows| whole::total_match(theory, rows, bindable))
+        .solve(|rows| whole::total_match(theory, rows, bindable, replies))
 }
 
 /// Decide whether [`match_in`] would return an answer, without listing the
@@ -105,9 +107,10 @@ pub(crate) fn has_match_in(
     theory: &Arc<Theory>,
     patterns_and_subjects: &[Equal<LNTerm>],
     bindable: impl Fn(&LVar) -> bool,
+    replies: Option<&UnifyReplies>,
 ) -> Result<Option<bool>, Error> {
     match unpack_conjunction(theory, patterns_and_subjects)? {
-        Conjunction::Rows(rows) => whole::total_has_match(theory, &rows, bindable),
+        Conjunction::Rows(rows) => whole::total_has_match(theory, &rows, bindable, replies),
         Conjunction::Clash => Ok(Some(false)),
         Conjunction::Unsupported => Ok(None),
     }

@@ -876,6 +876,11 @@ impl Drop for SharedMaudeCaches {
                         memo.nodes,
                     );
                 }
+                let hits = count(&self.unify_replies.match_hits);
+                let misses = count(&self.unify_replies.match_misses);
+                if hits != 0 || misses != 0 {
+                    eprintln!("[MATCH_WORDS] hits={hits} misses={misses}");
+                }
             }
         }
     }
@@ -981,14 +986,13 @@ impl std::hash::Hash for EqsKey {
     }
 }
 
-/// The key of the match memos: the oriented equations and the variables that
-/// may be bound, `None` for all of them. When every variable may be bound the
-/// variables are a function of the equations, so they need not be listed.
+/// The key of the match memos: the oriented equations and the names and
+/// indices of the variables that may be bound, `None` for all of them.
 #[cfg(feature = "lean-unification")]
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MatchKey {
     eqs: EqsKey,
-    bindable: Option<Vec<crate::lterm::LVar>>,
+    bindable: Option<Box<[(&'static str, u64)]>>,
 }
 
 /// Which variables of a match request may be bound.
@@ -1010,26 +1014,12 @@ impl Bindable<'_> {
         }
     }
 
-    /// The memo key of `oriented` under this scope.
+    /// The memo key of `oriented` under this scope: the scope as it is
+    /// given, of which the matcher reads the variables of the request.
     fn key(&self, oriented: &[Equal<LNTerm>]) -> MatchKey {
-        use crate::lterm::HasFrees;
         let bindable = match self {
             Self::All => None,
-            Self::Pattern(_) => {
-                let mut variables = Vec::new();
-                for eq in oriented {
-                    for side in [&eq.lhs, &eq.rhs] {
-                        side.for_each_free(&mut |v| {
-                            if self.contains(v) {
-                                variables.push(*v);
-                            }
-                        });
-                    }
-                }
-                variables.sort_unstable();
-                variables.dedup();
-                Some(variables)
-            }
+            Self::Pattern(vars) => Some(vars.iter().copied().collect()),
         };
         MatchKey {
             eqs: EqsKey::new(oriented),
@@ -4670,8 +4660,13 @@ impl MaudeHandle {
         let Some(theory) = self.native_theory() else {
             return Ok(None);
         };
-        match crate::lean_unification::match_in(theory, oriented, |v| bindable.contains(v))
-            .map_err(|e| self.lean_error(e))?
+        match crate::lean_unification::match_in(
+            theory,
+            oriented,
+            |v| bindable.contains(v),
+            self.shared_replies(),
+        )
+        .map_err(|e| self.lean_error(e))?
         {
             crate::lean_unification::Outcome::Complete(mut answers) => {
                 // The export may list one matcher more than once. A family
@@ -4723,10 +4718,13 @@ impl MaudeHandle {
         }
         let _fresh = Timed::new(&self.caches.stats.match_fresh_nanos);
         let found = match self.native_theory() {
-            Some(theory) => {
-                crate::lean_unification::has_match_in(theory, oriented, |v| bindable.contains(v))
-                    .map_err(|e| self.lean_error(e))?
-            }
+            Some(theory) => crate::lean_unification::has_match_in(
+                theory,
+                oriented,
+                |v| bindable.contains(v),
+                self.shared_replies(),
+            )
+            .map_err(|e| self.lean_error(e))?,
             None => None,
         }
         .ok_or_else(|| self.unsupported_native_operation(operation))?;

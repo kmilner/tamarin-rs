@@ -1513,6 +1513,8 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             caches.maude_variants.lock().unwrap().len(),
             caches.unify_replies.size().0,
             caches.unify_replies.existence_replies(),
+            caches.unify_replies.match_replies().0,
+            caches.unify_replies.match_replies().1,
             usize::from(caches.reduction_table.lock().unwrap().is_some()),
         ]
     };
@@ -1541,7 +1543,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             assert!(error.to_string().contains("boom"), "{error}");
         }
         below_the_entry_points(&handle);
-        assert_eq!(stored(&handle), [0; 10]);
+        assert_eq!(stored(&handle), [0; 12]);
     }
     peer.check_backend_status().unwrap();
     below_the_entry_points(&peer);
@@ -1557,6 +1559,90 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
     let filled = stored(&peer);
     assert!(filled.iter().all(|entries| *entries > 0), "{filled:?}");
     peer.check_backend_status().unwrap();
+}
+
+/// A match request that differs from an earlier one only in the names of
+/// its variables has the same words, and reads the matcher's stored reply
+/// through its own tables: its answers are the earlier ones renamed.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
+    let sig = crate::maude_sig::xor_maude_sig();
+    let handle =
+        MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
+            .unwrap();
+    let var = |name: &'static str| crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
+    let xor = |l: LNTerm, r: LNTerm| {
+        crate::term::f_app_ac(crate::function_symbols::AcSym::Xor, vec![l, r])
+    };
+    // Pattern on the left, subject on the right.
+    let request = |names: [&'static str; 4]| {
+        vec![Equal {
+            lhs: xor(var(names[0]), var(names[1])),
+            rhs: xor(var(names[2]), var(names[3])),
+        }]
+    };
+    let counts = |handle: &MaudeHandle| {
+        let replies = &handle.caches.unify_replies;
+        [&replies.match_hits, &replies.match_misses].map(|n| n.load(Ordering::Relaxed))
+    };
+    let first = handle
+        .total_match(&request(["x", "y", "a", "b"]), Bindable::All)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(counts(&handle), [0, 1]);
+    let renamed = request(["u", "v", "c", "d"]);
+    let second = handle
+        .total_match(&renamed, Bindable::All)
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts(&handle), [1, 1]);
+    let rename = |name: &'static str| match name {
+        "x" => "u",
+        "y" => "v",
+        "a" => "c",
+        "b" => "d",
+        other => other,
+    };
+    let mut expected: Vec<Vec<(LVar, LNTerm)>> = first
+        .iter()
+        .map(|answer| {
+            let mut answer: Vec<_> = answer
+                .iter()
+                .map(|(v, t)| {
+                    let image = crate::term::map_lits(t, &mut |lit| match lit {
+                        Lit::Var(w) => Lit::Var(LVar::new(rename(w.name), w.sort, w.idx)),
+                        other => *other,
+                    });
+                    (LVar::new(rename(v.name), v.sort, v.idx), image)
+                })
+                .collect();
+            answer.sort();
+            answer
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(second, expected);
+    // The existence export keeps its own replies under the same words.
+    assert!(handle
+        .proved_has_match(&request(["p", "q", "r", "s"]), Bindable::All, "matching")
+        .unwrap());
+    assert!(handle
+        .proved_has_match(
+            &renamed
+                .iter()
+                .map(|e| Equal {
+                    lhs: e.lhs.clone(),
+                    rhs: e.lhs.clone(),
+                })
+                .collect::<Vec<_>>(),
+            Bindable::All,
+            "matching"
+        )
+        .unwrap());
+    assert_eq!(handle.caches.unify_replies.match_replies(), (1, 2));
+    handle.check_backend_status().unwrap();
 }
 
 /// Callers without an error channel absorb a backend error and continue

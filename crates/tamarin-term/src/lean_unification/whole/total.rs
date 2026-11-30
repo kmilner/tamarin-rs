@@ -48,7 +48,22 @@ pub struct UnifyReplies {
     /// the words of the request followed by the rows of the family, which
     /// are all the verdict depends on.
     checks: std::sync::Mutex<FxHashMap<Box<[u64]>, super::unify_check::UnifyCheck>>,
+    /// The replies of the total matcher, keyed by the words of the request
+    /// followed by the ids of the variables it may bind, which are all the
+    /// export reads.
+    matches: std::sync::Mutex<FxHashMap<Box<[u64]>, std::sync::Arc<[u64]>>>,
+    /// The replies of the existence export of the matcher, under the key of
+    /// `matches`.
+    match_exists: std::sync::Mutex<FxHashMap<Box<[u64]>, bool>>,
+    /// Lookups of `matches` and `match_exists` that found a reply.
+    pub(crate) match_hits: std::sync::atomic::AtomicU64,
+    /// Lookups of `matches` and `match_exists` that found none.
+    pub(crate) match_misses: std::sync::atomic::AtomicU64,
 }
+
+/// The match requests [`UnifyReplies`] keeps the replies of, of each kind.
+/// A search that renames its variables apart asks a new one each time.
+const MATCH_MEMO: usize = 1 << 18;
 
 /// The requests of the naming export [`UnifyReplies`] keeps the tables of.
 /// They are small, and a search that renames its variables apart asks a new
@@ -66,6 +81,15 @@ impl UnifyReplies {
     /// The stored existence replies.
     pub(crate) fn existence_replies(&self) -> usize {
         self.exists.lock().unwrap().len()
+    }
+
+    /// The stored replies of the matcher and of its existence export.
+    #[cfg(test)]
+    pub(crate) fn match_replies(&self) -> (usize, usize) {
+        (
+            self.matches.lock().unwrap().len(),
+            self.match_exists.lock().unwrap().len(),
+        )
     }
 
     /// The stored verdict of the check on `words`.
@@ -1093,7 +1117,8 @@ pub(super) fn rows_of(mut words: &[u64]) -> impl Iterator<Item = Option<&[u64]>>
     })
 }
 
-/// The packet of a match request and the pattern variables it may bind.
+/// The packet of a match request, the pattern variables it may bind and
+/// their ids in the packet, in increasing order.
 fn match_request(
     theory: &Arc<Theory>,
     eqs: &[Equal<LNTerm>],
@@ -1108,25 +1133,66 @@ fn match_request(
         .flat_map(|e| crate::lterm::frees(&e.lhs))
         .filter(bindable)
         .collect();
-    let ids = keys
+    let mut ids = keys
         .iter()
         .map(|v| packet.variables.id(*v).ok_or(Error::InvalidStatus(255)))
         .collect::<Result<Vec<_>, _>>()?;
+    // The ids name a set of variables: in one order, a request has one key
+    // in the memo of replies.
+    ids.sort_unstable();
     Ok(Some((packet, keys, ids)))
 }
 
+/// The key of a match request in [`UnifyReplies`]: the words of the request
+/// and the ids of the variables it may bind, which is all its exports read.
+fn match_words(packet: &Packet, ids: &[u64]) -> Result<Box<[u64]>, Error> {
+    let mut words = packet.request_words()?.into_vec();
+    words.reserve(1 + ids.len());
+    words.push(ids.len() as u64);
+    words.extend(ids);
+    Ok(words.into_boxed_slice())
+}
+
+/// Count a lookup of the match memos of `memo`.
+fn count_match_lookup(memo: &UnifyReplies, hit: bool) {
+    use std::sync::atomic::Ordering;
+    let counter = if hit {
+        &memo.match_hits
+    } else {
+        &memo.match_misses
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Equations have (pattern, subject) orientation. Subject variables keep their caller identities.
+///
+/// With `replies`, a reply of the export is kept under the words of its
+/// request ([`match_words`]) and read again for a request with the same
+/// words, through the request's own tables, as [`unify`] keeps its replies.
 pub(crate) fn matches(
     theory: &Arc<Theory>,
     eqs: &[Equal<LNTerm>],
     bindable: impl Fn(&LVar) -> bool,
+    replies: Option<&UnifyReplies>,
 ) -> Result<Outcome, Error> {
     let Some((packet, keys, ids)) = match_request(theory, eqs, bindable)? else {
         return Ok(Outcome::Unsupported);
     };
+    let request = match replies {
+        Some(memo) => Some((memo, match_words(&packet, &ids)?)),
+        None => None,
+    };
+    if let Some((memo, words)) = &request {
+        let stored = memo.matches.lock().unwrap().get(words).cloned();
+        count_match_lookup(memo, stored.is_some());
+        if let Some(reply) = stored {
+            return decode(&packet, &reply, theory.nat(), DecodeMode::Match(&keys))
+                .map(Outcome::Complete);
+        }
+    }
     initialize()?;
     let rows = packet.rows();
-    LEAN_THREAD.with(|_| {
+    let reply = LEAN_THREAD.with(|_| {
         // SAFETY: the shim takes owned copies and transfers its output to MatchRows.
         let reply = MatchRows::new(unsafe {
             tamarin_lean_theory_match(
@@ -1139,29 +1205,49 @@ pub(crate) fn matches(
                 WordSlice::new(&ids),
             )
         })?;
-        decode(
-            &packet,
-            &reply_words(&reply)?,
-            theory.nat(),
-            DecodeMode::Match(&keys),
-        )
-        .map(Outcome::Complete)
-    })
+        reply_words(&reply)
+    })?;
+    drop(rows);
+    let answers = decode(&packet, &reply, theory.nat(), DecodeMode::Match(&keys))?;
+    // Only a reply that decoded is kept.
+    if let Some((memo, words)) = request {
+        let mut stored = memo.matches.lock().unwrap();
+        if stored.len() >= MATCH_MEMO {
+            stored.clear();
+        }
+        stored.insert(words, reply.into());
+    }
+    Ok(Outcome::Complete(answers))
 }
 
 /// Decide whether the request of [`matches`] has an answer, without listing
 /// the answers. `None` when the request is outside the theory's operators.
+///
+/// With `replies`, a decision is kept and read again as [`matches`] keeps
+/// its replies.
 pub(crate) fn has_match(
     theory: &Arc<Theory>,
     eqs: &[Equal<LNTerm>],
     bindable: impl Fn(&LVar) -> bool,
+    replies: Option<&UnifyReplies>,
 ) -> Result<Option<bool>, Error> {
     let Some((packet, _, ids)) = match_request(theory, eqs, bindable)? else {
         return Ok(None);
     };
+    let request = match replies {
+        Some(memo) => Some((memo, match_words(&packet, &ids)?)),
+        None => None,
+    };
+    if let Some((memo, words)) = &request {
+        let stored = memo.match_exists.lock().unwrap().get(words).copied();
+        count_match_lookup(memo, stored.is_some());
+        if stored.is_some() {
+            return Ok(stored);
+        }
+    }
     initialize()?;
     let rows = packet.rows();
-    LEAN_THREAD.with(|_| {
+    let found = LEAN_THREAD.with(|_| {
         // SAFETY: the shim takes owned copies of all slices and returns a scalar.
         match unsafe {
             tamarin_lean_theory_match_exists(
@@ -1174,12 +1260,20 @@ pub(crate) fn has_match(
                 WordSlice::new(&ids),
             )
         } {
-            1 => Ok(Some(true)),
-            2 => Ok(Some(false)),
+            1 => Ok(true),
+            2 => Ok(false),
             // 0 is a malformed packet; it is never read as "no match".
             status => Err(Error::InvalidStatus(status)),
         }
-    })
+    })?;
+    if let Some((memo, words)) = request {
+        let mut stored = memo.match_exists.lock().unwrap();
+        if stored.len() >= MATCH_MEMO {
+            stored.clear();
+        }
+        stored.insert(words, found);
+    }
+    Ok(Some(found))
 }
 
 impl Packet {
