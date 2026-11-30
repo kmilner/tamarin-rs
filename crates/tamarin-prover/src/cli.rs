@@ -330,20 +330,31 @@ struct LoadOpts {
     replication_bound: Option<u32>,
 }
 
+/// The help of `--algebra-backend`, which names the default of this build.
+fn algebra_backend_help() -> String {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    let default = match AlgebraBackend::default() {
+        AlgebraBackend::Native => "native; the installation self-test `test` runs on maude",
+        _ => "maude; native in a build with lean-unification",
+    };
+    format!(
+        "Algebra backend (default: {default}). proved-only answers every algebra query that \
+         reaches the backend with proved code, and the solver sends it every unification, \
+         normal-form verdict and match; what Rust still decides is listed in README.md, \
+         \"What is trusted\". native answers each query the Maude backend hands to Maude with \
+         proved code, and every other query exactly as the Maude backend does, which settles \
+         free unification, normal-form checks and matching without AC in Rust. Both need \
+         lean-unification and never start Maude, so --with-maude and --maude-processes do not \
+         apply to them"
+    )
+}
+
 /// External-tool paths and Rust-side parallelism knobs; `global` like the
 /// loader flags (Maude-backed modes probe maude; interactive also renders graphs).
 #[derive(Debug, Clone, ClapArgs)]
 struct ToolOpts {
-    /// Algebra backend (default: maude). proved-only answers every algebra
-    /// query that reaches the backend with proved code, and the solver sends
-    /// it every unification, normal-form verdict and match; what Rust still
-    /// decides is listed in README.md, "What is trusted". native answers
-    /// each query the Maude backend hands to Maude with proved code, and
-    /// every other query exactly as the Maude backend does, which settles
-    /// free unification, normal-form checks and matching without AC in Rust.
-    /// Both need lean-unification and never start Maude.
     #[arg(long = "algebra-backend", global = true, value_name = "BACKEND",
-          value_parser = ["maude", "proved-only", "native"])]
+          value_parser = ["maude", "proved-only", "native"], help = algebra_backend_help())]
     algebra_backend: Option<String>,
 
     /// Path to the maude binary (default: `maude` on $PATH)
@@ -738,12 +749,15 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
         output_module: cli.batch.output_module,
         trace_json: cli.batch.trace_json,
         trace_dot: cli.batch.trace_dot,
-        algebra_backend: cli
-            .tools
-            .algebra_backend
-            .as_deref()
-            .map(|value| value.parse().expect("clap validates algebra backend"))
-            .unwrap_or_default(),
+        algebra_backend: match cli.tools.algebra_backend.as_deref() {
+            Some(value) => value.parse().expect("clap validates algebra backend"),
+            // The installation self-test checks the Maude installation, so
+            // it runs on Maude unless a backend is named.
+            None if matches!(cli.cmd, Some(Cmd::Test { .. })) => {
+                tamarin_term::algebra_backend::AlgebraBackend::Maude
+            }
+            None => Default::default(),
+        },
         maude_path: cli.tools.maude_path,
         dot_path: cli.tools.dot_path,
         json_path: cli.tools.json_path,

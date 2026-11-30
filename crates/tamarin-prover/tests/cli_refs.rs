@@ -189,6 +189,7 @@ fn relation_failure(row: &Row) -> Option<String> {
 /// Run one row with the backend selected by the test harness.
 fn run_row(row: &Row) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
+        .arg(common::MAUDE_BACKEND)
         .args(maude_arg())
         .args(&row.args)
         .args(&row.inputs)

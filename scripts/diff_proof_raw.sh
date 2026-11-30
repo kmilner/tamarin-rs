@@ -141,7 +141,7 @@ fi
 
 # --- RS.
 # shellcheck disable=SC2086
-timeout "$RS_TIMEOUT" env $extra_env "$rs_path" --with-maude="$MAUDE" $EXTRA_FLAGS --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove="$lemma" "$file" 2>/dev/null > "$tmp/rs.out"
+timeout "$RS_TIMEOUT" env $extra_env "$rs_path" --algebra-backend=maude --with-maude="$MAUDE" $EXTRA_FLAGS --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove="$lemma" "$file" 2>/dev/null > "$tmp/rs.out"
 rs_rc=$?
 if [ "$rs_rc" -ge 124 ]; then
     echo "$lemma: RS TIMEOUT/KILLED (rc=$rs_rc, cap ${RS_TIMEOUT}s)"

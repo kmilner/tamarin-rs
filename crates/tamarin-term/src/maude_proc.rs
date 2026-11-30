@@ -2279,7 +2279,7 @@ impl MaudeHandle {
         sig: MaudeSig,
         caches: Arc<SharedMaudeCaches>,
     ) -> Result<Self, MaudeError> {
-        Self::start_with_backend_and_caches(maude_path, sig, AlgebraBackend::default(), caches)
+        Self::start_with_backend_and_caches(maude_path, sig, AlgebraBackend::Maude, caches)
     }
 
     pub fn start_with_backend(

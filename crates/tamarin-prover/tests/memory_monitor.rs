@@ -38,9 +38,11 @@ impl Fixture {
         Self { dir, child: None }
     }
 
+    /// The prover on the Maude backend, whose process the shim stands for.
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
         cmd.current_dir(&self.dir)
+            .arg("--algebra-backend=maude")
             .env_remove("TAMARIN_MEMORY_SUPERVISOR_PID")
             .env_remove("MIMALLOC_RESERVE_OS_MEMORY")
             .env_remove("MIMALLOC_DISALLOW_OS_ALLOC");
@@ -418,7 +420,7 @@ fn monitoring_does_not_steal_the_terminal_from_a_pipeline() {
     // Use a clean interactive shell so it establishes terminal job control at
     // startup, as a user's shell would.
     command.current_dir(&fixture.dir)
-        .args(["--noprofile", "--norc", "-i", "-c", "\"$1\" --memory-limit=1GiB --parse-only input.spthy | cat; printf '%65536s\\nPIPELINE_DONE\\n' ''", "monitor-pipeline"])
+        .args(["--noprofile", "--norc", "-i", "-c", "\"$1\" --algebra-backend=maude --memory-limit=1GiB --parse-only input.spthy | cat; printf '%65536s\\nPIPELINE_DONE\\n' ''", "monitor-pipeline"])
         .arg(env!("CARGO_BIN_EXE_tamarin-rs"));
     let (child, mut terminal) = spawn_terminal(command);
     fixture.child = Some(child);

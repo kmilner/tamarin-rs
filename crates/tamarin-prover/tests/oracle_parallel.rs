@@ -57,6 +57,7 @@ impl Fixture {
     fn run(&mut self, mode: &str, processors: usize) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
         tamarin_utils::process::isolate_process_group(&mut cmd);
+        cmd.arg(common::MAUDE_BACKEND);
         if let Some(maude) = common::maude_arg() {
             cmd.arg(maude);
         }

@@ -23,7 +23,8 @@ fn args_from(args: &[&str]) -> tamarin_prover::Args {
 
 fn run_error(extra: &[&str]) -> RunError {
     let maude = maude_arg();
-    let mut argv: Vec<&str> = maude.as_deref().into_iter().collect();
+    let mut argv: Vec<&str> = vec![common::MAUDE_BACKEND];
+    argv.extend(maude.as_deref());
     argv.extend_from_slice(extra);
     run(&args_from(&argv)).expect_err("run should fail")
 }
@@ -76,6 +77,7 @@ fn stored_terminal_replay_emits_a_state_for_each_node() {
     }
 
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
+    cmd.arg(common::MAUDE_BACKEND);
     if let Some(maude) = maude_arg() {
         cmd.arg(maude);
     }
@@ -170,7 +172,7 @@ fn unreadable_input_file_prints_ghc_iox_shape() {
         ),
     ] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
-            .args(["--parse-only", &path])
+            .args([common::MAUDE_BACKEND, "--parse-only", &path])
             .output()
             .expect("run tamarin-rs");
         assert_eq!(out.status.code(), Some(1), "{path}");
@@ -213,7 +215,11 @@ fn non_utf8_input_prints_the_hgetcontents_iox_shape() {
         let path = dir.join(name);
         std::fs::write(&path, &body).expect("write fixture");
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
-            .args(["--parse-only", path.to_str().expect("utf-8 path")])
+            .args([
+                common::MAUDE_BACKEND,
+                "--parse-only",
+                path.to_str().expect("utf-8 path"),
+            ])
             .output()
             .expect("run tamarin-rs");
         assert_eq!(out.status.code(), Some(1), "{name}");
@@ -248,7 +254,11 @@ fn closed_stdout_pipe_exits_quietly() {
     drop(ours); // no reader: every child write to stdout now EPIPEs
     let in_path = fixture("single_recv.spthy");
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
-        .args(["--parse-only", in_path.to_str().unwrap()])
+        .args([
+            common::MAUDE_BACKEND,
+            "--parse-only",
+            in_path.to_str().unwrap(),
+        ])
         .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(
             theirs,
         )))

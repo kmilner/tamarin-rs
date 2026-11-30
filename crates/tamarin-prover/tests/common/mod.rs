@@ -49,6 +49,11 @@ pub fn maude_arg() -> Option<String> {
     tamarin_test_support::maude_path().map(|p| format!("--with-maude={p}"))
 }
 
+/// Selects the Maude backend. The default of a build with lean-unification
+/// is native; the suites that pin the oracle's bytes or need Maude's process
+/// run on Maude, so they name it.
+pub const MAUDE_BACKEND: &str = "--algebra-backend=maude";
+
 /// `<maude> --version` of the same binary the run hands the prover.
 pub fn local_maude_version() -> Option<String> {
     let out = Command::new(tamarin_test_support::maude_path()?)
@@ -119,10 +124,12 @@ pub fn joined(lines: &[&str]) -> String {
 }
 
 /// Run the built binary on `inputs` with `extra` flags, returning
-/// `(exit code, raw stdout, raw stderr)`.  [`maude_arg`]'s `--with-maude`
-/// precedes every other argument when a maude resolved.
+/// `(exit code, raw stdout, raw stderr)`, on the Maude backend
+/// ([`MAUDE_BACKEND`]).  [`maude_arg`]'s `--with-maude` precedes every other
+/// argument when a maude resolved.
 pub fn run_binary(extra: &[&str], inputs: &[&Path]) -> (i32, String, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
+    cmd.arg(MAUDE_BACKEND);
     if let Some(a) = maude_arg() {
         cmd.arg(a);
     }

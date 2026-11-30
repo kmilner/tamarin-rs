@@ -242,6 +242,7 @@ fn missing_maude_aborts_every_mode() {
     for (mode, argv, stdout) in rows {
         let out = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
             .args(&argv)
+            .arg(common::MAUDE_BACKEND)
             .output()
             .expect("spawn tamarin-rs");
         assert_eq!(out.status.code(), Some(1), "{mode}");

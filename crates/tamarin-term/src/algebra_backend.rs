@@ -28,8 +28,8 @@
 //! request that backend would send to Maude to the Lean library instead: the
 //! port of Maude's unification algorithm, the matcher and normalizer
 //! proved-only uses, and the contract export of Maude's variant listings,
-//! behind which the generator of those listings and native's own variant
-//! solvers propose families for the certificate checker.
+//! behind which native's own variant solvers propose families for the
+//! certificate checker.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgebraBackend {
@@ -40,11 +40,18 @@ pub enum AlgebraBackend {
     Native,
 }
 
-/// Maude is the default in every build: the other two backends need a build
-/// with `lean-unification` and are chosen explicitly.
+/// The backend of a run that names none (`--algebra-backend`): native in a
+/// build with `lean-unification`, where it exists and needs no Maude, and
+/// Maude in a build without it. A handle started by a function that starts
+/// Maude ([`crate::maude_proc::MaudeHandle::start`],
+/// [`crate::maude_proc::MaudePool::new`]) runs on Maude in every build.
 impl Default for AlgebraBackend {
     fn default() -> Self {
-        Self::Maude
+        if cfg!(feature = "lean-unification") {
+            Self::Native
+        } else {
+            Self::Maude
+        }
     }
 }
 

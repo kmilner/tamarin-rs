@@ -59,18 +59,29 @@ proofs are lost. See [memory-limit behavior and limitations](docs/PERFORMANCE.md
 
 Tamarin asks an algebra engine four kinds of questions: unification,
 matching, normalization and variants. `--algebra-backend` chooses who
-answers them. `maude` is the default and works in every build; `native` and
-`proved-only` need a build with `--features lean-unification`, which links
-the [tamarin-algebra](https://github.com/kmilner/tamarin-algebra) Lean
-library into the binary. Neither of them starts Maude. All three work in
-batch mode, in `interactive` mode and in `variants` mode; the `test`
-self-test needs Maude.
+answers them. `maude` works in every build; `native` and `proved-only` need
+a build with `--features lean-unification`, which links the
+[tamarin-algebra](https://github.com/kmilner/tamarin-algebra) Lean library
+into the binary (building it needs a Lean toolchain, so the feature is off
+by default). Neither of them starts Maude, so `--with-maude` and
+`--maude-processes` do not apply to them and a machine without Maude runs
+them. Without `--algebra-backend`, a build with the feature runs on
+`native` and a build without it on `maude`. All three work in batch mode,
+in `interactive` mode and in `variants` mode; the `test` self-test checks
+the Maude installation and runs on `maude` unless a backend is named.
 
 ```bash
 cargo build --release --features lean-unification
-tamarin-rs --algebra-backend=native --prove theory.spthy
+tamarin-rs --prove theory.spthy                      # native
+tamarin-rs --algebra-backend=maude --prove theory.spthy
 tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
 ```
+
+On native and proved-only the comment block of the output says
+`Maude version not used (native)` (or `proved-only`) where the Maude
+backend names Maude's version, and standard error starts with a line
+naming the build of the Lean library (not on `--parse-only`, which asks it
+nothing).
 
 - **`maude`** answers in Rust the parts of a question that need no algebra
   engine (the free part of a unification, the normal-form checks, rigid

@@ -76,6 +76,45 @@ impl Drop for Fixture {
 
 const SIMPLE: &str = include_str!("fixtures/native_pairing.spthy");
 
+/// A build with lean-unification runs on native when no backend is named:
+/// it needs no Maude (the one `--with-maude` names fails when started, and
+/// `PATH` is empty) and prints what `--algebra-backend=native` prints.
+/// `--maude-processes` does not start one either.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn native_is_the_default_backend() {
+    let fixture = Fixture::new(SIMPLE);
+    let prove = |backend: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
+        if let Some(backend) = backend {
+            command.arg(format!("--algebra-backend={backend}"));
+        }
+        let output = command
+            .arg(format!(
+                "--with-maude={}",
+                fixture.dir.join("maude").display()
+            ))
+            .args(["--processors=2", "--maude-processes=4", "--prove"])
+            .arg(fixture.dir.join("input.spthy"))
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            !fixture.dir.join("called").exists(),
+            "{backend:?} invoked Maude"
+        );
+        let (code, stdout, error) = outcome(&output);
+        assert_eq!(code, Some(0), "{backend:?}: {stdout}\n{error}");
+        stdout
+    };
+    let default = prove(None);
+    assert!(
+        default.contains("Maude version not used (native)"),
+        "{default}"
+    );
+    assert_eq!(default, prove(Some("native")));
+}
+
 #[cfg(feature = "lean-unification")]
 #[test]
 fn reference_proves_mixed_subterm_and_reducible_ground_equations_with_dh() {
@@ -437,6 +476,8 @@ fn native_parse_only_never_probes_or_starts_maude() {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert!(stdout.contains("NativePairing"), "{stdout}");
     assert!(!stderr.contains("Maude tool:"), "{stderr}");
+    // It asks the Lean library nothing, so it does not name its build.
+    assert!(!stderr.contains("tamarin-algebra "), "{stderr}");
 }
 
 #[cfg(feature = "lean-unification")]

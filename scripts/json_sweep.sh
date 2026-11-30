@@ -48,7 +48,7 @@ one() {
   # An oracle timeout is cached at this cap, so it comes back instantly while
   # the RS side would burn the full cap producing nothing to compare against.
   if [ "$hrc" -ge 124 ]; then row "$f" ERROR "timeout/kill hs=$hrc rs=skipped"; rm -rf "$d"; return; fi
-  grun "$RS_BIN" --with-maude="$MAUDE" --derivcheck-timeout=30 \
+  grun "$RS_BIN" --algebra-backend=maude --with-maude="$MAUDE" --derivcheck-timeout=30 \
     --output-json="$d/rs.json" --output-dot="$d/rs.dot" "$f" > "$d/rs.out" 2> "$d/rs.err"; rrc=$?
   if ! comparison_identity_unchanged; then row "$f" ERROR "producer changed during comparison"
   elif [ "$rrc" -ge 124 ]; then row "$f" ERROR "timeout/kill hs=$hrc rs=$rrc"

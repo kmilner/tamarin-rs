@@ -124,7 +124,7 @@ impl MaudePool {
         n: usize,
         caches: Arc<SharedMaudeCaches>,
     ) -> Result<Self, MaudeError> {
-        Self::new_with_backend(path, sig, n, caches, AlgebraBackend::default())
+        Self::new_with_backend(path, sig, n, caches, AlgebraBackend::Maude)
     }
 
     pub fn new_with_backend(

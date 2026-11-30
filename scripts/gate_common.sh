@@ -108,7 +108,7 @@ slice_gate_one() {
     [ -n "$hs" ] || { printf '%s\tSKIP_NO_HS_SLICE\t0\n' "$rel"; return 0; }
     tmp=$(mktemp)
     # shellcheck disable=SC2086  # $fl must become distinct CLI arguments.
-    timeout "$FILE_TIMEOUT" "$RS_PATH" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null
+    timeout "$FILE_TIMEOUT" "$RS_PATH" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null
     rrc=$?
     if [ "$rrc" = 124 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_TIMEOUT\t0\n' "$rel"; return 0; fi
     if [ "$rrc" -ne 0 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_ERROR\t0\n' "$rel"; return 0; fi

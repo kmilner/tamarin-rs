@@ -219,7 +219,7 @@ rs_one() {
     cached=$(gate_now_ms)
     # shellcheck disable=SC2086  # $fl must word-split into separate flags
     local tmp; tmp=$(mktemp)
-    timeout "$FILE_TIMEOUT" "$RS_PATH" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove "$f" >"$tmp" 2>/dev/null
+    timeout "$FILE_TIMEOUT" "$RS_PATH" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove "$f" >"$tmp" 2>/dev/null
     rc=$?
     proved=$(gate_now_ms)
     rs=$(strip_env < "$tmp"); rm -f "$tmp"

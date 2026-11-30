@@ -1013,12 +1013,25 @@ fn lemma_matches_three_empties_match_nothing() {
     assert!(lemma_matches(&f, ""));
 }
 
+/// Without `--algebra-backend` a run is on native in a build with
+/// lean-unification and on Maude in one without it, except the installation
+/// self-test, which checks Maude and runs on it unless a backend is named.
 #[test]
 fn algebra_backend_selection_is_explicit_and_global() {
     use tamarin_term::algebra_backend::AlgebraBackend;
+    let default = if cfg!(feature = "lean-unification") {
+        AlgebraBackend::Native
+    } else {
+        AlgebraBackend::Maude
+    };
+    assert_eq!(AlgebraBackend::default(), default);
+    for argv in [&["x.spthy"][..], &["interactive", "x.spthy"], &["variants"]] {
+        assert_eq!(parse(argv).algebra_backend, default, "{argv:?}");
+    }
+    assert_eq!(parse(&["test"]).algebra_backend, AlgebraBackend::Maude);
     assert_eq!(
-        parse(&["x.spthy"]).algebra_backend,
-        AlgebraBackend::default()
+        parse(&["test", "--algebra-backend=native"]).algebra_backend,
+        AlgebraBackend::Native
     );
     for (name, expected) in [
         ("maude", AlgebraBackend::Maude),

@@ -217,7 +217,7 @@ one() {
     fi
     fl=$(flags_for "$rel")
     local tmp; tmp=$(mktemp)
-    timeout "$TIMEOUT" "$BIN" --with-maude="$MAUDE" $fl $EXTRA_FLAGS --derivcheck-timeout="$DERIV" --prove "$f" >"$tmp" 2>/dev/null; rc=$?
+    timeout "$TIMEOUT" "$BIN" --algebra-backend=maude --with-maude="$MAUDE" $fl $EXTRA_FLAGS --derivcheck-timeout="$DERIV" --prove "$f" >"$tmp" 2>/dev/null; rc=$?
     if [ "$rc" = 124 ]; then rm -f "$tmp"; printf '%s\t%s\tTIMEOUT\t0\n' "$rel" "$key"; return 0; fi
     if [ "$rc" != 0 ]; then rm -f "$tmp"; printf '%s\t%s\tERROR=%s\t0\n' "$rel" "$key" "$rc"; return 0; fi
     out=$(strip_env <"$tmp"); rm -f "$tmp"
