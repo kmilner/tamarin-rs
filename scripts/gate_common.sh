@@ -3,7 +3,8 @@
 #   . "$(dirname "${BASH_SOURCE[0]}")/gate_common.sh"
 # Owns the helpers the gate/sweep/triage scripts used to carry as private
 # copies (which drifted): the OOM prologue, the three environment-line
-# strip policies, flags_for, the oracle fingerprint recipe, the `#include`
+# strip policies, the theory-load slices and the slice-gate row, flags_for,
+# the Rust-binary build/locate step, the oracle fingerprint recipe, the `#include`
 # digest + the gate cache key, the gate file list, the maude resolver, the
 # Haskell-oracle and Maude resolvers, stale-RS-binary check and the
 # oracle-rev-vs-pin preflight. Policy DIFFERENCES between the old copies
@@ -40,12 +41,12 @@ oom_prologue() {
 # Three DELIBERATELY different treatments of the volatile prover lines
 # (Git revision / Compiled at / processing time / analyzed). Never unify them:
 #
-# strip_env — the GATE policy: DELETE all four lines from stdin. Stripping
+# strip_env — the GATE policy: drop volatile fields in the generated build
+#   stamp and run summary. Stripping
 #   `analyzed:` on both sides means the content-keyed caches need no
 #   path rewrite when a hit comes from another checkout.
 strip_env() {
-    grep -v -e '^Git revision:' -e '^Compiled at:' \
-            -e '^[[:space:]]*processing time:' -e '^[[:space:]]*analyzed:'
+    awk -v slice=normalized -f "$GATE_COMMON_DIR/load_output.awk"
 }
 # strip_env_lines <file> — the TRIAGE policy: delete only the three lines no
 #   run can reproduce, KEEPING `analyzed:` visible so the stricter triage
@@ -64,6 +65,62 @@ norm() {
         -e 's/^[[:space:]]*analyzed:.*/ANALYZED/' -e 's/^[[:space:]]*processing time:.*/PTIME/'
 }
 
+# --- theory-load slices --------------------------------------------------------
+# The blocks of no-prove load stdout that wf_gate.sh, pretty_gate.sh and the
+# divergence fixtures compare.
+#
+# wf_block — the wellformedness report on stdin: either the success line, or
+#   the WARNING block in the trailing wellformedness comment, up to its `*/`.
+wf_block() {
+    awk -v slice=wf -f "$GATE_COMMON_DIR/load_output.awk"
+}
+# theory_block — the pretty-printed theory echo on stdin: `theory … end`,
+#   minus the trailing wf report and `Generated from:` build stamp, minus
+#   everything after the closing `end` (the summary, which carries processing
+#   time). A formal comment may quote a column-0 `end`, so the theory closes
+#   at the LAST one. Interior comments (AC-variant blocks, guarded-formula
+#   notes) are pretty-printer output and are kept.
+theory_block() {
+    awk -v slice=theory -f "$GATE_COMMON_DIR/load_output.awk"
+}
+
+# Compare the same slice of both load outputs. A gate can cache the oracle
+# slice separately; a full load alone is enough, including under NO_HS_FILL.
+slice_gate_one() {
+    local rel="$1" slicer="$2" cached_slice="${3:-}"
+    local f="$CORPUS_ROOT/$1" key checked_key fl hs rs d rrc tmp
+    [ -f "$f" ] || { printf '%s\tSKIP_NO_HS\t0\n' "$rel"; return 0; }
+    if ! key=$(ckey "$rel" "$f"); then
+        printf '%s\tSKIP_INPUT_MANIFEST\t0\n' "$rel"
+        return 0
+    fi
+    fl=$(flags_for "$rel")
+    case " $fl " in *" --diff "*) printf '%s\tSKIP_UNSUPPORTED_DIFF\t0\n' "$rel"; return 0;; esac
+    if [ -n "$cached_slice" ] && cache_gzip_valid "$HS_CACHE/$key.$cached_slice.gz"; then
+        hs=$(zcat "$HS_CACHE/$key.$cached_slice.gz")
+    elif cache_gzip_valid "$HS_CACHE/$key.load.gz"; then
+        hs=$(zcat "$HS_CACHE/$key.load.gz" | "$slicer")
+    else
+        printf '%s\tSKIP_NO_HS\t0\n' "$rel"; return 0
+    fi
+    # Both slicers match something in every successful load, so an empty
+    # oracle slice is missing evidence, not an empty block to compare.
+    [ -n "$hs" ] || { printf '%s\tSKIP_NO_HS_SLICE\t0\n' "$rel"; return 0; }
+    tmp=$(mktemp)
+    # shellcheck disable=SC2086  # $fl must become distinct CLI arguments.
+    timeout "$FILE_TIMEOUT" "$RS_PATH" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null
+    rrc=$?
+    if [ "$rrc" = 124 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_TIMEOUT\t0\n' "$rel"; return 0; fi
+    if [ "$rrc" -ne 0 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_ERROR\t0\n' "$rel"; return 0; fi
+    rs=$("$slicer" < "$tmp"); rm -f "$tmp"
+    if ! checked_key=$(ckey "$rel" "$f") || [ "$checked_key" != "$key" ] \
+            || ! comparison_identity_unchanged; then
+        printf '%s\tSKIP_INPUT_CHANGED\t0\n' "$rel"; return 0
+    fi
+    d=$(diff <(printf '%s\n' "$hs") <(printf '%s\n' "$rs") | grep -c '^[<>]')
+    if [ "$d" = 0 ]; then printf '%s\tMATCH\t0\n' "$rel"; else printf '%s\tDIFF\t%s\n' "$rel" "$d"; fi
+}
+
 # Normalize the two known pre-existing stderr divergences (NEITHER is any
 # flag's — both reproduce on a plain `tamarin-prover <file>` run, and both are
 # byte-identical between the current binary and a pre-branch build):
@@ -78,8 +135,7 @@ norm() {
 #                        actually runs — one extra sequence on a theory with a
 #                        [sources] lemma, one where HS emits none on a theory
 #                        whose proofs never consult a source case, and counts
-#                        differing both ways under --auto-sources (run.rs's
-#                        close_translated_theory enumerates all three). 282 of
+#                        differing both ways under --auto-sources. 282 of
 #                        the 372 case-studies-regression theories differ by
 #                        these lines alone.
 #
@@ -523,15 +579,12 @@ cache_gzip_valid() { [ -f "$1" ] && gzip -t "$1" 2>/dev/null; }
 # before publishing.
 hs_load_cache_fill() {
     local rel=$1 f=$2 key=$3 fl=$4 timeout_secs=$5
-    local lock_fd tmp normalized rc checked_key
+    local lock_fd tmp rc checked_key
     cache_entry_lock "$HS_CACHE" "$key" lock_fd || return 0
     cache_gzip_valid "$HS_CACHE/$key.load.gz" \
         && { cache_entry_unlock "$lock_fd"; return 0; }
     case " $fl " in *" --diff "*) cache_entry_unlock "$lock_fd"; return 0;; esac
     tmp=$(mktemp) || { cache_entry_unlock "$lock_fd"; return 0; }
-    normalized=$(mktemp) || {
-        rm -f "$tmp"; cache_entry_unlock "$lock_fd"; return 0
-    }
     # shellcheck disable=SC2086  # $fl must become distinct CLI arguments.
     if timeout "$timeout_secs" "$HS_PATH" --with-maude="$MAUDE" $fl \
             --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null; then
@@ -539,31 +592,26 @@ hs_load_cache_fill() {
     else
         rc=$?
     fi
-    if ! strip_env < "$tmp" > "$normalized"; then
-        echo "  HS NORMALIZE FAILED  $rel — nothing cached" >&2
-        rm -f "$tmp" "$normalized"; cache_entry_unlock "$lock_fd"; return 0
-    fi
-    rm -f "$tmp"
     # These gates cover valid loadable corpus inputs. Any nonzero status means
     # the stdout is not a reference result, even when it looks complete.
     if [ "$rc" -ne 0 ]; then
         echo "  HS FAILED   $rel (rc=$rc, cap ${timeout_secs}s) — nothing cached" >&2
-        rm -f "$normalized"; cache_entry_unlock "$lock_fd"; return 0
+        rm -f "$tmp"; cache_entry_unlock "$lock_fd"; return 0
     fi
     # Command substitution in the former producers stripped trailing newlines,
     # so one or more blank lines counted as empty. Preserve that contract while
     # streaming large outputs through a file.
-    if ! grep -q . "$normalized"; then
+    if ! grep -q . "$tmp"; then
         echo "  HS EMPTY!   $rel${fl:+  (flags: $fl)} — nothing cached" >&2
-        rm -f "$normalized"; cache_entry_unlock "$lock_fd"; return 0
+        rm -f "$tmp"; cache_entry_unlock "$lock_fd"; return 0
     fi
     if ! checked_key=$(ckey "$rel" "$f") || [ "$checked_key" != "$key" ] \
             || ! producer_identity_unchanged; then
         echo "  INPUT CHANGED  $rel while Haskell was running — nothing cached" >&2
-        rm -f "$normalized"; cache_entry_unlock "$lock_fd"; return 0
+        rm -f "$tmp"; cache_entry_unlock "$lock_fd"; return 0
     fi
-    cache_publish_gzip "$HS_CACHE/$key.load.gz" "$normalized" || true
-    rm -f "$normalized"
+    cache_publish_gzip "$HS_CACHE/$key.load.gz" "$tmp" || true
+    rm -f "$tmp"
     cache_entry_unlock "$lock_fd"
 }
 
@@ -665,7 +713,8 @@ input_scope_fingerprint() {
 #   produced by a different oracle binary are all a MISS. KEY FORMAT (shared by
 #   corpus_file_diff.sh, wf_gate.sh, pretty_gate.sh and triage_diff_vs_hs.sh):
 #     <sha256(canonical theory/include/oracle/flags identity)>
-#                     __e<first 12 hex of EXEC_FP>__b<first 12 hex of HS_FP>
+#                     __e<first 12 hex of EXEC_FP>__b<first 12 hex of HS_FP>__out2
+#   out2 confines normalization to the generated trailer and summary.
 ckey() {
     local h fl
     [ -n "${EXEC_FP_SALT:-}" ] || {
@@ -674,7 +723,7 @@ ckey() {
     }
     fl=$(flags_for "$1")
     h=$(input_content_key "$2" "$fl") || return 1
-    printf '%s__e%s__b%s' "$h" "$EXEC_FP_SALT" "$HS_FP_SALT"
+    printf '%s__e%s__b%s__out2' "$h" "$EXEC_FP_SALT" "$HS_FP_SALT"
 }
 
 # --- gate file list ----------------------------------------------------------
@@ -751,9 +800,8 @@ resolve_maude() {
          "Install maude or set MAUDE_PATH." >&2
     return 2
 }
-# maude_on_path <resolved-maude> — prepend the resolved maude's directory to
-#   PATH, so children that probe `maude` by NAME (both provers do, when no
-#   --with-maude is passed) exec exactly the binary the resolver chose.
+# Make a backend named maude discoverable by child processes. Commands
+# supporting --with-maude receive the selected executable explicitly.
 maude_on_path() { PATH="$(dirname "$1"):$PATH"; export PATH; }
 
 # --- preflights --------------------------------------------------------------
@@ -877,4 +925,22 @@ rs_stale_check() {
         echo "ERROR: cannot fingerprint Rust binary $bin" >&2
         exit 2
     }
+}
+
+# ensure_rs_binary <label> <rs-bin> [repo-root]  (default repo: this checkout)
+#   Build the release prover (`tamarin-prover` is the package; its only bin
+#   target is `tamarin-rs`) unless TAM_RS_NO_AUTO_BUILD is set, require an
+#   executable <rs-bin>, then rs_stale_check it. Exits 2 on any failure,
+#   naming <label>.
+ensure_rs_binary() {
+    local label=$1 bin=$2 repo=${3:-$GATE_COMMON_DIR/..}
+    if [ -z "${TAM_RS_NO_AUTO_BUILD:-}" ]; then
+        echo "$label: building RS (release)..." >&2
+        ( cd "$repo" && cargo build --release -q -p tamarin-prover ) >&2 || {
+            echo "$label: cargo build -p tamarin-prover failed" >&2
+            exit 2
+        }
+    fi
+    [ -x "$bin" ] || { echo "$label: no RS binary at $bin" >&2; exit 2; }
+    rs_stale_check "$bin" "$repo"
 }

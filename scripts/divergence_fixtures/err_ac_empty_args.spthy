@@ -1,0 +1,4 @@
+theory ACEmpty begin
+functions: f/2 [AC], h/1
+rule (modulo AC) d_0_h: [!KD(h(x))] --> [!KD(f())]
+end
