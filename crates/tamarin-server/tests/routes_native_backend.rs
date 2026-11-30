@@ -284,7 +284,7 @@ fn proved_only_needs_the_lean_library() {
         cfg.load.algebra_backend = AlgebraBackend::ProvedOnly;
         cfg
     };
-    let loaded = tamarin_server::theory_io::load_from_path(&fixture_path("issue193.spthy"), &cfg);
+    let loaded = tamarin_server::theory_io::load_from_path(&theory_path(ISSUE193), &cfg);
     let error = loaded
         .err()
         .expect("proved-only load without Lean")
