@@ -759,19 +759,6 @@ pub enum IntruderRulesRoute {
     RunTime,
 }
 
-static BUILD_CERTIFICATE_USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static RUN_TIME_CERTIFICATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many readings of a precomputed file proved-only took on the build's
-/// certificate, and how many it certified at run time, in this process.
-pub fn intruder_rules_routes() -> (u64, u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    (
-        BUILD_CERTIFICATE_USES.load(Relaxed),
-        RUN_TIME_CERTIFICATIONS.load(Relaxed),
-    )
-}
-
 /// The route proved-only takes for the reading `rules` of `file`: the
 /// build's certificate where the embedded text is the certified one and
 /// `rules` is the reading of it with the file's own signature, else
@@ -820,7 +807,6 @@ pub(crate) fn require_certified(
     let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS")
         || tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS");
     if intruder_rules_route(file, rules) == IntruderRulesRoute::BuildCertificate {
-        BUILD_CERTIFICATE_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if trace {
             eprintln!(
                 "[INTRUDER_RULES] {}: taken on the build's certificate (embedded text sha256 {}, \
@@ -833,7 +819,6 @@ pub(crate) fn require_certified(
         verdicts.push((file, rules.to_vec(), Ok(())));
         return Ok(());
     }
-    RUN_TIME_CERTIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if trace {
         eprintln!(
             "[INTRUDER_RULES] {}: certified at run time ({})",
