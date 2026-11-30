@@ -278,15 +278,36 @@ not proved:
     (`tools/rule_variants.rs`). Proved-only asks the backend for the
     variants of such a rule and fails unless they are the identity. It
     uses a precomputed file only once `certify_intruder_variant_rules`
-    accepted it, once per process (about 0.4 s for Diffie-Hellman, 0.7 s
-    more for bilinear pairing): in a proved-only session of its own on the
+    accepted it: in a proved-only session of its own on the
     file's own signature (builtin Diffie-Hellman, or bilinear pairing),
     every answer of which must come from a proved export alone, the
     variants of the destructor rules are computed (`exp` and `inv`, `pmult`
     and `em`) and the intruder rules built from them; every rule of the
     file must be one of the built rules up to renaming, and every built
     rule must be a rule of the file up to renaming, be made redundant by
-    one, or be a double-premise rule. The file's signature is not the
+    one, or be a double-premise rule. The shipped files are certified so
+    once per build, not per run: the test
+    `the_precomputed_intruder_rules_are_certified_by_the_proved_variants`
+    (`crates/tamarin-prover/tests/native_backend.rs`) certifies the two
+    embedded files read with their own signatures and checks that their
+    texts have the SHA-256 digests the binary records
+    (`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256` in
+    `intruder_variants.rs`). A run takes a file on that certificate when
+    the compiler's digest of the embedded text is the recorded one and
+    the theory's signature reads the file as the file's own signature
+    does; it certifies the file at run time, once per process (about
+    0.4 s for Diffie-Hellman, 0.7 s more for bilinear pairing), only when
+    the theory's signature reads it differently (a theory that declares a
+    symbol `mult`, or `em` with bilinear pairing, of its own: that reading
+    is refused) or the embedded text is not the certified one.
+    `TAM_DBG_VARIANTS=1` or `TAM_MAUDE_CACHE_STATS=1` says on stderr which
+    it did. The certificate is the proved export's run in that test, not
+    data a proof checked: the variants are proved by the export's theorem
+    (`theoryMaudeVariants_correct`), and the rules built from them and
+    their comparison with the file are the trusted Rust named below.
+    `maude` and `native` read the same embedded files, which that test
+    certifies, but they use a file however the theory's signature reads
+    it, as upstream does. The file's signature is not the
     theory's: the file is right for a theory whose other equations do not
     change the variants of those four rules, as upstream assumes. A
     well-formed theory cannot change them: the parser rejects `exp`,

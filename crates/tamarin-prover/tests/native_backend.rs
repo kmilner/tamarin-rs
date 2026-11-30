@@ -997,29 +997,33 @@ fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symb
     }
 }
 
-/// The precomputed Diffie-Hellman and bilinear-pairing intruder rules are
-/// the rules built from the variants the proved export of Maude's listings
-/// gives (two queries per file), and every answer of the session that built
-/// them is proved.
+/// The build's certificate of the precomputed intruder rules: the
+/// Diffie-Hellman and bilinear-pairing files the binary embeds, read with
+/// their own signatures, are the rules built from the variants the proved
+/// export of Maude's listings gives (two queries per file), every answer of
+/// the session that built them is proved, and the texts are the ones whose
+/// digests the binary records (`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256`).
+/// Proved-only uses these readings without certifying them again
+/// (`intruder_variants::require_certified`), so this test is what certifies
+/// them.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
     use tamarin_term::algebra_provenance::{Command, Origin};
     use tamarin_theory::intruder_variants::{
-        certify_intruder_variant_rules, mk_bp_intruder_variants, mk_dh_intruder_variants,
-        IntruderVariantsFile,
+        certify_intruder_variant_rules, sha256_hex, IntruderVariantsFile,
     };
-    for (file, rules) in [
-        (
-            IntruderVariantsFile::Dh,
-            mk_dh_intruder_variants(&tamarin_term::maude_sig::dh_maude_sig()),
-        ),
-        (
-            IntruderVariantsFile::Bp,
-            mk_bp_intruder_variants(&tamarin_term::maude_sig::bp_maude_sig()),
-        ),
-    ] {
-        let certificate = certify_intruder_variant_rules(file, &rules).expect("certified");
+    for file in [IntruderVariantsFile::Dh, IntruderVariantsFile::Bp] {
+        assert!(file.embedded_text_is_certified(), "{}", file.path());
+        assert_eq!(
+            sha256_hex(file.text()),
+            file.certified_digest()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let rules = file.fixed_reading();
+        let certificate = certify_intruder_variant_rules(file, rules).expect("certified");
         assert_eq!(
             certificate.equal + certificate.subsumed,
             certificate.candidates
@@ -1037,6 +1041,105 @@ fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
                 + provenance.cached(command, Origin::Proved);
             assert_eq!(provenance.total(command), proved, "{certificate:?}");
         }
+    }
+}
+
+/// Proved-only takes the precomputed rules on the build's certificate where
+/// the theory's signature reads the files as their own signatures do, and
+/// says so on stderr under `TAM_DBG_VARIANTS`; standard output is native's.
+/// A theory with a symbol `mult` of its own (Diffie-Hellman) or `em` of its
+/// own (bilinear pairing) reads `c_mult` or the `em` rules differently: that
+/// reading is certified at run time and refused, as before.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_takes_the_precomputed_rules_on_the_builds_certificate() {
+    const BUILD: &str = "taken on the build's certificate";
+    const RUN_TIME: &str = "certified at run time";
+    let theory = |builtin: &str, functions: &str| {
+        Fixture::new(&format!(
+            "theory Route\nbegin\n\nbuiltins: {builtin}\n{functions}\nrule A:\n  [ Fr( ~k ) ] --> \
+             [ Out( 'g'^~k ) ]\n\nlemma reachable: exists-trace \"Ex #i k. K( k ) @ i\"\n\nend\n"
+        ))
+    };
+    let run = |fixture: &Fixture, backend: &str| {
+        let output = fixture
+            .command_on(backend)
+            .env("TAM_DBG_VARIANTS", "1")
+            .arg("--prove")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        let (code, stdout, error) = outcome(&output);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (code, stdout, error, stderr)
+    };
+    let routes = |stderr: &str, path: &str| {
+        let lines: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("[INTRUDER_RULES]") && line.contains(path))
+            .collect();
+        (
+            lines.iter().filter(|line| line.contains(BUILD)).count(),
+            lines.iter().filter(|line| line.contains(RUN_TIME)).count(),
+        )
+    };
+    let (dh, bp) = (
+        "data/intruder_variants_dh.spthy",
+        "data/intruder_variants_bp.spthy",
+    );
+    for (builtin, files) in [
+        ("diffie-hellman", &[dh][..]),
+        ("bilinear-pairing", &[dh, bp][..]),
+    ] {
+        let fixture = theory(builtin, "");
+        let (code, proved_only, error, stderr) = run(&fixture, "proved-only");
+        assert_eq!(code, Some(0), "{builtin}: {proved_only}\n{error}");
+        for file in files {
+            assert_eq!(routes(&stderr, file), (1, 0), "{builtin}: {stderr}");
+        }
+        assert!(!stderr.contains("certified in"), "{builtin}: {stderr}");
+        assert!(
+            proved_only.contains("reachable (exists-trace): verified"),
+            "{proved_only}"
+        );
+        let (_, native, _, native_stderr) = run(&fixture, "native");
+        assert!(
+            !native_stderr.contains("[INTRUDER_RULES]"),
+            "{native_stderr}"
+        );
+        // The line that names the backend differs.
+        let strip = |text: &str| {
+            text.lines()
+                .filter(|line| !line.contains("not used ("))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(strip(&proved_only), strip(&native));
+    }
+    for (builtin, functions, refused, rule) in [
+        (
+            "diffie-hellman",
+            "functions: mult/2\n",
+            dh,
+            "its rule 5 (`rule (modulo AC) c_mult:",
+        ),
+        (
+            "bilinear-pairing",
+            "functions: em/2\n",
+            bp,
+            "(`rule (modulo AC) c_em:",
+        ),
+    ] {
+        let fixture = theory(builtin, functions);
+        let (code, stdout, error, stderr) = run(&fixture, "proved-only");
+        assert_ne!(code, Some(0), "{functions}: {stdout}");
+        assert_eq!(routes(&stderr, refused), (0, 1), "{functions}: {stderr}");
+        assert!(
+            error.contains(&format!(
+                "the precomputed intruder rules in {refused} are not certified by the proved variants"
+            )) && error.contains(rule),
+            "{functions}: {error}"
+        );
     }
 }
 

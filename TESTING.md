@@ -1047,16 +1047,55 @@ intruder rules are read from the precomputed files
 Proved-only (`AlgebraBackend::may_supply_variants_in_rust`) asks the backend
 for the variants of such a rule and fails unless they are the identity. It
 uses a precomputed file only after `certify_intruder_variant_rules` has
-compared it, once per process, with the rules built from the variants that
-the proved export of Maude's listings gives on the file's own signature
-(about 0.4 s for the Diffie-Hellman file, 0.7 s for the bilinear-pairing
-one). With `TAM_DBG_VARIANTS=1` a run prints the comparison's counts on
-stderr. Three tests in `crates/tamarin-prover/tests/native_backend.rs` pin
-this: `proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols`,
-`the_precomputed_intruder_rules_are_certified_by_the_proved_variants` (every
-answer of the comparing session is proved, and two variant queries per file
-come from the proved listing) and `a_tampered_precomputed_intruder_rule_is_refused`
-(a changed rule and a missing rule).
+compared it with the rules built from the variants that the proved export
+of Maude's listings gives on the file's own signature (about 0.4 s for the
+Diffie-Hellman file, 0.7 s for the bilinear-pairing one).
+
+On proved-only the shipped files are certified once per build, by the test
+`the_precomputed_intruder_rules_are_certified_by_the_proved_variants`, not
+per run. That test runs the comparison on both embedded files read with
+their own signatures (every answer of the comparing session is proved, and
+two variant queries per file come from the proved listing) and checks that
+their texts have the SHA-256 digests the binary records
+(`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256` in `intruder_variants.rs`). A
+run uses a file on that certificate when the compiler's digest of the
+embedded text (a constant, `IntruderVariantsFile::embedded_text_is_certified`)
+is the recorded one and the theory's signature reads the file as the file's
+own signature does (`intruder_rules_route`, a comparison of the two
+readings). It certifies at run time, once per process, only when the
+theory's signature reads the file differently (a theory that declares its
+own `mult`, or its own `em` with bilinear pairing, reads `c_mult` or the
+`em` rules differently, and that reading is refused) or when the embedded
+text is not the certified one. With `TAM_DBG_VARIANTS=1` or
+`TAM_MAUDE_CACHE_STATS=1` a run says on stderr which it did
+(`[INTRUDER_RULES] … taken on the build's certificate` or `… certified at
+run time`), and with `TAM_DBG_VARIANTS=1` a run-time certification prints
+the comparison's counts. The certificate is that test's run of the proved
+export, not data a proof checked: the variants are proved by the export's
+theorem, and the rules built from them and the comparison are trusted Rust.
+`maude` and `native` read the same embedded files, which the test
+certifies, but use a file however the theory's signature reads it, as
+upstream does.
+
+A change to either file must come with its new digest
+(`sha256sum data/intruder_variants_{dh,bp}.spthy`) in `intruder_variants.rs`,
+once the certification test passes on it; until then
+`the_embedded_files_are_the_ones_the_build_certifies` (a `tamarin-theory`
+unit test) and the certification test fail, and proved-only certifies the
+file at run time.
+
+Tests in `crates/tamarin-prover/tests/native_backend.rs` pin this:
+`proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols`,
+`the_precomputed_intruder_rules_are_certified_by_the_proved_variants`,
+`proved_only_takes_the_precomputed_rules_on_the_builds_certificate` (a
+Diffie-Hellman and a bilinear-pairing theory take the certificate and print
+what native prints; a theory with its own `mult` or `em` is certified at run
+time and refused) and `a_tampered_precomputed_intruder_rule_is_refused` (a
+changed rule and a missing rule). The `tamarin-theory` unit tests
+`the_embedded_files_are_the_ones_the_build_certifies` and
+`only_the_certified_reading_takes_the_build_certificate` pin the digests and
+the route, and `the_digests_are_those_of_sha_256` the `const fn` SHA-256
+(`intruder_variants_sha256.rs`; the workspace has no hash crate).
 
 ### Interactive mode on proved-only
 

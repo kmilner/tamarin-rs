@@ -418,6 +418,14 @@ impl IntruderVariantsFile {
         }
     }
 
+    /// The text of the file the binary embeds.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Dh => DH_INTRUDER_VARIANTS_SPTHY,
+            Self::Bp => BP_INTRUDER_VARIANTS_SPTHY,
+        }
+    }
+
     /// The signature the file was generated on (HS `Main.Mode.Intruder`).
     fn signature(self) -> MaudeSig {
         match self {
@@ -425,6 +433,71 @@ impl IntruderVariantsFile {
             Self::Bp => tamarin_term::maude_sig::bp_maude_sig(),
         }
     }
+
+    /// The SHA-256 digest of the text that the build's certificate is for
+    /// ([`CERTIFIED_DH_SHA256`], [`CERTIFIED_BP_SHA256`]).
+    pub fn certified_digest(self) -> [u8; 32] {
+        match self {
+            Self::Dh => CERTIFIED_DH_SHA256,
+            Self::Bp => CERTIFIED_BP_SHA256,
+        }
+    }
+
+    /// The SHA-256 digest of the embedded text, computed by the compiler.
+    pub fn embedded_digest(self) -> [u8; 32] {
+        match self {
+            Self::Dh => EMBEDDED_DH_SHA256,
+            Self::Bp => EMBEDDED_BP_SHA256,
+        }
+    }
+
+    /// The embedded text is the text the build's certificate is for: a
+    /// constant of the compilation.
+    pub fn embedded_text_is_certified(self) -> bool {
+        match self {
+            Self::Dh => EMBEDDED_DH_IS_CERTIFIED,
+            Self::Bp => EMBEDDED_BP_IS_CERTIFIED,
+        }
+    }
+
+    /// The rules of the embedded text read with the file's own signature,
+    /// once per process: the rules the certification test certifies.
+    pub fn fixed_reading(self) -> &'static [IntrRuleAC] {
+        static DH: std::sync::OnceLock<Vec<IntrRuleAC>> = std::sync::OnceLock::new();
+        static BP: std::sync::OnceLock<Vec<IntrRuleAC>> = std::sync::OnceLock::new();
+        match self {
+            Self::Dh => DH.get_or_init(|| mk_dh_intruder_variants(&self.signature())),
+            Self::Bp => BP.get_or_init(|| mk_bp_intruder_variants(&self.signature())),
+        }
+    }
+}
+
+#[path = "intruder_variants_sha256.rs"]
+mod sha256;
+
+/// The SHA-256 digest of `data/intruder_variants_dh.spthy` that the build's
+/// certificate is for: the test
+/// `the_precomputed_intruder_rules_are_certified_by_the_proved_variants`
+/// (`crates/tamarin-prover/tests/native_backend.rs`) runs
+/// [`certify_intruder_variant_rules`] on the embedded text read with the
+/// file's own signature, and checks that the text has this digest. Change it
+/// only together with the file, once that test passes on the new text
+/// (`sha256sum` prints it).
+pub const CERTIFIED_DH_SHA256: [u8; 32] =
+    sha256::from_hex("8537fb35eef8383f180deee373c7f33c9b872039ab3bdfeeffe3dd155bbfbec5");
+
+/// The same for `data/intruder_variants_bp.spthy`.
+pub const CERTIFIED_BP_SHA256: [u8; 32] =
+    sha256::from_hex("e6dfe9641a29956e7309893181aa8bc2f64cb68b43133a73af98075e6b49ba97");
+
+const EMBEDDED_DH_SHA256: [u8; 32] = sha256::sha256(DH_INTRUDER_VARIANTS_SPTHY.as_bytes());
+const EMBEDDED_BP_SHA256: [u8; 32] = sha256::sha256(BP_INTRUDER_VARIANTS_SPTHY.as_bytes());
+const EMBEDDED_DH_IS_CERTIFIED: bool = sha256::same(&EMBEDDED_DH_SHA256, &CERTIFIED_DH_SHA256);
+const EMBEDDED_BP_IS_CERTIFIED: bool = sha256::same(&EMBEDDED_BP_SHA256, &CERTIFIED_BP_SHA256);
+
+/// The digest of `text`, in lowercase hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+    sha256::to_hex(&sha256::sha256(text.as_bytes()))
 }
 
 /// What [`certify_intruder_variant_rules`] compared.
@@ -675,10 +748,54 @@ fn erased_facts(
 type Verdicts = Vec<(IntruderVariantsFile, Vec<IntrRuleAC>, Result<(), String>)>;
 static CERTIFIED: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Vec::new());
 
+/// How proved-only came to use a reading of a precomputed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntruderRulesRoute {
+    /// The embedded text is the one the build's certificate is for, and the
+    /// theory's signature reads it as the file's own signature does: the
+    /// rules are the ones the certification test certified.
+    BuildCertificate,
+    /// [`certify_intruder_variant_rules`] ran in this process.
+    RunTime,
+}
+
+static BUILD_CERTIFICATE_USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RUN_TIME_CERTIFICATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many readings of a precomputed file proved-only took on the build's
+/// certificate, and how many it certified at run time, in this process.
+pub fn intruder_rules_routes() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        BUILD_CERTIFICATE_USES.load(Relaxed),
+        RUN_TIME_CERTIFICATIONS.load(Relaxed),
+    )
+}
+
+/// The route proved-only takes for the reading `rules` of `file`: the
+/// build's certificate where the embedded text is the certified one and
+/// `rules` is the reading of it with the file's own signature, else
+/// certification at run time.
+pub fn intruder_rules_route(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> IntruderRulesRoute {
+    if file.embedded_text_is_certified() && rules == file.fixed_reading() {
+        IntruderRulesRoute::BuildCertificate
+    } else {
+        IntruderRulesRoute::RunTime
+    }
+}
+
 /// The precomputed rules `rules` of `file` may be used on `backend`: always
 /// on Maude and native, which read them as upstream Tamarin does, and on
-/// proved-only once [`certify_intruder_variant_rules`] accepted them. The
-/// check runs once per process for each file and reading of it.
+/// proved-only once they are certified. Where the embedded text is the one
+/// the build's certificate is for and the theory's signature reads it as the
+/// file's own signature does, the rules are the ones the certification test
+/// certified, and are used without a check
+/// ([`IntruderRulesRoute::BuildCertificate`]); any other reading is checked
+/// by [`certify_intruder_variant_rules`]. Either runs once per process for
+/// each file and reading of it.
 pub(crate) fn require_certified(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
@@ -700,6 +817,34 @@ pub(crate) fn require_certified(
         return verdict.clone().map_err(MaudeError::Other);
     }
     let started = std::time::Instant::now();
+    let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS")
+        || tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS");
+    if intruder_rules_route(file, rules) == IntruderRulesRoute::BuildCertificate {
+        BUILD_CERTIFICATE_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if trace {
+            eprintln!(
+                "[INTRUDER_RULES] {}: taken on the build's certificate (embedded text sha256 {}, \
+                 read as its own signature reads it; checked in {} us)",
+                file.path(),
+                sha256::to_hex(&file.embedded_digest()),
+                started.elapsed().as_micros()
+            );
+        }
+        verdicts.push((file, rules.to_vec(), Ok(())));
+        return Ok(());
+    }
+    RUN_TIME_CERTIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if trace {
+        eprintln!(
+            "[INTRUDER_RULES] {}: certified at run time ({})",
+            file.path(),
+            if file.embedded_text_is_certified() {
+                "the theory's signature reads the file differently"
+            } else {
+                "the embedded text is not the one the build's certificate is for"
+            }
+        );
+    }
     let verdict = match certify(file, rules) {
         Err(CertifyFailure::Unanswered(error)) => return Err(error),
         Ok(certificate) => {
