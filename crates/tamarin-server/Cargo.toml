@@ -19,7 +19,7 @@ tamarin-parser = { workspace = true }
 tamarin-sapic = { workspace = true }
 tamarin-accountability = { workspace = true }
 
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "tracing", "form", "query", "multipart"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "original-uri", "tracing", "form", "query", "multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "fs"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "cors"] }
 serde = { version = "1", features = ["derive"] }

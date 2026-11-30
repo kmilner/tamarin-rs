@@ -498,11 +498,14 @@ fn minimal_rows(
             panic!("a row is a tuple")
         };
         let pairs = arm.iter().cloned().zip(general.iter().cloned()).collect();
-        crate::unification::solve_match_lterm_no_ac(
-            &crate::maude_types::sort_of_name,
-            crate::rewriting::Match::DelayedMatches(pairs),
+        matches!(
+            crate::unification::solve_match_lterm(
+                &crate::lterm::sort_of_name,
+                &|_| true,
+                crate::rewriting::Match::DelayedMatches(pairs),
+            ),
+            crate::unification::MatchOutcome::Matched(_)
         )
-        .is_some()
     };
     let mut kept = Vec::new();
     'rows: for (i, row) in rows.iter().enumerate() {
@@ -2898,7 +2901,13 @@ fn commutative_branches_agree_with_maude_in_the_original_query_scope() {
     let b = fresh_term("same");
     let eq = |lhs, rhs| Equal { lhs, rhs };
     let plus = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
-    let skolem = pub_term(format!("{}example", crate::maude_types::SKOLEM_MSG_PREFIX));
+    let skolem = Term::Lit(Lit::Con(crate::lterm::Name {
+        tag: crate::lterm::NameTag::Skolem {
+            idx: 0,
+            sort: LSort::Msg,
+        },
+        id: crate::lterm::NameId::new("example"),
+    }));
     let mut tested = 0;
     for residual in [
         vec![eq(
@@ -3067,9 +3076,8 @@ fn natural_kind_probes_agree_with_maude_before_free_elimination() {
         let [variant] = answers.as_slice() else {
             panic!("{answers:?}")
         };
-        assert!(
-            matches!(variant.as_slice(), [(x, Term::Lit(Lit::Var(y)))] if *x == w && y.sort == sort)
-        );
+        // The one variant renames `w` only, which `removeRenamings` drops.
+        assert!(variant.is_empty(), "{variant:?}");
         for good in [natural.clone(), nat.clone(), var("m", LSort::Msg)] {
             for query in [eq(raw.clone(), good.clone()), eq(good, raw.clone())] {
                 let qs = [query];
@@ -3416,7 +3424,9 @@ fn native_oracle_mixed_uniform_reductions_and_dh_powers_preserve_all_query_bindi
             canonical_variants(expected)
         );
         for arm in arms {
-            assert!(arm.iter().any(|(k, image)| *k == hidden && matches!(image, Term::Lit(Lit::Var(v)) if v.sort == hidden.sort && *v != hidden)));
+            // `hidden` is erased, so its binding is a renaming, which
+            // `removeRenamings` drops on every backend.
+            assert!(arm.iter().all(|(k, _)| *k != hidden), "{arm:?}");
             let subst = Subst::from_list(arm);
             for t in &observed {
                 let instance = apply_vterm(&subst, t.clone());
@@ -5494,6 +5504,9 @@ fn received_power_with_rigid_compound_exponent_matches_all_ordered_maude_arms() 
             // can have a different raw Maude numbering under reassociation.
             match table.variants(&query).unwrap() {
                 Outcome::Complete(ordered) => {
+                    // The handle presents a family as `msubstToLSubstVFresh`
+                    // does: witnesses above the query, renamings dropped.
+                    let ordered = super::present_as_maude_variants(&query, ordered);
                     assert_eq!(ordered, expected, "exact numbering for {query:?}")
                 }
                 Outcome::Unsupported => assert!(
@@ -6706,7 +6719,7 @@ fn native_oracle_open_subject_matching_preserves_joint_rigid_images() {
     let y = LVar::new("y", LSort::Msg, 2);
     let p = LVar::new("x", LSort::Pub, 2);
     let var = |v| Term::Lit(Lit::Var(v));
-    let supplied = Term::Lit(Lit::Con(super::skolem_name(0, &x)));
+    let supplied = Term::Lit(Lit::Con(super::skolem_name(&x)));
     let bag = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
     let eq = |lhs, rhs| Equal { lhs, rhs }; // subject, pattern
     let matched = |qs: &[Equal<LNTerm>], expected: Vec<Vec<(LVar, LNTerm)>>| {

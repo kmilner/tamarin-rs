@@ -19,7 +19,7 @@ use tamarin_term::vterm::{var_term, Lit};
 
 use crate::pretty_hpj::{self as hpj, Doc};
 
-use super::{underline_topic, WfError, WF_LINE_LENGTH, WF_RIBBON};
+use super::{underline_topic, WfError};
 
 /// The topic of [`subterm_convergence_report`].
 pub const SUBTERM_CONVERGENCE_TOPIC: &str = "Subterm Convergence Warning";
@@ -60,7 +60,7 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
     // outer `nest 2`.  Build it as one HughesPJ Doc so the wrap decision +
     // indentation are HS-exact.
     //
-    // WIDTH: [`WF_LINE_LENGTH`] / [`WF_RIBBON`] — NOT the theory body's
+    // WIDTH: [`hpj::DEFAULT_LINE_LENGTH`] / [`hpj::DEFAULT_RIBBON`] — NOT the theory body's
     // `renderDoc` width of 110/73 (Console.hs).  The
     // pre-rendered string is emitted verbatim inside the `/* ... */` comment,
     // so the equation list wraps at the 100/67 budget, e.g. `f3`/`f6` (inline
@@ -80,7 +80,7 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
         // Outer `nest 2` from prettyWfErrorReport `(nest 2 . vcat ...)`.
         let mut s = hpj::vcat(docs)
             .nest(2)
-            .render_with(WF_LINE_LENGTH, WF_RIBBON);
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
         s.push('\n');
         s
     };
@@ -201,7 +201,7 @@ pub fn ac_coherence_report(maude: &MaudeHandle) -> Vec<WfError> {
     msg.push_str(
         &hpj::vcat(docs)
             .nest(2)
-            .render_with(WF_LINE_LENGTH, WF_RIBBON),
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON),
     );
     msg.push('\n');
     vec![WfError::new(topic, msg)]

@@ -390,7 +390,7 @@ mod tests {
         let printed = b"Unifier 1\nx0:Fresh --> #1:Fresh\nx1:Fresh --> #2:Fresh\n\
             x2:Msg --> #1:Fresh\nx3:Msg --> #2:Fresh\n\nUnifier 2\nx0:Fresh --> #1:Fresh\n\
             x1:Fresh --> #2:Fresh\nx2:Msg --> #2:Fresh\nx3:Msg --> #1:Fresh\n";
-        let parsed = crate::maude_parse::parse_unify_reply_with_sig(printed, &sig).unwrap();
+        let parsed = crate::maude_parse::parse_unify_reply(printed, &sig).unwrap();
         assert_eq!(reply, PortReply::Unifiers(parsed));
     }
 
@@ -457,7 +457,7 @@ mod tests {
         };
         let read = read_image(&theory, &tokens, &scope).unwrap();
         let printed = b"Unifier 1\nx0:Msg --> tamxor(#2:Msg, tamXCFUpair(#1:Msg, f(5)), #1:Msg)\n";
-        let parsed = crate::maude_parse::parse_unify_reply_with_sig(printed, &sig).unwrap();
+        let parsed = crate::maude_parse::parse_unify_reply(printed, &sig).unwrap();
         assert_eq!(parsed, vec![vec![((LSort::Msg, 0), read)]]);
     }
 

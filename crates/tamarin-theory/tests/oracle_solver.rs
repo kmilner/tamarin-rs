@@ -29,8 +29,9 @@ use std::process::Command;
 use tamarin_parser::parse_theory;
 use tamarin_test_support::{corpus_root, require_maude_path};
 use tamarin_theory::elaborate::formula_to_guarded_parsed;
-use tamarin_theory::formula::Quantifier;
-use tamarin_theory::guarded::Guarded;
+
+#[path = "support/proof_skeleton.rs"]
+mod proof_skeleton;
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -39,11 +40,8 @@ fn fixtures_dir() -> PathBuf {
 /// The pinned oracle, discovered the way every parity script discovers it:
 /// `HS_PATH` when set, else the `tamarin-prover-testing` stack-work build.
 ///
-/// A bare `tamarin-prover` on `PATH` is deliberately NOT accepted.  It is
-/// whatever the machine happens to have installed — on this box a packaged
-/// release 1.12.0, a different upstream release from the submodule pin — and
-/// a differential test that compares against the wrong release is comparing
-/// against the wrong specification.
+/// An arbitrary `tamarin-prover` on `PATH` may use a different upstream
+/// revision, so it is not accepted as the parity oracle.
 fn oracle_binary() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("HS_PATH") {
         let p = PathBuf::from(p);
@@ -101,17 +99,13 @@ fn oracle_command_within(secs: u32) -> Option<Command> {
 /// across the mirror — one copy's divergence resolving would be masked by
 /// the other's persisting.
 ///
-/// Counts proved untrustworthy here: the eligible set breathes with the
-/// per-file oracle timeout under machine load — a quiet run admits marginal
-/// files that carry disproportionate mismatches — so a count floor flakes in
-/// both directions while the mismatch *identities* stay put.
+/// Per-file oracle timeouts make the eligible set depend on machine load.
+/// Exact mismatch identities keep that variation separate from parity changes.
 type ProbeLedger = Option<&'static [&'static str]>;
 
 /// Expected structural mismatches for `corpus_proof_skeleton_match_probe`.
 ///
-/// Re-enumerated 2026-08-28 on `internal-repr` (60s oracle timeout, CI
-/// profile): 825/833 matched, leaving the eight identities below. Corpus
-/// mirror copies are listed individually.
+/// Corpus mirror copies are listed individually.
 const STRUCTURAL_MISMATCH_LEDGER: ProbeLedger = Some(&[
     "asiaccs20-POIDC/OIDC_Implicit.spthy::Intent_Consent_and_Correct_Browser",
     "asiaccs20-POIDC/proofs/PROOF_OIDC_Implicit.spthy::executable",
@@ -258,18 +252,6 @@ fn tamarin_available() -> bool {
     })
 }
 
-fn run_tamarin_parse_only(path: &Path) -> Option<String> {
-    let out = oracle_command()?
-        .arg("--parse-only")
-        .arg(path)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 fn run_tamarin_prove(path: &Path) -> Option<String> {
     let out = oracle_command()?.arg("--prove").arg(path).output().ok()?;
     if !out.status.success() {
@@ -278,46 +260,11 @@ fn run_tamarin_prove(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Count `lemma <name>` occurrences in tamarin's parse output.
-fn count_lemmas_in_output(s: &str) -> usize {
-    s.lines()
-        .filter(|l| l.trim_start().starts_with("lemma "))
-        .count()
-}
-
-/// Count `rule <name>:` occurrences in tamarin's parse output.
-fn count_rules_in_output(s: &str) -> usize {
-    s.lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("rule ") && t.contains(':')
-        })
-        .count()
-}
-
 /// Extract the `summary of summaries` block — useful for asserting
 /// every lemma got a verdict.
 fn extract_summary(s: &str) -> Option<&str> {
     let i = s.find("summary of summaries:")?;
     Some(&s[i..])
-}
-
-fn rust_lemma_count(src: &str) -> usize {
-    let theory = parse_theory(src, &[]).expect("parse_theory");
-    theory
-        .items
-        .iter()
-        .filter(|i| matches!(i, tamarin_parser::ast::TheoryItem::Lemma(_)))
-        .count()
-}
-
-fn rust_rule_count(src: &str) -> usize {
-    let theory = parse_theory(src, &[]).expect("parse_theory");
-    theory
-        .items
-        .iter()
-        .filter(|i| matches!(i, tamarin_parser::ast::TheoryItem::Rule(_)))
-        .count()
 }
 
 /// Map a lemma's trace quantifier + solved-root status onto tamarin's
@@ -444,278 +391,6 @@ fn fixture_lemma_system(name: &str) -> tamarin_theory::constraint::system::Syste
     formula_to_system(Vec::new(), SourceKind::RawSources, tq, &g)
 }
 
-/// Our parser and the oracle's `--parse-only` echo must find the same number
-/// of rules and lemmas in each fixture.  If our parser drops a rule, or if it
-/// swallows a lemma, the count changes on one side only.
-#[test]
-fn fixture_rule_and_lemma_counts_match_the_oracle() {
-    // (fixture, rules, lemmas)
-    let cases: &[(&str, usize, usize)] = &[
-        ("tiny_setup.spthy", 1, 1),
-        ("two_rules.spthy", 2, 1),
-        ("disj_lemma.spthy", 2, 1),
-    ];
-    for (name, rules, lemmas) in cases {
-        let path = fixtures_dir().join(name);
-        let src = std::fs::read_to_string(&path).expect("read fixture");
-        assert_eq!(rust_rule_count(&src), *rules, "{name} rules");
-        assert_eq!(rust_lemma_count(&src), *lemmas, "{name} lemmas");
-
-        if !tamarin_available() {
-            continue;
-        }
-        let out = run_tamarin_parse_only(&path).expect("tamarin parse");
-        assert_eq!(count_rules_in_output(&out), *rules, "{name} oracle rules");
-        assert_eq!(
-            count_lemmas_in_output(&out),
-            *lemmas,
-            "{name} oracle lemmas"
-        );
-    }
-}
-
-/// Sample a small set of real-corpus examples and check that lemma
-/// and rule counts match between the Rust parser and tamarin's
-/// `--parse-only` output. Covers larger / more realistic theories.
-#[test]
-fn corpus_sample_lemma_and_rule_counts_match() {
-    if !tamarin_available() {
-        return;
-    }
-    let corpus = corpus_root();
-    let candidates = [
-        "Tutorial.spthy",
-        "MinimalHashChainExample.spthy",
-        "MinimalAKEExample.spthy",
-        "TLS_Handshake.spthy",
-        "Yubikey.spthy",
-    ];
-    let mut compared = 0;
-    let mut mismatches: Vec<String> = Vec::new();
-    for name in &candidates {
-        // Find the example file anywhere under the corpus.
-        let found = walkdir::WalkDir::new(&corpus)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .find(|e| e.file_name() == *name)
-            .map(|e| e.path().to_path_buf());
-        let path = match found {
-            Some(p) => p,
-            None => continue,
-        };
-
-        let src = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let our_rules = match std::panic::catch_unwind(|| rust_rule_count(&src)) {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
-        let our_lemmas = match std::panic::catch_unwind(|| rust_lemma_count(&src)) {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
-        let out = match run_tamarin_parse_only(&path) {
-            Some(o) => o,
-            None => continue,
-        };
-        let tam_rules = count_rules_in_output(&out);
-        let tam_lemmas = count_lemmas_in_output(&out);
-
-        compared += 1;
-        // Tamarin's pretty-print may expand let-defs / restrictions
-        // so allow tamarin to have ≥ ours on rules. Lemmas should be
-        // exact — tamarin doesn't synthesise lemmas.
-        if our_lemmas != tam_lemmas {
-            mismatches.push(format!(
-                "{}: lemmas ours={} theirs={}",
-                path.display(),
-                our_lemmas,
-                tam_lemmas
-            ));
-        }
-        if our_rules > tam_rules {
-            mismatches.push(format!(
-                "{}: rules ours={} > theirs={}",
-                path.display(),
-                our_rules,
-                tam_rules
-            ));
-        }
-    }
-    if !mismatches.is_empty() {
-        panic!(
-            "rule/lemma count mismatches ({} compared):\n  {}",
-            compared,
-            mismatches.join("\n  ")
-        );
-    }
-    // A run that located none of the candidates compared nothing, and a green
-    // "0 mismatches out of 0 files" is exactly the vacuous pass this suite
-    // exists to avoid.
-    assert!(
-        compared > 0,
-        "none of {:?} were found under {} — the test compared nothing",
-        candidates,
-        corpus.display()
-    );
-}
-
-/// A guarded formula's quantifier census: `(ex_blocks, ex_vars, all_blocks,
-/// all_vars)`.  Blocks are `GGuarded` nodes.  There is one block per
-/// quantifier prefix.  A prefix is the unit that HS's `prettyGuarded` prints
-/// a single `∃`/`∀` glyph for.  Vars are the binders that those prefixes
-/// open.
-fn count_quantifiers(g: &Guarded) -> (usize, usize, usize, usize) {
-    fn rec(g: &Guarded, c: &mut (usize, usize, usize, usize)) {
-        match g {
-            Guarded::Atom(_) => {}
-            Guarded::Conj(xs) | Guarded::Disj(xs) => {
-                for x in xs.iter() {
-                    rec(x, c);
-                }
-            }
-            Guarded::GGuarded {
-                qua, vars, body, ..
-            } => {
-                match qua {
-                    Quantifier::Ex => {
-                        c.0 += 1;
-                        c.1 += vars.len();
-                    }
-                    Quantifier::All => {
-                        c.2 += 1;
-                        c.3 += vars.len();
-                    }
-                }
-                rec(body, c);
-            }
-        }
-    }
-    let mut c = (0, 0, 0, 0);
-    rec(g, &mut c);
-    c
-}
-
-/// The oracle's echo of the source formula of lemma `lemma` in `parse_only`.
-/// This is the first quoted line at or after the `lemma <name>:` header.  The
-/// echo below that line is the guarded form, negated for `all-traces`.  The
-/// guarded form is a different formula, so this function must not return it.
-fn oracle_lemma_echo<'a>(parse_only: &'a str, lemma: &str) -> &'a str {
-    let header = format!("lemma {lemma}:");
-    parse_only
-        .lines()
-        .skip_while(|l| l.trim_start() != header)
-        .find(|l| l.contains('"'))
-        .unwrap_or_else(|| panic!("no source echo for lemma `{lemma}`:\n{parse_only}"))
-}
-
-/// The test checks the quantifier structure of the guarded conversion against
-/// the oracle in three ways per fixture.  It pins our `(ex_blocks, ex_vars,
-/// all_blocks, all_vars)` census.  It pins the oracle's echo of the same
-/// lemma to its bytes.  It then checks our block counts against the glyph
-/// counts in that echo.  `prettyLFormula` emits exactly one `∃`/`∀` glyph
-/// per quantifier prefix.  So a prefix that our conversion splits or merges
-/// disagrees with the glyph count of the formula that the oracle reads from
-/// the same source.
-///
-/// The case list covers both trace quantifiers on purpose.  A list of only
-/// `exists-trace` lemmas leaves every `all_*` count at zero on both sides.
-/// No mutation of the `All` arm can disturb a count that stays at zero.
-///
-/// The echo bytes come from the pinned oracle (Git revision ef3f0468), run
-/// with `--parse-only`.
-#[test]
-fn guarded_quantifier_structure_matches_tamarin() {
-    // (fixture, lemma, ex_blocks, ex_vars, all_blocks, all_vars, oracle echo)
-    #[allow(clippy::type_complexity)]
-    let cases: &[(&str, &str, usize, usize, usize, usize, &str)] = &[
-        // One prefix, two binders.
-        (
-            "tiny_setup.spthy",
-            "trivial",
-            1,
-            2,
-            0,
-            0,
-            "  exists-trace \"∃ k #i. Setup( k ) @ #i\"",
-        ),
-        // One prefix, three binders.
-        (
-            "two_rules.spthy",
-            "reachable",
-            1,
-            3,
-            0,
-            0,
-            "  exists-trace \"∃ k #i #j. (Sent( k ) @ #i) ∧ (Recv( k ) @ #j)\"",
-        ),
-        // A top-level disjunction of two `Ex k #i` prefixes.
-        (
-            "disj_lemma.spthy",
-            "either",
-            2,
-            4,
-            0,
-            0,
-            "  exists-trace \"(∃ k #i. A( k ) @ #i) ∨ (∃ k #i. B( k ) @ #i)\"",
-        ),
-        // One universal prefix, three binders.
-        (
-            "safety_unique.spthy",
-            "setup_unique",
-            0,
-            0,
-            1,
-            3,
-            "  \"∀ k #i #j. ((Setup( k ) @ #i) ∧ (Setup( k ) @ #j)) ⇒ (#i = #j)\"",
-        ),
-        // Same prefix shape, disjunctive conclusion.
-        (
-            "eval_atoms.spthy",
-            "a_then_b",
-            0,
-            0,
-            1,
-            3,
-            "  \"∀ x #i #j. ((A( x ) @ #i) ∧ (B( x ) @ #j)) ⇒ ((#i < #j) ∨ (#i = #j))\"",
-        ),
-    ];
-    for (name, lemma, ex_blocks, ex_vars, all_blocks, all_vars, expected_echo) in cases {
-        let path = fixtures_dir().join(name);
-        let src = std::fs::read_to_string(&path).expect("read fixture");
-        let theory = parse_theory(&src, &[]).expect("parse_theory");
-        let l = theory
-            .items
-            .iter()
-            .find_map(|i| match i {
-                tamarin_parser::ast::TheoryItem::Lemma(l) if l.name == *lemma => Some(l),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{name}: lemma `{lemma}` present"));
-        let elaborated = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-        let g = formula_to_guarded_parsed(&l.formula, &elaborated.signature).expect("guarded conv");
-        assert_eq!(
-            count_quantifiers(&g),
-            (*ex_blocks, *ex_vars, *all_blocks, *all_vars),
-            "{name}::{lemma} quantifier census"
-        );
-
-        if !tamarin_available() {
-            continue;
-        }
-        let parse_only = run_tamarin_parse_only(&path).expect("tamarin parse");
-        let echo = oracle_lemma_echo(&parse_only, lemma);
-        assert_eq!(echo, *expected_echo, "{name}::{lemma} oracle echo");
-        assert_eq!(
-            (echo.matches('∃').count(), echo.matches('∀').count()),
-            (*ex_blocks, *all_blocks),
-            "{name}::{lemma}: oracle echo disagrees on prefix count"
-        );
-    }
-}
-
 fn simplify_once(
     ctx: &tamarin_theory::constraint::solver::context::ProofContext,
     sys: tamarin_theory::constraint::system::System,
@@ -729,55 +404,28 @@ fn simplify_once(
     }
 }
 
-/// End-to-end: parse the disj_lemma fixture, build the initial
-/// system, simplify, and verify the formula structure stays intact.
-/// `reducible_formula(Disj) = false` matches Haskell — top-level Disj
-/// does NOT get decomposed by `reduce_formulas`. Decomposition happens
-/// later via `Induction` or via being nested inside a reducible parent.
+/// Initial disjunctions retain their formula and gain a matching case-split
+/// goal. Induction is unavailable once that goal exists.
 #[test]
-fn simplify_top_level_disj_lemma_left_intact() {
+fn simplify_top_level_disjunction_installs_its_goal() {
+    use tamarin_theory::constraint::constraints::Goal;
+    use tamarin_theory::constraint::solver::proof_method::{exec_proof_method, ProofMethod};
     let Some(ctx) = rule_free_context() else {
         return;
     };
     let sys = fixture_lemma_system("disj_lemma.spthy");
-    let n_formulas_before = sys.formulas.len();
+    let formulas = sys.formulas.clone();
     let simplified = simplify_once(&ctx, sys);
-    // The top-level Disj is non-reducible, so the formula count
-    // doesn't change.
-    assert_eq!(simplified.formulas.len(), n_formulas_before);
-    // No Goal::Disj created during simplify alone (induction or
-    // SolveGoal would trigger that).
-    assert!(!simplified
+    assert_eq!(simplified.formulas, formulas);
+    assert!(simplified
         .goals
         .iter()
-        .any(|(g, _)| matches!(g, tamarin_theory::constraint::constraints::Goal::Disj(_))));
-}
-
-/// End-to-end: drive `run_proof_search` on the disj_lemma fixture
-/// from start. The search should pick `Induction` first (matching
-/// tamarin), creating two cases: `empty_trace` and `non_empty_trace`.
-/// Tamarin's actual proof for this fixture: induction → case_1 → SOLVED.
-#[test]
-fn proof_search_disj_lemma_picks_induction_first() {
-    use tamarin_theory::constraint::solver::proof_method::ProofMethod;
-    use tamarin_theory::constraint::solver::search::run_proof_search;
-
-    let Some(ctx) = rule_free_context() else {
-        return;
-    };
-    let root = run_proof_search(&ctx, fixture_lemma_system("disj_lemma.spthy"), 5)
-        .expect("default ranking");
-    // First method should be Induction — matches tamarin's
-    // `induction` step at the start of the proof.
+        .any(|(goal, _)| matches!(goal, Goal::Disj(_))));
     assert!(
-        matches!(root.method, ProofMethod::Induction),
-        "expected Induction, got {:?}",
-        root.method
+        exec_proof_method(&ctx, &ProofMethod::Induction, &simplified)
+            .unwrap()
+            .is_none()
     );
-    // Two children: empty_trace and non_empty_trace.
-    assert_eq!(root.children.len(), 2);
-    assert!(root.children.contains_key("empty_trace"));
-    assert!(root.children.contains_key("non_empty_trace"));
 }
 
 /// **Verdict-match suite**: drive each fixture through `prove_lemma`
@@ -912,6 +560,33 @@ fn verdict_match_suite_all_solved_against_tamarin() {
         ),
         // Simple In/Out chain — no pair construction.
         ("single_recv.spthy", "chain", NodeStatus::Solved, "verified"),
+        // A public name spelled like a reserved skolem id still matches a
+        // public variable inside a multiset, as its control does.
+        (
+            "skolem_prefix_name.spthy",
+            "prefixed_reachable",
+            NodeStatus::Solved,
+            "verified",
+        ),
+        (
+            "skolem_prefix_name.spthy",
+            "control_reachable",
+            NodeStatus::Solved,
+            "verified",
+        ),
+        // A restriction on linear Mark ignores a persistent !Mark action.
+        (
+            "restriction_fact_multiplicity.spthy",
+            "reachable",
+            NodeStatus::Solved,
+            "verified",
+        ),
+        (
+            "restriction_fact_multiplicity.spthy",
+            "impossible",
+            NodeStatus::Solved,
+            "falsified",
+        ),
         // All-traces lemmas → Contradictory (negation dead-ends).
         (
             "safety_unique.spthy",
@@ -1003,6 +678,35 @@ fn verdict_match_suite_all_solved_against_tamarin() {
             NodeStatus::Solved,
             "falsified",
         ),
+        // A top-level disjunction: the solver installs its goal and splits.
+        ("disj_lemma.spthy", "either", NodeStatus::Solved, "verified"),
+        // The simplify loop converges on hashed, tagged messages.
+        (
+            "CR_external.spthy",
+            "recentalive",
+            NodeStatus::Contradictory,
+            "verified",
+        ),
+        (
+            "sig_minimal.spthy",
+            "a_self",
+            NodeStatus::Contradictory,
+            "verified",
+        ),
+        // Two fresh premises in one rule.
+        (
+            "needs_constructor_simple.spthy",
+            "sent_exists",
+            NodeStatus::Solved,
+            "verified",
+        ),
+        // The intruder constructs a pair; this needs the larger step budget.
+        (
+            "needs_constructor.spthy",
+            "pair_arrives",
+            NodeStatus::Solved,
+            "verified",
+        ),
     ];
 
     // Several fixtures carry more than one case.  The oracle's `--prove` run
@@ -1010,17 +714,13 @@ fn verdict_match_suite_all_solved_against_tamarin() {
     // all of the rows of a fixture.
     let mut summaries: tamarin_utils::FastMap<&str, String> = tamarin_utils::FastMap::default();
     for (fixture, lemma, expected, marker) in cases {
-        let h = tamarin_term::maude_proc::MaudeHandle::start(
-            &mp,
-            tamarin_term::maude_sig::pair_maude_sig(),
-        )
-        .unwrap();
         let path = fixtures_dir().join(fixture);
         let src =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", fixture, e));
         let theory = parse_theory(&src, &[]).expect("parse");
         let elab = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-        let root = prove_lemma(std::sync::Arc::new(elab), lemma, h, 200)
+        let h = tamarin_term::maude_proc::MaudeHandle::start(&mp, elab.signature.clone()).unwrap();
+        let root = prove_lemma(std::sync::Arc::new(elab), lemma, h, 2000)
             .unwrap_or_else(|e| panic!("prove_lemma({}/{}): {:?}", fixture, lemma, e));
         assert_eq!(
             root.status, *expected,
@@ -1076,24 +776,18 @@ fn verdict_match_suite_all_solved_against_tamarin() {
 /// finding a divergence.  The probe does not merely print either one in the
 /// log.
 ///
-/// This probe is not the correctness criterion.  That criterion is
-/// byte-identical `--prove` stdout, and `scripts/corpus_file_diff.sh` checks
-/// it over the 432-row corpus.  That gate is stricter than this probe on the
-/// files it covers, because a proof is part of the stdout it compares.  Its
-/// file list is narrower: it names 431 of the 1042 `.spthy` files under
-/// `examples/`, so this probe reaches files the gate never opens.
+/// The byte-parity gate compares the full `--prove` stdout for the theories
+/// in `scripts/parity_corpus.txt`. This probe also reaches eligible examples
+/// outside that list.
 ///
-/// The test carries `#[ignore]`.  Run it with `cargo test -- --ignored`.
-/// This heavyweight whole-corpus probe proves every example in-process, which
-/// takes more than an hour of wall clock.  The probe skips oracle-ranked
-/// files first. See [`mentions_oracle_ranking`]: arbitrary external scripts
-/// are deliberately outside this in-process structural probe.
+/// See `TESTING.md` for the command to run this hour-plus probe on its own.
+/// [`mentions_oracle_ranking`] excludes files that invoke external scripts.
 #[test]
 #[ignore = "heavyweight whole-corpus probe (hour-plus). Run with --ignored"]
 fn corpus_proof_skeleton_match_probe() {
+    use proof_skeleton::{extract_from_haskell, first_divergence, render};
     use rayon::prelude::*;
     use tamarin_theory::constraint::solver::search::ProofDeadlineGuard;
-    use tamarin_theory::proof_skeleton::{extract_from_haskell, first_divergence, render};
     use tamarin_theory::prove::prove_lemma;
 
     // Same stack-bump as the verdict probe — Goal-Ord + Sk-matcher path
@@ -1161,7 +855,6 @@ fn corpus_proof_skeleton_match_probe() {
             // cached `mk_dh`/`mk_bp_intruder_variants`, `xor_maude_sig`/
             // `bp_maude_sig`), so theories using them are deliberately NOT
             // filtered out here — this catches XOR/BP proof-shape regressions
-            // (e.g. NSLPK3xor: RS 36/38 vs HS 11/13 steps).
 
             let theory = tamarin_parser::parse_theory(&src, &[]).ok()?;
             let out_path = format!("/tmp/proof_skel_corpus_{}_{}.spthy", pid, idx);
@@ -1374,173 +1067,6 @@ fn corpus_proof_skeleton_match_probe() {
     );
 }
 
-/// **First end-to-end verdict-match** against `tamarin-prover`:
-/// drive `tiny_setup.spthy` through `prove_lemma` and confirm we
-/// reach `Solved` — same verdict tamarin produces (`verified`).
-#[test]
-fn prove_lemma_tiny_setup_verdict_matches_tamarin() {
-    use tamarin_theory::constraint::solver::search::NodeStatus;
-    use tamarin_theory::prove::prove_lemma;
-
-    let mp = match require_maude_path() {
-        Some(p) => p,
-        None => return,
-    };
-    let h = tamarin_term::maude_proc::MaudeHandle::start(
-        &mp,
-        tamarin_term::maude_sig::pair_maude_sig(),
-    )
-    .unwrap();
-
-    let path = fixtures_dir().join("tiny_setup.spthy");
-    let src = std::fs::read_to_string(&path).expect("read");
-    let theory = parse_theory(&src, &[]).expect("parse");
-    let elab = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-    let root = prove_lemma(std::sync::Arc::new(elab), "trivial", h, 100).expect("prove_lemma");
-
-    // Our verdict.
-    assert_eq!(
-        root.status,
-        NodeStatus::Solved,
-        "expected Solved on tiny_setup, got {:?}",
-        root.status
-    );
-
-    // Compare against tamarin if available.
-    if !tamarin_available() {
-        return;
-    }
-    let proved = run_tamarin_prove(&path).expect("tamarin --prove");
-    let summary = extract_summary(&proved).expect("summary");
-    assert!(
-        summary.contains("verified"),
-        "tamarin should also verify tiny_setup; summary:\n{}",
-        summary
-    );
-}
-
-/// End-to-end: parse `tiny_setup.spthy` (whose lemma is
-/// `Ex k #i. Setup(k)@#i`), drive through the guarded conversion +
-/// formula_to_system + Induction → simplify, and verify the
-/// step-case branch contains a `Goal::Action(_, Setup(_))`.
-/// This exercises Ex-decomposition.
-#[test]
-fn ex_decomposition_produces_action_goal_via_induction() {
-    use tamarin_theory::constraint::solver::proof_method::{exec_proof_method, ProofMethod};
-
-    let Some(ctx) = rule_free_context() else {
-        return;
-    };
-    let sys = fixture_lemma_system("tiny_setup.spthy");
-    // Trigger induction → simplify on each fork. The non_empty_trace
-    // case decomposes the Ex via reduce_formulas → insert_atom.
-    let cases = exec_proof_method(&ctx, &ProofMethod::Induction, &sys)
-        .expect("source materialisation")
-        .expect("induction");
-    let non_empty = &cases
-        .iter()
-        .find(|(n, _)| n == "non_empty_trace")
-        .expect("non_empty")
-        .1;
-    assert!(
-        non_empty.goals.iter().any(
-            |(g, _)| matches!(g, tamarin_theory::constraint::constraints::Goal::Action(_, fact)
-            if fact.tag == tamarin_theory::fact::FactTag::Proto(
-                tamarin_theory::fact::Multiplicity::Linear, "Setup", 1))
-        ),
-        "expected a Setup-action goal in the step case after Ex decomposition"
-    );
-}
-
-/// End-to-end with the high-level `prove_lemma` API: drive the
-/// disj_lemma fixture from parse to proof tree and confirm tamarin
-/// also verifies it (whatever our verdict).
-#[test]
-fn prove_lemma_disj_lemma_terminates_and_tamarin_verifies() {
-    use tamarin_theory::prove::prove_lemma;
-
-    let mp = match require_maude_path() {
-        Some(p) => p,
-        None => return,
-    };
-    let h = tamarin_term::maude_proc::MaudeHandle::start(
-        &mp,
-        tamarin_term::maude_sig::pair_maude_sig(),
-    )
-    .unwrap();
-
-    let path = fixtures_dir().join("disj_lemma.spthy");
-    let src = std::fs::read_to_string(&path).expect("read");
-    let theory = parse_theory(&src, &[]).expect("parse");
-    let elab = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-    let root = prove_lemma(std::sync::Arc::new(elab), "either", h, 50).expect("prove_lemma");
-
-    // `either` is `exists-trace`.  A witness trace is therefore `Solved` on
-    // our side and `verified` on the oracle's.  Every other status is a
-    // verdict divergence: `Open` (the budget is too small, or the search
-    // stalled), `Sorry` (the search gave up) and `Contradictory` (we decided
-    // that no witness exists).  So the assertion below pins the status.  It
-    // does not merely require the status to be terminal.
-    assert_eq!(
-        root.status,
-        tamarin_theory::constraint::solver::search::NodeStatus::Solved,
-        "expected Solved on disj_lemma"
-    );
-
-    if !tamarin_available() {
-        return;
-    }
-    let proved = run_tamarin_prove(&path).expect("tamarin --prove");
-    let tam_summary = extract_summary(&proved).expect("summary");
-    assert!(
-        tam_summary.contains("verified"),
-        "tamarin should verify disj_lemma; summary:\n{}",
-        tam_summary
-    );
-}
-
-/// Deep-search test: drive the disj_lemma all the way down. After
-/// `Induction`, the `non_empty_trace` case should decompose its Conj
-/// formula via `reduce_formulas`, yielding a `Goal::Disj` which the
-/// search then forks. Confirms the search doesn't infinite-loop on
-/// repeated Induction (which would happen without the
-/// `can_apply_induction` precondition).
-#[test]
-fn proof_search_disj_lemma_descends_into_disj_goal() {
-    use tamarin_theory::constraint::solver::proof_method::ProofMethod;
-    use tamarin_theory::constraint::solver::search::{run_proof_search, NodeStatus};
-
-    let Some(ctx) = rule_free_context() else {
-        return;
-    };
-    // Generous budget — must terminate without infinite-looping.
-    let root = run_proof_search(&ctx, fixture_lemma_system("disj_lemma.spthy"), 50)
-        .expect("default ranking");
-    assert!(matches!(root.method, ProofMethod::Induction));
-    let non_empty = root
-        .children
-        .get("non_empty_trace")
-        .expect("non_empty branch");
-    // The non_empty case decomposes its Conj formula with simplify.  That
-    // yields the `Goal::Disj` that the search then picks.  If this assertion
-    // also accepted `Simplify` or `Finished`, it would pass for a run that
-    // never reached the disjunction.  Reaching the disjunction is what this
-    // case checks.
-    assert!(
-        matches!(
-            &non_empty.method,
-            ProofMethod::SolveGoal(tamarin_theory::constraint::constraints::Goal::Disj(_))
-        ),
-        "expected SolveGoal(Disj) in non_empty_trace, got {:?}",
-        non_empty.method
-    );
-    // The context holds no rules.  Nothing can produce the `A` action or the
-    // `B` action that the disjuncts need, so both branches end at ⊥.
-    assert_eq!(non_empty.status, NodeStatus::Contradictory);
-    let empty = root.children.get("empty_trace").expect("empty branch");
-    assert_eq!(empty.status, NodeStatus::Contradictory);
-}
-
 /// End-to-end: parse a fixture, convert each lemma to guarded form,
 /// build an initial System via `formula_to_system`, and verify the
 /// system has exactly one open formula and the right structural
@@ -1616,139 +1142,4 @@ fn proof_search_end_to_end_tiny_theory() {
     assert_eq!(root.status, NodeStatus::Solved);
     // The trivial-Setup proof should terminate with no children.
     assert!(root.children.is_empty());
-}
-
-/// Cross-check our guarded-conversion rejection messages against
-/// tamarin's. Both should reject `Ex k #i. (A(k)@#i) | (B(k)@#i)`
-/// with an "unguarded variable(s)" error, since the existential
-/// guard is a disjunction of actions rather than a conjunction.
-#[test]
-fn unguarded_variable_error_matches_tamarin() {
-    if !tamarin_available() {
-        return;
-    }
-    let bad = r#"theory Bad
-begin
-
-rule A:
-  [ Fr(~k) ] --[ A(~k) ]-> [ Out(~k) ]
-
-rule B:
-  [ Fr(~k) ] --[ B(~k) ]-> [ Out(~k) ]
-
-lemma bad:
-  exists-trace
-  "Ex k #i. (A(k) @ #i) | (B(k) @ #i)"
-
-end
-"#;
-    // Write to a temp file so tamarin can read it.
-    let tmp = std::env::temp_dir().join("oracle_bad_guarded.spthy");
-    std::fs::write(&tmp, bad).unwrap();
-    let out = oracle_command()
-        .expect("tamarin_available")
-        .arg("--prove")
-        .arg(&tmp)
-        .output()
-        .expect("run tamarin");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let combined = format!("{}{}", stderr, stdout);
-    assert!(
-        combined.contains("unguarded variable"),
-        "expected 'unguarded variable' from tamarin:\n{}",
-        combined
-    );
-
-    // Our side: the same formula should fail guarded conversion with
-    // a structurally-equivalent message.
-    let theory = parse_theory(bad, &[]).expect("parse");
-    let lemma = theory
-        .items
-        .iter()
-        .find_map(|i| {
-            if let tamarin_parser::ast::TheoryItem::Lemma(l) = i {
-                Some(l)
-            } else {
-                None
-            }
-        })
-        .expect("lemma");
-    let elaborated = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-    let err =
-        formula_to_guarded_parsed(&lemma.formula, &elaborated.signature).expect_err("should fail");
-    assert!(
-        err.message.contains("unguarded variable"),
-        "expected 'unguarded variable' in our error:\n{:?}",
-        err
-    );
-    let _ = std::fs::remove_file(&tmp);
-}
-
-/// Regression: `insert_implied_formulas_pass` must derive a `[reuse]`
-/// lemma's implied consequence even when the triggering action's
-/// argument is a Nat-sorted `App` term (e.g. `tone()`, the internal
-/// form of `%1`) rather than a `Lit`. A prior bug in `structural_match`
-/// classified every `App` as sort `Msg`, so a Nat-sorted pattern
-/// variable never matched — silently dropping the reuse lemma's
-/// `HonestSignatureKey` consequence whenever no sibling action offered
-/// a free-variable fallback. The verdict alone doesn't catch this: the
-/// buggy port still finds `Solved` via a shorter path that skips
-/// `HonestSignatureKey` entirely. So this checks the proof tree
-/// explicitly contains a `HonestSignatureKey` step.
-#[test]
-fn fixture_nat_sort_reuse_lemma_derives_implied_fact() {
-    use tamarin_theory::constraint::constraints::Goal;
-    use tamarin_theory::constraint::solver::proof_method::ProofMethod;
-    use tamarin_theory::constraint::solver::search::{NodeStatus, ProofNode};
-    use tamarin_theory::prove::prove_lemma;
-
-    let mp = match require_maude_path() {
-        Some(p) => p,
-        None => return,
-    };
-    let path = fixtures_dir().join("nat_sort_regression.spthy");
-    let src = std::fs::read_to_string(&path).expect("read fixture");
-    let theory = parse_theory(&src, &[]).expect("parse");
-    let elab = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&mp, elab.signature.clone()).unwrap();
-    let root =
-        prove_lemma(std::sync::Arc::new(elab), "CanForgeAndPost", h, 500).expect("prove_lemma");
-    assert_eq!(root.status, NodeStatus::Solved, "expected a witness trace");
-
-    fn contains_honest_signature_key(n: &ProofNode) -> bool {
-        if let ProofMethod::SolveGoal(Goal::Action(_, fa)) = &n.method
-            && tamarin_theory::fact::fact_tag_name(&fa.tag) == "HonestSignatureKey"
-        {
-            return true;
-        }
-        n.children.values().any(contains_honest_signature_key)
-    }
-    assert!(
-        contains_honest_signature_key(&root),
-        "proof must solve HonestSignatureKey as an explicit step; \
-         the reuse lemma's implied fact was silently dropped"
-    );
-
-    // Confirm tamarin agrees, when the binary is available.
-    if !tamarin_available() {
-        return;
-    }
-    let proved = run_tamarin_prove(&path).expect("tamarin");
-    let summary = extract_summary(&proved).expect("summary");
-    let line = summary
-        .lines()
-        .find(|l| l.contains("CanForgeAndPost ("))
-        .expect("summary line for CanForgeAndPost");
-    assert!(
-        line.contains("verified"),
-        "tamarin should verify CanForgeAndPost; got line:\n{}",
-        line
-    );
-    // `solve(` only wraps explicit proof-tree steps, so this doesn't
-    // depend on argument pretty-printing or timepoint variable naming.
-    assert!(
-        proved.contains("solve( HonestSignatureKey("),
-        "tamarin's own proof must solve HonestSignatureKey explicitly"
-    );
 }

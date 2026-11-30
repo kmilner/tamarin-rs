@@ -30,8 +30,8 @@ pub(crate) use unify_check::{
 use super::{initialize, sort_word, Error, RuleTable, Theory, WordSlice, LEAN_THREAD};
 use crate::function_symbols::FunSym;
 use crate::lean_identity::{IdentityTable, ShortIdentityTable};
+use crate::lterm::sort_of_name;
 use crate::lterm::{LNTerm, LSort, LVar, Name};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::subst::Subst;
 use crate::term::Term;

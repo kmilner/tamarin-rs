@@ -124,7 +124,8 @@ fn every_backend_reports_the_oracle_equations() {
 fn no_handle_reports_nothing() {
     let parsed = parse_theory(MARKER, &[]).expect("parse");
     let elaborated = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
-    let report = tamarin_theory::wellformedness::check_wellformedness(&elaborated, None);
+    let report =
+        tamarin_theory::wellformedness::check_wellformedness(&elaborated, None).expect("report");
     assert!(
         report
             .iter()

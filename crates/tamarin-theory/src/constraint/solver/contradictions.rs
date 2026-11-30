@@ -1,22 +1,8 @@
 // Currently GPL 3.0; see README.md for licensing details.
 // Derived from the upstream tamarin-prover sources referenced below.
 
-//! Port of `Theory.Constraint.Solver.Contradictions`.
-//!
-//! Identifies all reasons a `System` is contradictory. The full
-//! Haskell version probes ~12 conditions. Most are pure structural
-//! checks (cycles, false formulas, fact incompatibilities); a few
-//! consult signature-aware helpers (`nf_via_haskell`,
-//! `irreducible_fun_syms`, `enableDH`).  ForbiddenExp/ForbiddenBP are
-//! gated on `enable_dh`/`enable_bp` inside `contradictions` itself
-//! (matching HS Contradictions.hs `contradictions`); everything has a
-//! faithful port below.
-//!
-//! In addition to the HS-ported conditions, RS emits two RS-only
-//! soundness backstops at the IncompatibleEqs slot
-//! (`has_incompatible_edge_facts`, `has_fresh_fact_sort_violation`)
-//! that have no Haskell counterpart;
-//! see the per-check note at the IncompatibleEqs push in `contradictions`.
+//! Port of `Theory.Constraint.Solver.Contradictions`: every reason a
+//! `System` is contradictory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -60,18 +46,39 @@ pub enum Contradiction {
 }
 
 /// Collect every contradiction currently witnessed by the system.
-pub fn contradictions(_ctxt: &ProofContext, sys: &System) -> Vec<Contradiction> {
+pub fn contradictions(
+    ctxt: &ProofContext,
+    sys: &System,
+) -> Result<Vec<Contradiction>, crate::prove::ProveError> {
+    collect_contradictions(ctxt, sys, false)
+}
+
+/// The head of [`contradictions`], or `None` when the system has none.
+///
+/// HS consumes its lazy `contradictions` list with `null`/`head`, so checks
+/// after the first contradiction are never evaluated; this stops there too.
+pub fn first_contradiction(
+    ctxt: &ProofContext,
+    sys: &System,
+) -> Result<Option<Contradiction>, crate::prove::ProveError> {
+    Ok(collect_contradictions(ctxt, sys, true)?.into_iter().next())
+}
+
+/// [`contradictions`] in HS order; with `first_only` it returns as soon as
+/// one contradiction is found.
+fn collect_contradictions(
+    ctxt: &ProofContext,
+    sys: &System,
+    first_only: bool,
+) -> Result<Vec<Contradiction>, crate::prove::ProveError> {
     let mut out = Vec::new();
-    // Build Haskell's `rawLessRel = sLessAtoms ++ sEdges ++ unsolvedChains`
-    // once for cycle detection and every ordering-dependent check below.
-    let ab_adj = sys.build_always_before_adj();
-    let all_less = ab_adj
-        .map()
-        .iter()
-        .flat_map(|(from, tos)| tos.iter().map(|to| (*from, *to)))
-        .collect();
-    if tamarin_utils::dag::cyclic(&all_less) {
-        out.push(Contradiction::Cyclic);
+    macro_rules! found {
+        ($c:expr) => {{
+            out.push($c);
+            if first_only {
+                return Ok(out);
+            }
+        }};
     }
     // HS-faithful enumeration ORDER (`contradictions`, Contradictions.hs):
     // the returned list's HEAD is the recorded reason, so the push
@@ -79,145 +86,90 @@ pub fn contradictions(_ctxt: &ProofContext, sys: &System) -> Vec<Contradiction> 
     //   Cyclic, SubtermCyclic, NonNormalTerms, ForbiddenKD, ImpossibleChain,
     //   ForbiddenExp, ForbiddenBP, ForbiddenChain, IncompatibleEqs,
     //   FormulasFalse, then NonInjectiveFactInstance, then NodeAfterLast.
-    //
-    // RS-only soundness backstops are emitted at the IncompatibleEqs slot
-    // (NOT a port of the `eqsIsFalse` check, HS Contradictions.hs): they
-    // fire where HS's Maude unifier / `solveFactEqs` would already have
-    // pruned the branch at CONSTRUCTION time (sort-aware unification, edge
-    // tag-matching) so HS's `contradictions` never sees these systems. See
-    // the per-check notes below.
 
-    // Shared node-id → rule index for the map-consuming checks below
-    // (`has_impossible_chain`, `has_forbidden_constr_chain`,
-    // `has_forbidden_chain`, `has_incompatible_edge_facts`,
-    // `non_injective_fact_instances`).  `sys` is held immutable for the
-    // whole body and `nodes` has no interior mutability, so one build
-    // serves all of them.  `OnceCell` rather than an eager build: each
-    // consumer forces it only after its own early-outs (no unsolved chain
-    // goal, no AC-constructor node, no edges, no injective fact tags), so
-    // a pass whose consumers all bail never builds it.
+    // Build Haskell's `rawLessRel = sLessAtoms ++ sEdges ++ unsolvedChains`
+    // once for cycle detection and every ordering-dependent check below.
+    let ab_adj = sys.build_always_before_adj();
+    // 1. Cyclic.
+    if tamarin_utils::dag::cyclic_adj(ab_adj.map()) {
+        found!(Contradiction::Cyclic);
+    }
+
+    // Node-id → rule index shared by the checks below, built on first use.
     let node_rules: std::cell::OnceCell<NodeRuleMap<'_>> = std::cell::OnceCell::new();
 
     // 2. SubtermCyclic — `isContradictory subtermStore`.
     if sys.subterm_store.is_false() {
-        out.push(Contradiction::SubtermCyclic);
-    }
-    if has_subterm_cycle_contra(_ctxt, sys) {
-        out.push(Contradiction::SubtermCyclic);
+        found!(Contradiction::SubtermCyclic);
     }
     // 3. NonNormalTerms.
-    if has_non_normal_terms(_ctxt, sys) {
-        out.push(Contradiction::NonNormalTerms);
+    if has_non_normal_terms(ctxt, sys)? {
+        found!(Contradiction::NonNormalTerms);
     }
     // 4. ForbiddenKD.
     if has_forbidden_kd(sys) {
-        out.push(Contradiction::ForbiddenKD);
+        found!(Contradiction::ForbiddenKD);
     }
     // 5. ImpossibleChain.
-    if has_impossible_chain(_ctxt, sys, &node_rules) {
-        out.push(Contradiction::ImpossibleChain);
+    if has_impossible_chain(ctxt, sys, &node_rules) {
+        found!(Contradiction::ImpossibleChain);
     }
     // 6. ForbiddenExp (Contradictions.hs `hasForbiddenExp`).  Drops Exp-down rule
     //    instances whose g is simple, whose MsgVar args are KU-known earlier,
     //    and whose exponent factors are already in the up-premise.  enableDH.
-    if _ctxt.maude.maude_sig().enable_dh && has_forbidden_exp(sys, &ab_adj) {
-        out.push(Contradiction::ForbiddenExp);
+    if ctxt.maude.maude_sig().enable_dh && has_forbidden_exp(sys, &ab_adj) {
+        found!(Contradiction::ForbiddenExp);
     }
     // 7. ForbiddenBP (Contradictions.hs `hasForbiddenBP`).  Drops Pmult-down /
     //    Emap-down rule instances violating BP normal-form (redundant scalars,
     //    simplifiable em-then-exp compositions, Emap tag-order violations).
     //    enableBP.  (Chen_Kudla::key_agreement_reachable relies on this.)
-    if _ctxt.maude.maude_sig().enable_bp && has_forbidden_bp(sys) {
-        out.push(Contradiction::ForbiddenBP);
+    if ctxt.maude.maude_sig().enable_bp && has_forbidden_bp(sys) {
+        found!(Contradiction::ForbiddenBP);
     }
     // 8. ForbiddenChain.
     if has_forbidden_chain(sys, &ab_adj, &node_rules) {
-        out.push(Contradiction::ForbiddenChain);
+        found!(Contradiction::ForbiddenChain);
     }
     // 8b. ForbiddenACConstrChain — AC-constructor chain check
     //     (Contradictions.hs `hasForbiddenConstrChain`).
     if has_forbidden_constr_chain(sys, &node_rules) {
-        out.push(Contradiction::ForbiddenACConstrChain);
+        found!(Contradiction::ForbiddenACConstrChain);
     }
-    // 9. IncompatibleEqs — HS-faithful: `eqsIsFalse sEqStore`
-    //    (Contradictions.hs `contradictions`). The two preceding probes are RS-only
-    //    soundness backstops, NOT a port of the eqsIsFalse check: each fires
-    //    where HS's Maude unifier / `solveFactEqs` would have already pruned
-    //    this branch at construction time. The real fix is upstream — make
-    //    RS's edge insertion / fact-eq solving reject these systems at
-    //    construction (as HS does), after which both become dead code.
-    //    - has_incompatible_edge_facts / has_fresh_fact_sort_violation: lower
-    //      risk — mirror real HS invariants (edges connect equal fact tags;
-    //      Fr requires Fresh sort) that the unifier/solveFactEqs enforce.
-    if has_incompatible_edge_facts(sys, &node_rules) {
-        out.push(Contradiction::IncompatibleEqs);
-    }
-    if has_fresh_fact_sort_violation(sys) {
-        out.push(Contradiction::IncompatibleEqs);
-    }
+    // 9. IncompatibleEqs: `eqsIsFalse sEqStore` (Contradictions.hs).
     if sys.eq_store().is_false() {
-        out.push(Contradiction::IncompatibleEqs);
+        found!(Contradiction::IncompatibleEqs);
     }
     // 10. FormulasFalse — `gfalse ∈ sFormulas` (our `Disj([])`).
     if has_false_formula(sys) {
-        out.push(Contradiction::FormulasFalse);
+        found!(Contradiction::FormulasFalse);
     }
     // 11. NonInjectiveFactInstance (×n) — BEFORE NodeAfterLast, matching HS's
     //     list concatenation order in `contradictions` (Contradictions.hs).
-    out.extend(non_injective_fact_instances(
-        _ctxt,
-        sys,
-        ab_adj.map(),
-        &node_rules,
-    ));
+    non_injective_fact_instances(ctxt, sys, ab_adj.map(), &node_rules, first_only, &mut out)?;
+    if first_only && !out.is_empty() {
+        return Ok(out);
+    }
     // 12. NodeAfterLast (×n).
-    out.extend(node_after_last(sys, ab_adj.map()));
-    out
+    node_after_last(sys, ab_adj.map(), first_only, &mut out);
+    Ok(out)
 }
 
-/// `hasNonNormalTerms` — port of Haskell's
-/// `Theory.Constraint.Solver.Contradictions.hasNonNormalTerms`
-/// (`Contradictions.hs`).
-///
-/// HS spec:
-/// ```haskell
-/// hasNonNormalTerms sig se =
-///     any (not . (`runReader` hnd) . nf') (maybeNonNormalTerms hnd se)
-///   where hnd = L.get sigmMaudeHandle sig
-/// ```
-///
-/// And `nf' = nfViaHaskell` (Norm.hs) — a structural NF check
-/// that walks the term tree against the reducibility patterns in
-/// Norm.hs (NOT full Maude normalisation: no `reduce`, no AC
-/// re-canonicalisation).  It runs in the `WithMaude` reader because its
-/// `struleApplicable` arm matches subterm-rule LHSes via
-/// `solveMatchLNTerm`, which needs Maude AC matching for rules whose
-/// LHS contains an Ac-/C-headed subterm (user `[AC]` equations); the
-/// port mirrors that with `nf_via_haskell_maude_with_sig`.
-///
-/// Walks every node's premise, conclusion, action facts and
-/// `new_vars`; for each subterm whose head could be reducible,
-/// asks the NF check whether the term is in normal form.  If
-/// any term is not in NF, the system is contradictory (we only
-/// ever construct normal-form-respecting traces).
-///
-/// Skip optimization: when the proof context's signature has an
-/// empty `reducible_fun_syms` set (e.g. pair-only or hashing-only,
-/// which have no rewrite rules with a reducible head — all
-/// destructors come from intruder rules, not subterm rewriting),
-/// no term can be in non-normal form structurally, so we skip
-/// the per-term check.
-fn has_non_normal_terms(ctx: &ProofContext, sys: &System) -> bool {
-    // The NF check is cheap for AC-free-LHS signatures (pure structural
-    // walk; Maude is consulted only for Ac-/C-containing st-rule LHSes)
-    // but we call this from `is_finished` on every expand step, so the
-    // early-exit still helps for pair-only theories with no subterm
-    // rewrite rules.
+/// HS `hasNonNormalTerms` (Contradictions.hs): some candidate subterm of a
+/// node fails `nf'` (`nfViaHaskell`, Norm.hs), which needs Maude only to
+/// match `[AC]` subterm-rule left-hand sides.  HS runs that match purely,
+/// so a failed backend is an error, never "in normal form".
+fn has_non_normal_terms(
+    ctx: &ProofContext,
+    sys: &System,
+) -> Result<bool, crate::prove::ProveError> {
+    // Without reducible symbols every term is in normal form.
     let sig = ctx.maude.maude_sig();
     // Proved-only asks the proved normalizer even here.
     if sig.reducible_fun_syms.is_empty() && ctx.maude.backend().may_decide_normal_forms_in_rust() {
-        return false;
+        return Ok(false);
     }
+    let failed = |error| crate::prove::ProveError::maude("normal-form check", error);
     let irreducible = &sig.irreducible_fun_syms_fast;
     let mut memo = NfMemo::default();
 
@@ -228,19 +180,19 @@ fn has_non_normal_terms(ctx: &ProofContext, sys: &System) -> bool {
             .chain(&rule.conclusions)
             .chain(&rule.actions)
         {
-            for t in f.terms.iter() {
-                if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t) {
-                    return true;
+            for t in f.terms().iter() {
+                if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
+                    return Ok(true);
                 }
             }
         }
         for t in &rule.new_vars {
-            if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t) {
-                return true;
+            if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }
 
 /// Candidate-subterm → NF verdict, for ONE [`has_non_normal_terms`] call.
@@ -268,13 +220,13 @@ fn nf_memoized(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> bool {
+) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
     if let Some(&hit) = memo.get(t) {
-        return hit;
+        return Ok(hit);
     }
-    let is_nf = tamarin_term::norm::is_normal_on_backend(msig, maude, t);
+    let is_nf = tamarin_term::norm::is_normal_on_backend(msig, maude, t)?;
     memo.insert(t.clone(), is_nf);
-    is_nf
+    Ok(is_nf)
 }
 
 /// Short-circuiting structural walk: the moment a candidate subterm — a
@@ -286,7 +238,7 @@ fn nf_memoized(
 /// `maybeNotNfSubterms` (Norm.hs) over `nf'` (Norm.hs), but without
 /// building the `BTreeSet` of every candidate: the OR needs no ordered
 /// candidate list, and [`NfMemo`] carries the dedup.  The check runs
-/// through `nf_via_haskell_maude_with_sig` — HS's `nf'` runs in the
+/// through `nf_via_haskell_maude` — HS's `nf'` runs in the
 /// `WithMaude` reader, and the handle is what lets `struleApplicable`
 /// AC-match the user-`[AC]` cancellation equations (`xorr(x, x) = zeroo`).
 fn any_non_nf(
@@ -295,18 +247,23 @@ fn any_non_nf(
     irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> bool {
+) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
     use tamarin_term::term::Term;
     match t {
         // Constants and bare variables are always in normal form (`go_nf`
         // returns true for every `Lit`), so skip the NF-check call, except
         // on proved-only, which takes no verdict from Rust and asks the
         // proved normalizer about both.
-        Term::Lit(_) if maude.backend().may_decide_normal_forms_in_rust() => false,
-        Term::App(sym, args) if irreducible.contains(sym) => args
-            .iter()
-            .any(|a| any_non_nf(maude, msig, irreducible, memo, a)),
-        _ => !nf_memoized(msig, maude, memo, t),
+        Term::Lit(_) if maude.backend().may_decide_normal_forms_in_rust() => Ok(false),
+        Term::App(sym, args) if irreducible.contains(sym) => {
+            for a in args.iter() {
+                if any_non_nf(maude, msig, irreducible, memo, a)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(!nf_memoized(msig, maude, memo, t)?),
     }
 }
 
@@ -348,14 +305,30 @@ fn maybe_not_nf_subterms(
     }
 }
 
-/// Run `has_subterm_cycle` against the system's positive subterm
-/// dag.  Equivalent to one prong of Haskell's `simpSubterms` →
-/// `hasSubtermCycle` check; we run it eagerly during contradiction
-/// detection (the `simpSubterms` simplification pass — see
-/// `propagate_subterm_obvious` in `simplify.rs` — handles the rest).
-fn has_subterm_cycle_contra(ctx: &ProofContext, sys: &System) -> bool {
-    let reducible = &ctx.maude.maude_sig().reducible_fun_syms_fast;
-    crate::tools::subterm_store::has_subterm_cycle(reducible, &sys.subterm_store)
+/// The `KD` chain view shared by `has_impossible_chain` and
+/// `has_forbidden_chain`: HS `(DnK, t_start) <- kFactView $ nodeConcFact c
+/// sys` and `(DnK, t_end) <- kFactView $ nodePremFact p sys`. Gives the
+/// premise node's rule with both terms, or `None` when a node or fact is
+/// missing or either fact is not a `KD` fact. Each lookup takes the FIRST
+/// rule stored for a node id.
+fn kd_chain_view<'a>(
+    node_rule_map: &NodeRuleMap<'a>,
+    c: &crate::constraint::constraints::NodeConc,
+    p: &crate::constraint::constraints::NodePrem,
+) -> Option<(
+    &'a crate::rule::RuleACInst,
+    &'a tamarin_term::lterm::LNTerm,
+    &'a tamarin_term::lterm::LNTerm,
+)> {
+    let c_rule = node_rule_map.get(&c.0).copied()?;
+    let p_rule = node_rule_map.get(&p.0).copied()?;
+    let (KDir::Dn, t_start) = k_fact_view(c_rule.conclusions.get(c.1 .0)?)? else {
+        return None;
+    };
+    let (KDir::Dn, t_end) = k_fact_view(p_rule.premises.get(p.1 .0)?)? else {
+        return None;
+    };
+    Some((p_rule, t_start, t_end))
 }
 
 /// `hasImpossibleChain` — port of Haskell's
@@ -380,40 +353,11 @@ fn has_impossible_chain<'a>(
     sys: &'a System,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
 ) -> bool {
-    use crate::fact::FactTag;
-
     for (c, p) in sys.unsolved_chains() {
-        // First unsolved chain goal forces the shared map; both lookups
-        // take the FIRST rule stored for an id, exactly as the
-        // `nodes.iter().find` scans they replace did.
+        // The first unsolved chain goal forces the shared map.
         let node_rule_map = node_rules.get_or_init(|| sys.node_rule_map());
-        let (Some(c_rule), Some(p_rule)) = (
-            node_rule_map.get(&c.0).copied(),
-            node_rule_map.get(&p.0).copied(),
-        ) else {
+        let Some((_, t_start, t_end)) = kd_chain_view(node_rule_map, &c, &p) else {
             continue;
-        };
-        let conc_fact = match c_rule.conclusions.get(c.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        let prem_fact = match p_rule.premises.get(p.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        if !matches!(conc_fact.tag, FactTag::Kd) {
-            continue;
-        }
-        if !matches!(prem_fact.tag, FactTag::Kd) {
-            continue;
-        }
-        let t_start = match conc_fact.terms.first() {
-            Some(t) => t,
-            None => continue,
-        };
-        let t_end = match prem_fact.terms.first() {
-            Some(t) => t,
-            None => continue,
         };
         let poss_opt = possible_root_syms(t_start);
         let Some(poss) = poss_opt else { continue };
@@ -465,22 +409,15 @@ fn root_sym(t: &tamarin_term::lterm::LNTerm) -> Option<RootSym> {
     use tamarin_term::vterm::Lit;
     match t {
         Term::App(sym, _) => Some(RootSym::Sym(*sym)),
-        Term::Lit(Lit::Var(v)) if v.sort == LSort::Msg => None,
-        Term::Lit(Lit::Var(v)) => Some(RootSym::Sort(v.sort)),
-        Term::Lit(Lit::Con(n)) => {
-            use tamarin_term::lterm::NameTag;
-            let s = match n.tag {
-                NameTag::Pub => LSort::Pub,
-                NameTag::Fresh => LSort::Fresh,
-                NameTag::Nat => LSort::Nat,
-                NameTag::Node => LSort::Node,
-                // `sortOfName (Name AbbrevName _) = LSortMsg` (LTerm.hs),
-                // and HS's guard `Lit _ | sortOfLNTerm t == LSortMsg ->
-                // Nothing` (Contradictions.hs) drops every message-sorted
-                // literal, constants included.
-                NameTag::Abbrev => return None,
+        // HS's guard `Lit _ | sortOfLNTerm t == LSortMsg -> Nothing`
+        // (Contradictions.hs) drops every message-sorted literal, constants
+        // (`sortOfName`, LTerm.hs) included.
+        Term::Lit(l) => {
+            let s = match l {
+                Lit::Var(v) => v.sort,
+                Lit::Con(n) => tamarin_term::lterm::sort_of_name(n),
             };
-            Some(RootSym::Sort(s))
+            (s != LSort::Msg).then_some(RootSym::Sort(s))
         }
     }
 }
@@ -495,14 +432,12 @@ fn root_sym(t: &tamarin_term::lterm::LNTerm) -> Option<RootSym> {
 ///   - `Some(DhKind::EMap)`: term is `em(_, _)` — return `[emap]`.
 ///   - `None`: not a DH-special form; fall back to generic walk.
 fn dh_view(t: &tamarin_term::lterm::LNTerm) -> Option<DhView<'_>> {
-    use tamarin_term::function_symbols::{exp_sym, pmult_sym, CSym, FunSym};
+    use tamarin_term::function_symbols::{CSym, FunSym};
     use tamarin_term::term::Term;
     if let Term::App(sym, args) = t {
         match sym {
-            FunSym::NoEq(s) if *s == exp_sym() && args.len() == 2 => Some(DhView::Exp(&args[0])),
-            FunSym::NoEq(s) if *s == pmult_sym() && args.len() == 2 => {
-                Some(DhView::PMult(&args[1]))
-            }
+            FunSym::NoEq(s) if s.is_exp_sym() && args.len() == 2 => Some(DhView::Exp(&args[0])),
+            FunSym::NoEq(s) if s.is_pmult_sym() && args.len() == 2 => Some(DhView::PMult(&args[1])),
             FunSym::C(CSym::EMap) => Some(DhView::EMap),
             _ => None,
         }
@@ -616,41 +551,16 @@ fn possible_root_syms(t: &tamarin_term::lterm::LNTerm) -> Option<Vec<RootSym>> {
     }
 }
 
-/// `hasForbiddenKD` — port of Haskell's
-/// `Theory.Constraint.Solver.Contradictions.hasForbiddenKD`
-/// (`Contradictions.hs`).
+/// HS `hasForbiddenKD` (Contradictions.hs): a `KD(t)` conclusion where
+/// `neverContainsFreshPriv t` (no private symbol, every literal of sort Pub,
+/// Nat or Node), so the adversary could have built `t` instead. Haskell skips
+/// it when `sDiffSystem` is set.
 ///
-/// A KD-conclusion `KD(t)` is forbidden if *no instance* of `t`
-/// can ever contain fresh names or private function symbols —
-/// because then the adversary already knows `t` (it can be
-/// derived from public constants and public function symbols
-/// alone), so deconstructing it via KD-chain would be wasteful
-/// and violates normal form N6.
-///
-/// `neverContainsFreshPriv t`:
-///   - no subterm uses a private function symbol, AND
-///   - every literal (variable or constant) has sort in
-///     `{Pub, Nat, Node}` — no `Msg` or `Fresh` literals.
-///
-/// (A `Msg` literal could instantiate to anything including
-/// fresh, so we must conservatively say it *might* contain
-/// fresh.  Same for `Fresh` literals.)
-///
-/// Skipped in diff mode (Haskell guards with `not isDiffSystem`,
-/// where `isDiffSystem = L.get sDiffSystem` — a dedicated boolean on
-/// the regular `System`, NOT the LHS/RHS `Side`, which in HS lives
-/// only on `DiffSystem`).
-///
-/// LATENT DIVERGENCE: RS has no `sDiffSystem` field, so this guard
-/// proxies it via `sys.side`. `formula_to_system` always sets `side`
-/// to `None` (diff is not yet handled), so the guard never fires for a
-/// diff system. Harmless today (no diff support in the corpus); when
-/// diff support lands, add a real `diff_system: bool` to `System` and
-/// guard on it instead of `side`.
+/// Current limitation: `sys.side` is not Haskell's `sDiffSystem` flag.
+/// Trace systems have no side and run this check; implementing diff mode
+/// requires a separate system-mode flag.
 fn has_forbidden_kd(sys: &System) -> bool {
     use crate::fact::FactTag;
-    // Diff-system guard — see LATENT DIVERGENCE note above; `side` is a
-    // stand-in for the missing `sDiffSystem` boolean.
     if sys.side.is_some() {
         return false;
     }
@@ -659,7 +569,9 @@ fn has_forbidden_kd(sys: &System) -> bool {
             if !matches!(fa.tag, FactTag::Kd) {
                 continue;
             }
-            let Some(t) = fa.terms.first() else { continue };
+            let Some(t) = fa.terms().first() else {
+                continue;
+            };
             if never_contains_fresh_priv(t) {
                 return true;
             }
@@ -673,7 +585,6 @@ fn has_forbidden_kd(sys: &System) -> bool {
 /// literals (they could instantiate to anything) and any private
 /// function symbol.
 fn never_contains_fresh_priv(t: &tamarin_term::lterm::LNTerm) -> bool {
-    use tamarin_term::function_symbols::{FunSym, Privacy};
     use tamarin_term::lterm::{LSort, NameTag};
     use tamarin_term::term::Term;
     use tamarin_term::vterm::Lit;
@@ -682,11 +593,7 @@ fn never_contains_fresh_priv(t: &tamarin_term::lterm::LNTerm) -> bool {
         Term::Lit(Lit::Con(n)) => !matches!(n.tag, NameTag::Fresh),
         Term::App(sym, args) => {
             // Reject if the head is a private function symbol.
-            let is_private = match sym {
-                FunSym::NoEq(s) => s.privacy == Privacy::Private,
-                _ => false,
-            };
-            if is_private {
+            if sym.is_private() {
                 return false;
             }
             args.iter().all(never_contains_fresh_priv)
@@ -859,68 +766,23 @@ fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
     }
 }
 
-/// `hasForbiddenChain` — port of Haskell's
-/// `Theory.Constraint.Solver.Contradictions.hasForbiddenChain`
-/// (`Contradictions.hs`).
-///
-/// Detects normal-form-violating chains.  A `Chain(c, p)` goal is
-/// forbidden when:
-///
-///   1. The chain start (KD-conc at `c`) is a *message variable*
-///      (LVar of sort Msg) — i.e. the adversary doesn't know what
-///      term they're deconstructing.
-///   2. The chain end (KD-prem at `p`) is *not* an `IEquality`
-///      rule instance (those are exempt; they're the diff-mode
-///      equality bridge).
-///   3. There exists a `KU(t_start)` action somewhere in the
-///      system whose node strictly *precedes* the chain start
-///      `nodeConcNode c`.
-///
-/// All three conditions together violate normal form invariant
-/// N6′: if the adversary already knew `t_start` (KU before), they
-/// shouldn't be deconstructing it (KD chain) afterwards.  Hits an
-/// otherwise-undetected contradiction earlier than the search
-/// would, pruning a search branch.
+/// HS `hasForbiddenChain` (Contradictions.hs): an unsolved chain that starts
+/// at a message variable, does not end in `IEquality`, and whose start term
+/// is already a `KU` action before the chain start.
 fn has_forbidden_chain<'a>(
     sys: &'a System,
     ab_adj: &crate::constraint::system::PrebuiltAdj,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
 ) -> bool {
-    use crate::fact::FactTag;
     use tamarin_term::lterm::is_msg_var;
 
     // The `alwaysBefore` adjacency (`ab_adj`) is built once by the caller
     // (`contradictions`) and shared across all ordering checks; queried here
     // via `always_before_with` in the chain/node/goal loops below.
     for (c, p) in sys.unsolved_chains() {
-        // Look up the chain-conc and chain-prem rules.  The shared map
-        // keeps the FIRST rule stored for an id, exactly as the
-        // `nodes.iter().find` scans it replaces did.
         let node_rule_map = node_rules.get_or_init(|| sys.node_rule_map());
-        let (Some(c_rule), Some(p_rule)) = (
-            node_rule_map.get(&c.0).copied(),
-            node_rule_map.get(&p.0).copied(),
-        ) else {
+        let Some((p_rule, t_start, _)) = kd_chain_view(node_rule_map, &c, &p) else {
             continue;
-        };
-        let conc_fact = match c_rule.conclusions.get(c.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        let prem_fact = match p_rule.premises.get(p.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        // Chain ends and starts must both be KD facts.
-        if !matches!(conc_fact.tag, FactTag::Kd) {
-            continue;
-        }
-        if !matches!(prem_fact.tag, FactTag::Kd) {
-            continue;
-        }
-        let t_start = match conc_fact.terms.first() {
-            Some(t) => t,
-            None => continue,
         };
         // (1) Chain starts at a message variable.
         if !is_msg_var(t_start) {
@@ -933,54 +795,14 @@ fn has_forbidden_chain<'a>(
         ) {
             continue;
         }
-        // (3) Some KU(t_start) action node precedes the chain
-        // start `c.0`.  HS-faithful: `allKUActions` (System.hs)
-        // unions BOTH `unsolvedActionAtoms` (unsolved ActionG goals)
-        // AND node `rActs` lists.
-        //
-        // Only a KU of exactly `t_start` counts (HS `fst x == t_start`).
-        // Treating other variables as equal because one case of an open
-        // split maps them alike closes branches that hold real traces.
-        //
-        // Walk node actions first:
-        for (id, rule) in sys.nodes.iter() {
-            for fa in &rule.actions {
-                if !matches!(fa.tag, FactTag::Ku) {
-                    continue;
-                }
-                let t_ku = match fa.terms.first() {
-                    Some(t) => t,
-                    None => continue,
-                };
-                if t_ku != t_start {
-                    continue;
-                }
-                if id == &c.0 {
-                    continue;
-                }
-                if sys.always_before_with(ab_adj, id, &c.0) {
-                    return true;
-                }
-            }
-        }
-        // Then walk unsolved ActionG goals (HS's `unsolvedActionAtoms`):
-        for (id, fa) in sys.unsolved_action_atoms() {
-            if !matches!(fa.tag, FactTag::Ku) {
-                continue;
-            }
-            let t_ku = match fa.terms.first() {
-                Some(t) => t,
-                None => continue,
-            };
-            if t_ku != t_start {
-                continue;
-            }
-            if id == c.0 {
-                continue;
-            }
-            if sys.always_before_with(ab_adj, &id, &c.0) {
-                return true;
-            }
+        // (3) Some KU(t_start) action precedes the chain start (HS
+        // `allKUActions`, whose order `any` does not see). Only a KU of
+        // exactly `t_start` counts.
+        if sys
+            .ku_actions()
+            .any(|(id, _, t)| t == t_start && sys.always_before_with(ab_adj, &id, &c.0))
+        {
+            return true;
         }
     }
     false
@@ -1004,56 +826,22 @@ fn has_forbidden_chain<'a>(
 ///   (2) conc has shape `KD(g)` (not an exp) AND
 ///       - `g` is simple
 ///       - all `MsgVar` args of `g` are KU-known earlier than `i`
-///
-/// Without this, RS lets through every variant d_exp chain extend
-/// regardless of whether the resulting destruction is constructible
-/// from the original KU premise — at the saturate step for
-/// `KU(exp(t.1,t.2))`, RS produces 16 cases vs HS's 3, because each
-/// of the 4 surviving d_exp chain-extend variants would be dropped
-/// by ForbiddenExp in HS.
 fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltAdj) -> bool {
-    use crate::fact::FactTag;
+    use crate::constraint::solver::goals::is_simple_term;
     use crate::rule::{IntrRuleACInfo, RuleInfo};
-    use tamarin_term::function_symbols::{FunSym, EXP_SYM_STRING};
-    use tamarin_term::lterm::{contains_private, frees, is_msg_var, sort_of_name, LNTerm, LSort};
+    use tamarin_term::function_symbols::FunSym;
+    use tamarin_term::lterm::{frees, is_msg_var, LNTerm};
     use tamarin_term::term::Term;
     use tamarin_term::vterm::Lit;
 
     // `niFactors` / multiset-subset are shared at module scope
     // (`ni_factors` / `ni_factors_subset`).
 
-    // `isSimpleTerm`: HS Term/LTerm.hs.
-    // `not (containsPrivate t) && all (LSortFresh /=) (lits t)`.
-    fn is_simple_term(t: &LNTerm) -> bool {
-        if contains_private(t) {
-            return false;
-        }
-        let mut ok = true;
-        let mut visit = |term: &LNTerm| match term {
-            Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => {
-                ok = false;
-            }
-            Term::Lit(Lit::Con(c)) if sort_of_name(c) == LSort::Fresh => {
-                ok = false;
-            }
-            _ => {}
-        };
-        fn walk(t: &LNTerm, f: &mut dyn FnMut(&LNTerm)) {
-            f(t);
-            if let Term::App(_, args) = t {
-                for a in args.iter() {
-                    walk(a, f);
-                }
-            }
-        }
-        walk(t, &mut visit);
-        ok
-    }
-
     // `kFactView` is shared at module scope (returns `KDir`/term).
+    // HS `viewTerm2 -> FExp`: `expSym` itself.
     fn view_exp(t: &LNTerm) -> Option<(&LNTerm, &LNTerm)> {
         if let Term::App(FunSym::NoEq(s), args) = t
-            && s.name == EXP_SYM_STRING
+            && s.is_exp_sym()
             && args.len() == 2
         {
             return Some((&args[0], &args[1]));
@@ -1061,27 +849,7 @@ fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltA
         None
     }
 
-    // `allKUActions`: HS System.hs.  Unions
-    // `unsolvedActionAtoms sys` (open KU goals) and the
-    // `rActs` lists of each node.  Returns (NodeId, fact, term).
-    // For "knownEarlier" we only need (NodeId, term).
-    let mut all_ku: Vec<(NodeId, LNTerm)> = Vec::new();
-    for (i, fa) in sys.unsolved_action_atoms() {
-        if matches!(fa.tag, FactTag::Ku)
-            && let Some(m) = fa.terms.first()
-        {
-            all_ku.push((i, m.clone()));
-        }
-    }
-    for (id, rule) in sys.nodes.iter() {
-        for fa in &rule.actions {
-            if matches!(fa.tag, FactTag::Ku)
-                && let Some(m) = fa.terms.first()
-            {
-                all_ku.push((*id, m.clone()));
-            }
-        }
-    }
+    let all_ku = sys.all_ku_actions();
 
     // The `alwaysBefore` adjacency (`ab_adj`) is built once by the caller
     // (`contradictions`) and shared across all ordering checks; queried here
@@ -1133,12 +901,12 @@ fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltA
         // whose node `j` is `alwaysBefore` `i`.
         let earlier_msg_vars = || -> Vec<LNTerm> {
             let mut out = Vec::new();
-            for (j, t) in &all_ku {
+            for (j, _, t) in &all_ku {
                 if !is_msg_var(t) {
                     continue;
                 }
                 if sys.always_before_with(ab_adj, j, i) {
-                    out.push(t.clone());
+                    out.push((*t).clone());
                 }
             }
             out
@@ -1193,13 +961,6 @@ fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltA
 ///      (Contradictions.hs `isForbiddenDEMapOrder`).
 ///
 /// First found case suffices to flag the system contradictory.
-///
-/// Triggering example: Chen_Kudla::key_agreement_reachable.  RS's
-/// variant fan-out (vs HS's deferred SplitG) produced extra KGC_Setup
-/// and Init_1 source cases at runtime that HS dropped via
-/// `hasForbiddenBP` (the d_pmult case applied to a KGC_Setup chain
-/// is overcomplicated under HS's normal-form).  Without this port,
-/// RS kept 5 cases where HS keeps 2 — diverging the proof shape.
 fn has_forbidden_bp(sys: &System) -> bool {
     if sys.nodes.iter().any(|(_, ru)| is_forbidden_d_pmult(ru)) {
         return true;
@@ -1382,7 +1143,7 @@ fn is_forbidden_d_emap_order(
     >,
 ) -> bool {
     use crate::rule::{is_d_emap_rule, PremIdx};
-    use tamarin_term::function_symbols::{AcSym, CSym, FunSym, EXP_SYM_STRING};
+    use tamarin_term::function_symbols::{AcSym, CSym, FunSym};
     use tamarin_term::term::Term;
     if !is_d_emap_rule(ru) {
         return false;
@@ -1432,7 +1193,7 @@ fn is_forbidden_d_emap_order(
 
     // tc = exp(em(p', q'), Mult([s', r', ...]))
     let (em_t, mult_arg) = match tc {
-        Term::App(FunSym::NoEq(s), args) if s.name == EXP_SYM_STRING && args.len() == 2 => {
+        Term::App(FunSym::NoEq(s), args) if s.is_exp_sym() && args.len() == 2 => {
             (&args[0], &args[1])
         }
         _ => return false,
@@ -1522,7 +1283,8 @@ fn is_forbidden_d_emap_order(
 
 /// `kFactView`: returns (KDir, term) for KU / KD facts.
 /// `KDir::Up` = KU (constructible), `KDir::Dn` = KD (destruction).
-/// Shared by `has_forbidden_exp` and the BP contradiction checks.
+/// Shared by `has_forbidden_exp`, the BP contradiction checks and
+/// `kd_chain_view`.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum KDir {
     Up,
@@ -1530,24 +1292,25 @@ enum KDir {
 }
 fn k_fact_view(fa: &crate::fact::LNFact) -> Option<(KDir, &tamarin_term::lterm::LNTerm)> {
     use crate::fact::FactTag;
-    if fa.terms.len() != 1 {
+    if fa.arity() != 1 {
         return None;
     }
     match fa.tag {
-        FactTag::Ku => Some((KDir::Up, &fa.terms[0])),
-        FactTag::Kd => Some((KDir::Dn, &fa.terms[0])),
+        FactTag::Ku => Some((KDir::Up, &fa.terms()[0])),
+        FactTag::Kd => Some((KDir::Dn, &fa.terms()[0])),
         _ => None,
     }
 }
 
-/// View `pmult(scalar, point)` — returns `(scalar, point)`.
+/// View `pmult(scalar, point)` — returns `(scalar, point)`.  HS
+/// `viewTerm2 -> FPMult`: `pmultSym` itself.
 fn bp_view_pmult(
     t: &tamarin_term::lterm::LNTerm,
 ) -> Option<(&tamarin_term::lterm::LNTerm, &tamarin_term::lterm::LNTerm)> {
-    use tamarin_term::function_symbols::{FunSym, PMULT_SYM_STRING};
+    use tamarin_term::function_symbols::FunSym;
     use tamarin_term::term::Term;
     if let Term::App(FunSym::NoEq(s), args) = t
-        && s.name == PMULT_SYM_STRING
+        && s.is_pmult_sym()
         && args.len() == 2
     {
         return Some((&args[0], &args[1]));
@@ -1557,10 +1320,11 @@ fn bp_view_pmult(
 
 /// `niFactors`: HS Term/LTerm.hs.  The non-inverse factors of a
 /// term.  `Mult(ts...)` → concat-map ni_factors; `Inv(t)` → ni_factors t;
-/// else `[t]`.  Shared by `has_forbidden_exp` and the BP checks.
+/// else `[t]` (`viewTerm2`, so `Inv` is `invSym` itself).  Shared by
+/// `has_forbidden_exp` and the BP checks.
 fn ni_factors(t: &tamarin_term::lterm::LNTerm) -> Vec<tamarin_term::lterm::LNTerm> {
-    use tamarin_term::function_symbols::{AcSym, FunSym, INV_SYM_STRING};
-    use tamarin_term::term::Term;
+    use tamarin_term::function_symbols::{AcSym, FunSym};
+    use tamarin_term::term::{is_inverse, Term};
     match t {
         Term::App(FunSym::Ac(AcSym::Mult), args) => {
             let mut out = Vec::new();
@@ -1569,9 +1333,7 @@ fn ni_factors(t: &tamarin_term::lterm::LNTerm) -> Vec<tamarin_term::lterm::LNTer
             }
             out
         }
-        Term::App(FunSym::NoEq(s), args) if s.name == INV_SYM_STRING && args.len() == 1 => {
-            ni_factors(&args[0])
-        }
+        Term::App(_, args) if is_inverse(t) => ni_factors(&args[0]),
         _ => vec![t.clone()],
     }
 }
@@ -1608,7 +1370,8 @@ fn bp_over_complicated(
 /// injective tag and first term `t`, find every reachable node `j`
 /// (via the raw less-relation) such that `j ≠ i, k` and `j`'s rule
 /// produces or consumes a fact of the same tag with the same first
-/// term, AND `k` is reachable from `j` (or `k` is the last node).
+/// term, AND `k` is reachable from `j` (or `k` is a last node whose
+/// rule instance cannot unify with `j`).
 ///
 /// Such a `(i, j, k)` triple witnesses two simultaneous "live"
 /// instances of the injective fact, contradicting injectivity.
@@ -1617,7 +1380,58 @@ fn non_injective_fact_instances<'a>(
     sys: &'a System,
     adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
-) -> Vec<Contradiction> {
+    first_only: bool,
+    out: &mut Vec<Contradiction>,
+) -> Result<(), crate::prove::ProveError> {
+    let candidates =
+        injective_interference_candidates_with_graph(ctxt, sys, adj, node_rules, |_| true);
+    let mut reach = BTreeMap::new();
+    for (i, j, k) in candidates {
+        let ordered = reach
+            .entry(j)
+            .or_insert_with(|| crate::constraint::solver::goals::reachable_set_adj(adj, &j, false))
+            .contains(&k);
+        let incompatible_last = if !ordered && sys.last_atom == Some(k) {
+            let rules = node_rules.get_or_init(|| sys.node_rule_map());
+            crate::constraint::solver::simplify::non_unifiable_nodes(&ctxt.maude, rules, &j, &k)
+                .map_err(|error| crate::prove::ProveError::maude("last-node unification", error))?
+        } else {
+            false
+        };
+        if ordered || incompatible_last {
+            out.push(Contradiction::NonInjectiveFactInstance(i, j, k));
+            if first_only {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Upstream aec550a2: identify interference independently of the final-node
+/// contradiction test so simplification can merge compatible final events.
+pub(crate) fn injective_interference_candidates(
+    ctxt: &ProofContext,
+    sys: &System,
+    adj: &crate::constraint::system::PrebuiltAdj,
+    endpoint: impl Fn(NodeId) -> bool,
+) -> Vec<(NodeId, NodeId, NodeId)> {
+    injective_interference_candidates_with_graph(
+        ctxt,
+        sys,
+        adj.map(),
+        &std::cell::OnceCell::new(),
+        endpoint,
+    )
+}
+
+fn injective_interference_candidates_with_graph<'a>(
+    ctxt: &ProofContext,
+    sys: &'a System,
+    adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>,
+    node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
+    endpoint: impl Fn(NodeId) -> bool,
+) -> Vec<(NodeId, NodeId, NodeId)> {
     let mut out = Vec::new();
     if ctxt.injective_fact_insts.is_empty() {
         return out;
@@ -1630,8 +1444,7 @@ fn non_injective_fact_instances<'a>(
     // `adj` is invariant across this function, so memoize each node's
     // reachable set: `reachable(i)` is taken once per edge and `reachable(j)`
     // once per reachable `j`, with the same `j` recurring across edges.
-    // The cache stores the exact value the un-memoized closure returned
-    // (the set with `from` removed), so this is a pure speedup.
+    // Cached reachable sets exclude the starting node.
     fn reachable(
         cache: &mut BTreeMap<NodeId, Rc<BTreeSet<NodeId>>>,
         adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>,
@@ -1655,9 +1468,14 @@ fn non_injective_fact_instances<'a>(
     let lookup_node =
         |id: &NodeId| -> Option<&crate::rule::RuleACInst> { node_rule_map.get(id).copied() };
 
-    for e in &sys.edges {
+    let mut edges: Vec<_> = sys.edges.iter().collect();
+    edges.sort();
+    for e in edges {
         let (i, conc_idx) = (e.src.0, e.src.1);
         let k = e.tgt.0;
+        if !endpoint(k) {
+            continue;
+        }
         // Look up the conclusion fact at (i, conc_idx).
         let i_rule = match lookup_node(&i) {
             Some(r) => r,
@@ -1667,13 +1485,10 @@ fn non_injective_fact_instances<'a>(
             Some(f) => f,
             None => continue,
         };
-        if !ctxt.injective_fact_insts.contains_key(&k_fa_prem.tag) {
+        if !ctxt.is_injective_tag(&k_fa_prem.tag) {
             continue;
         }
-        let k_term = match k_fa_prem.terms.first() {
-            Some(t) => t,
-            None => continue,
-        };
+        let k_term = k_fa_prem.terms().first();
         // Reachable set from i.
         let reach = reachable(&mut reach_cache, adj, &i);
         for j in reach.iter() {
@@ -1686,20 +1501,14 @@ fn non_injective_fact_instances<'a>(
             };
             // Conflicting fact in j's prems or concs.
             let conflicting = |fa: &crate::fact::LNFact| -> bool {
-                fa.tag == k_fa_prem.tag && fa.terms.first() == Some(k_term)
+                fa.tag == k_fa_prem.tag && fa.terms().first() == k_term
             };
             let has_conflict = j_rule.premises.iter().any(conflicting)
                 || j_rule.conclusions.iter().any(conflicting);
             if !has_conflict {
                 continue;
             }
-            // k reachable from j OR k is the last node.
-            let j_reach = reachable(&mut reach_cache, adj, j);
-            let k_after_j = j_reach.contains(&k);
-            let k_is_last = sys.last_atom.as_ref() == Some(&k);
-            if k_after_j || k_is_last {
-                out.push(Contradiction::NonInjectiveFactInstance(i, *j, k));
-            }
+            out.push((i, *j, k));
         }
     }
     out
@@ -1713,140 +1522,28 @@ fn has_false_formula(sys: &System) -> bool {
         .any(|f| matches!(f.as_ref(), Guarded::Disj(v) if v.is_empty()))
 }
 
-/// `Fr(t)` requires `t` to be a Fresh-sorted variable. Maude's
-/// sort-aware unifier rejects bindings like `seed = f(k)` where
-/// `f` is a constructor (returning Msg sort). When our source-case
-/// grafting bypasses that check — e.g. on Minimal_HashChain where
-/// the Gen_Start direct-to-Gen_Stop precomputed case is grafted
-/// onto a runtime `!Final(f(k))` premise, conflating Gen_Start's
-/// `seed` with `f(k)` — the resulting `Fr(f(k))` is unsatisfiable.
-/// Mirrors the sort-check Haskell's unifier performs implicitly.
-fn has_fresh_fact_sort_violation(sys: &System) -> bool {
-    use crate::fact::FactTag;
-    use tamarin_term::lterm::LSort;
-    use tamarin_term::term::Term;
-    use tamarin_term::vterm::Lit;
-    for (_, rule) in sys.nodes.iter() {
-        // Check premises (where Fr lives) and conclusions/actions
-        // for completeness — any Fresh-tagged fact with a non-Fresh
-        // term is a sort violation.
-        for fact in rule
-            .premises
-            .iter()
-            .chain(rule.conclusions.iter())
-            .chain(rule.actions.iter())
-        {
-            if !matches!(fact.tag, FactTag::Fresh) {
-                continue;
-            }
-            let t = match fact.terms.first() {
-                Some(t) => t,
-                None => continue,
-            };
-            match t {
-                Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => {}
-                Term::Lit(Lit::Var(v)) if v.sort == LSort::Msg => {
-                    // Msg can narrow to Fresh later — don't flag.
-                }
-                _ => return true,
-            }
-        }
-    }
-    false
-}
-
-/// Soundness invariant: every edge in a well-formed system must
-/// connect a conclusion and premise with identical fact tags (and
-/// arity).  Tamarin's `solveChainGoal` / `solvePremise` only ever
-/// add edges after `solveFactEqs` succeeds, which requires the
-/// fact tags to match.  In our port, an edge with mismatched tags
-/// can arise when node-id substitution collapses a case node onto
-/// an unrelated live node — the edge survives the rename but
-/// connects incompatible facts.  Such a system has no model.
-fn has_incompatible_edge_facts<'a>(
-    sys: &'a System,
-    node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
-) -> bool {
-    // No edges → no edge can be incompatible; bail before touching the map.
-    if sys.edges.is_empty() {
-        return false;
-    }
-    // The pass-shared node-id → rule map (instead of two linear
-    // `nodes.iter().find` scans per edge → O(edges*nodes)).
-    let node_rule_map = node_rules.get_or_init(|| sys.node_rule_map());
-    for e in &sys.edges {
-        let src_rule = node_rule_map.get(&e.src.0).copied();
-        let tgt_rule = node_rule_map.get(&e.tgt.0).copied();
-        let (Some(sr), Some(tr)) = (src_rule, tgt_rule) else {
-            continue;
-        };
-        let fc = match sr.conclusions.get(e.src.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        let fp = match tr.premises.get(e.tgt.1 .0) {
-            Some(f) => f,
-            None => continue,
-        };
-        if fc.tag != fp.tag || fc.terms.len() != fp.terms.len() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Detect any node that is strictly after `last(_)`. Mirrors Haskell's
-/// `nodesAfterLast`.
-///
-/// Walks BOTH `less_atoms` AND `edges` to build the < relation.  Each
-/// edge `(src, _) → (tgt, _)` induces `src < tgt` (the producer must
-/// fire before the consumer).  Without including edges, a `last_atom`
-/// at a node that has chain successors via edges (but no explicit
-/// `LessAtom`) would survive — losing the contradiction Haskell uses
-/// to prune typing-class source cases at precompute.
+/// HS `nodesAfterLast` (Contradictions.hs): in-trace nodes reachable from
+/// the last node through `rawLessRel`.
 fn node_after_last(
     sys: &System,
     adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>,
-) -> Vec<Contradiction> {
-    let last = match &sys.last_atom {
-        Some(l) => *l,
-        None => return Vec::new(),
+    first_only: bool,
+    out: &mut Vec<Contradiction>,
+) {
+    let Some(last) = sys.last_atom else {
+        return;
     };
-    // Port of Haskell `Theory.Constraint.Solver.Contradictions.nodesAfterLast`:
-    //
-    //   nodesAfterLast sys = case sLastAtom sys of
-    //     Just i  -> [(i,j) | j ∈ reachableSet [i] (rawLessRel sys)
-    //                       , j /= i, isInTrace sys j ]
-    //
-    // where `rawLessRel = lessAtoms ∪ rawEdgeRel` and
-    // `isInTrace sys i = i ∈ sNodes ∨ isLast sys i ∨
-    //                    any ((i ==) . fst) (unsolvedActionAtoms sys)`.
-    //
-    // Walk the raw less-relation (less_atoms ∪ edges ∪ unsolved chains —
-    // see `build_always_before_adj`).  Without edges the typing-case `Last(#vr_inner)`
-    // branch never contradicts even when `vr_inner` has a chain-edge
-    // successor that pins down the ordering.  Filter by `isInTrace`: a
-    // successor only counts if it's a rule instance in `sNodes`, the
-    // system's last, or carries an unsolved Action goal — otherwise
-    // abstract precompute-time node-ids spuriously trip the contradiction.
-    // `adj` is the raw less-relation, built once by the caller
-    // (`contradictions`) and shared.
-    // isInTrace: collect every node-id that is "in the trace".
-    let mut in_trace: BTreeSet<NodeId> = BTreeSet::new();
-    for (id, _) in sys.nodes.iter() {
-        in_trace.insert(*id);
-    }
-    in_trace.insert(last); // isLast is true for `last`
-    for (id, _) in sys.unsolved_action_atoms() {
-        in_trace.insert(id);
-    }
-    // Strictly-reachable set from `last` (seed removed) via the shared routine.
+    // `adj` is `rawLessRel`; `j /= i` drops the seed.
     let visited = crate::constraint::solver::goals::reachable_set_adj(adj, &last, false);
-    visited
+    let after = visited
         .into_iter()
-        .filter(|n| in_trace.contains(n))
-        .map(|after| Contradiction::NodeAfterLast(last, after))
-        .collect()
+        .filter(|n| sys.is_in_trace(n))
+        .map(|after| Contradiction::NodeAfterLast(last, after));
+    if first_only {
+        out.extend(after.take(1));
+    } else {
+        out.extend(after);
+    }
 }
 
 /// `maybeNonNormalTerms`: walk all node facts + new_vars, returning every
@@ -1871,7 +1568,7 @@ pub fn maybe_non_normal_terms_nodes(
             .chain(&rule.conclusions)
             .chain(&rule.actions)
         {
-            for t in f.terms.iter() {
+            for t in f.terms().iter() {
                 maybe_not_nf_subterms(irreducible, t, &mut candidates);
             }
         }
@@ -1911,13 +1608,9 @@ pub fn maybe_non_normal_terms_nodes(
 /// first `check()` that reaches a probe (mirroring HS's unforced
 /// thunk).  The fsubst application is recomputed only when
 /// the free-subst VALUE changes (at most once per `simp1` iteration:
-/// `simp_with_fresh_avoiding` snapshots `self.subst` per iteration and
-/// probes every candidate against that same snapshot).  Without this
-/// sharing, `simp_minimize` probes each disj subst and every probe
-/// re-walks every node of the system — a 20+ minute spin on
-/// post-autoprove eCK-class web proof pages (TAK1) that HS serves in
-/// under a minute.  Pure predicate — no fresh-counter movement, no
-/// output impact.
+/// `EquationStore::simp` snapshots `self.subst` per iteration and
+/// probes every candidate against that same snapshot). The predicate does
+/// not advance the fresh counter.
 pub struct SubstNfChecker {
     maude: tamarin_term::maude_proc::MaudeHandle,
     /// O(1) `Arc` snapshot of `sys.nodes`, pinned at construction.
@@ -1966,7 +1659,7 @@ impl SubstNfChecker {
         &self,
         fsubst: &crate::tools::equation_store::LNSubst,
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
-    ) -> bool {
+    ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
         use tamarin_term::subst::apply_vterm;
         use tamarin_term::vterm::vars_vterm;
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node
@@ -1982,7 +1675,7 @@ impl SubstNfChecker {
             })
         };
         if base.is_empty() {
-            return false;
+            return Ok(false);
         }
         let mut applied = self.applied.borrow_mut();
         let stale = match applied.as_ref() {
@@ -2017,13 +1710,9 @@ impl SubstNfChecker {
                 continue;
             }
             let restricted = vfresh_subst.restrict(tvars);
-            // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs):
-            // a PURE uniform-shift rename of the range vars avoiding `tvars`
-            // (`rename (map snd l) \`evalFreshAvoiding\` tvars`).  It consumes
-            // NO fresh-counter state — the probe subst is local to this
-            // predicate.  Drawing real idxs from the shared counter here would
-            // advance it on every variant probed, shifting every later
-            // persisted mint above HS.
+            // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
+            // renames the range vars avoiding `tvars`. Its witnesses are
+            // private to this probe and draw nothing from any fresh supply.
             let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
             let t_prime = apply_vterm(&free_subst, t.clone());
             // Fast path: if subst doesn't change the term, it's still NF.
@@ -2034,20 +1723,19 @@ impl SubstNfChecker {
             // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
             // where `nf' = nfViaHaskell` (Norm.hs) — run with the
             // handle, as HS does: the st-rule arm needs Maude AC matching
-            // for rules whose LHS contains an Ac-/C-headed subterm (user
-            // `[AC]` cancellation equations; csf26-ac CRxor `splitEqs(2)`
-            // keeps 6 cases instead of HS's 2 without it).  This is still
+            // for rules whose LHS contains an Ac-/C-headed subterm, including
+            // user `[AC]` cancellation equations. This is
             // the STRUCTURAL check, NOT `maude.reduce(t) == t`.  The
             // distinction matters because Maude canonicalises AC operator
             // arguments (multiset / mult / xor / nat-plus), so
             // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
             // representations but both in NF.
-            let is_nf = tamarin_term::norm::is_normal_on_backend(&sig, &self.maude, &t_prime);
+            let is_nf = tamarin_term::norm::is_normal_on_backend(&sig, &self.maude, &t_prime)?;
             if !is_nf {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 }
 

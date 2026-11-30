@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tamarin_term::function_symbols::{CSym, FunSym};
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
-use tamarin_term::pretty::{pretty_lnterm, pretty_nterm};
+use tamarin_term::pretty::{pretty_lnterm, pretty_nterm, write_nterm_flat};
 use tamarin_term::term::{is_pair, Term};
 use tamarin_term::vterm::Lit;
 
@@ -95,17 +95,7 @@ pub fn apply_abbreviations_term(lookup: &dyn Fn(&LNTerm) -> Option<LNTerm>, t: &
 /// Apply abbreviation substitution to all terms of a fact.
 /// Mirror of `applyAbbreviationsFact`.
 pub fn apply_abbreviations_fact(lookup: &dyn Fn(&LNTerm) -> Option<LNTerm>, fa: &LNFact) -> LNFact {
-    let mut new_fa = fa.clone();
-    new_fa.terms = fa
-        .terms
-        .iter()
-        .map(|t| apply_abbreviations_term(lookup, t))
-        .collect();
-    // The `.terms` assignment changes frees (abbreviation vars replace
-    // subterms); refresh the cached bloom so no stale fingerprint escapes
-    // (display-only path, but keep the invariant honest).
-    new_fa.recompute_bloom();
-    new_fa
+    fa.map_ref(|term| apply_abbreviations_term(lookup, term))
 }
 
 // ---------------------------------------------------------------------
@@ -122,9 +112,11 @@ fn get_term_prefix(opts: &AbbreviationOptions, t: &LNTerm) -> String {
         Term::App(FunSym::List, _) => "LST".to_string(),
         Term::App(FunSym::Ac(op), _) => format!("{:?}", op),
     };
-    let mut out: String = raw.chars().filter(|c| c.is_ascii_alphabetic()).collect();
-    out.truncate(opts.prefix_length);
-    out.to_ascii_uppercase()
+    raw.chars()
+        .filter(|c| c.is_alphabetic())
+        .take(opts.prefix_length)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -174,12 +166,17 @@ fn abbreviate_term(
 /// "<name>"` byte string (verified against derived Show, e.g. a rule named
 /// `Se1` contributes the token `SE1`, a role `I` contributes `I`).  We
 /// therefore feed those user-controlled name/role tokens into `buf`
-/// (`dump_rule`) so an abbreviation never aliases one.  The only tokens we
-/// still omit are long constructor/field words (`ProtoInfo`,
-/// `ProtoRuleACInstInfo`, `RuleAttributes`, …) and small ints (`PremIdx`
-/// indices, `DestrRule` flags): none of those can match a generated name's
-/// `<<=prefix_length alpha letters><digits>` shape, so omitting them cannot
-/// change which abbreviation is chosen.
+/// (`dump_rule`) so an abbreviation never aliases one.
+///
+/// Two kinds of tokens still differ from HS.  The long constructor/field
+/// words (`ProtoInfo`, `ProtoRuleACInstInfo`, `RuleAttributes`, …) are
+/// omitted: none can match a generated name's `<<=prefix_length alpha
+/// letters><digits>` shape, so they cannot change which abbreviation is
+/// chosen.  The integers of `show repr` (fact arities, `PremIdx` indices,
+/// `DestrRule` flags) are omitted too.  An integer matches a generated name
+/// only when the prefix is empty, that is for a term without letters such as
+/// `'0123456789'`.  For such a term HS and this port can pick different
+/// numbers.
 fn collect_all_names(repr: &GraphRepr) -> BTreeSet<String> {
     let mut buf = String::new();
     for n in &repr.nodes {
@@ -274,11 +271,24 @@ fn dump_rule_info(buf: &mut String, info: &RuleInfo<ProtoRuleACInstInfo, IntrRul
     }
 }
 
+/// The fact's name and a space, then each term as `pretty_lnterm` spells it
+/// and a space.  The space after the name keeps the name a word of its own,
+/// as it is in HS `show repr` (`factTag = ProtoFact Linear "St" 1, …,
+/// factTerms = [se1]`).  Without it the name would run into the first word
+/// of a term that starts with a letter or digit, or into the name of the
+/// next fact if this one has no terms: `St(se1)` would read `STSE1` and hide
+/// the taken name `SE1`, and `S(e1)` would read as the name `SE1`.
+///
+/// The terms go through `write_nterm_flat`, which writes the text of
+/// `pretty_lnterm` without building and laying out a `Doc`: only the words
+/// matter here, and laying out every fact term of a large graph cost more
+/// than the rest of the graph together.
 fn dump_fact(buf: &mut String, fa: &LNFact) {
     use std::fmt::Write as _;
-    let _ = write!(buf, "{}", crate::fact::fact_tag_name(&fa.tag));
-    for t in fa.terms.iter() {
-        let _ = write!(buf, "{} ", pretty_lnterm(t));
+    let _ = write!(buf, "{} ", crate::fact::fact_tag_name(&fa.tag));
+    for t in fa.terms().iter() {
+        write_nterm_flat(buf, t);
+        buf.push(' ');
     }
 }
 
@@ -329,7 +339,7 @@ fn fact_terms(fa: &LNFact, out: &mut Vec<LNTerm>) {
     // Mirror `getFactTerms fact = filter (not . isPair) $ concatMap getSubTerms
     // $ factTerms fact`, where `getSubTerms t = t : ts` collects the term and
     // its IMMEDIATE arguments only (one level deep, not recursive).
-    for t in fa.terms.iter() {
+    for t in fa.terms().iter() {
         sub_terms_no_pair(t, out);
     }
 }
@@ -633,15 +643,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lookup_returns_first_field() {
-        let mut abbrevs = Abbreviations::new();
-        let t = f_app_no_eq(senc_sym(), vec![var("a", LSort::Msg), var("b", LSort::Msg)]);
-        let name = var("SE1", LSort::Msg);
-        abbrevs.insert(t.clone(), (name.clone(), t.clone()));
-        assert_eq!(lookup_abbreviation(&abbrevs, &t), Some(&name));
-    }
-
     // `orderAbbreviationsForJSON` sorts DESCENDING by rendered abbreviation
     // name and then topologically, so an abbreviation used inside another's
     // recursive expansion is listed first: the name sort alone would put
@@ -731,5 +732,103 @@ mod tests {
         let name = lookup_abbreviation(&abbrevs, &enc).expect("senc term should be abbreviated");
         // HS skips SE1 (taken by the rule name) and uses SE2.
         assert_eq!(name, &var("SE2", LSort::Msg));
+    }
+
+    // `collect_all_names` splits one buffer into words, so the text
+    // `dump_fact` writes decides the name set: the fact name and a space,
+    // then each term's `pretty_lnterm` spelling and a space.
+    #[test]
+    fn dump_fact_writes_the_pretty_lnterm_spelling() {
+        use crate::fact::{Fact, FactTag, Multiplicity};
+        use tamarin_term::function_symbols::{exp_sym, pair_sym};
+
+        let enc = f_app_no_eq(
+            senc_sym(),
+            vec![var("m", LSort::Msg), var("k", LSort::Fresh)],
+        );
+        let power = f_app_no_eq(
+            exp_sym(),
+            vec![var("g", LSort::Msg), var("x", LSort::Fresh)],
+        );
+        let pair = f_app_no_eq(pair_sym(), vec![enc.clone(), power.clone()]);
+        let dump = |terms: Vec<LNTerm>| {
+            let fa: LNFact = Fact::new(
+                FactTag::Proto(
+                    Multiplicity::Linear,
+                    tamarin_term::intern::intern_str("St"),
+                    terms.len(),
+                ),
+                terms,
+            );
+            let mut expected = crate::fact::fact_tag_name(&fa.tag);
+            expected.push(' ');
+            for t in fa.terms().iter() {
+                expected.push_str(&pretty_lnterm(t));
+                expected.push(' ');
+            }
+            let mut dumped = String::new();
+            dump_fact(&mut dumped, &fa);
+            assert_eq!(dumped, expected);
+            dumped
+        };
+        assert_eq!(dump(vec![]), "St ");
+        assert_eq!(dump(vec![enc.clone()]), "St senc(m, ~k) ");
+        assert_eq!(dump(vec![power.clone(), enc]), "St g^~x senc(m, ~k) ");
+        assert_eq!(dump(vec![pair, power]), "St <senc(m, ~k), g^~x> g^~x ");
+    }
+
+    // HS reads a fact's name and the words of its terms from separate places
+    // of `show repr`.  A fact name that ran into the word after it would hide
+    // a taken name from the check (`St(se1)` as `STSE1`) or invent one
+    // (`S(e1)` as `SE1`).  The names below are the ones HS picks.
+    #[test]
+    fn a_fact_name_is_a_word_of_its_own() {
+        use super::super::repr::{GNode, NodeType};
+        use crate::fact::{Fact, FactTag, Multiplicity};
+        use crate::rule::{ProtoRuleACInstInfo, Rule, RuleAttributes};
+        use tamarin_term::intern::intern_str;
+
+        // Long enough to be abbreviated, and in two facts of every graph.
+        let enc = f_app_no_eq(
+            senc_sym(),
+            vec![var("plaintext", LSort::Msg), var("key", LSort::Fresh)],
+        );
+        let fact = |name: &str, terms: Vec<LNTerm>| -> LNFact {
+            let tag = FactTag::Proto(Multiplicity::Linear, intern_str(name), terms.len());
+            Fact::new(tag, terms)
+        };
+        // The abbreviation of `enc` in a graph of one rule that concludes
+        // `Seen(enc)`, `Sent(enc)` and `others`.
+        let abbreviation = |others: Vec<LNFact>| -> String {
+            let mut conclusions = vec![
+                fact("Seen", vec![enc.clone()]),
+                fact("Sent", vec![enc.clone()]),
+            ];
+            conclusions.extend(others);
+            let info = RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(intern_str("Gen")),
+                attributes: RuleAttributes::default(),
+                loop_breakers: Vec::new(),
+            });
+            let mut repr = GraphRepr::new();
+            repr.nodes.push(GNode {
+                id: LVar::new("i", LSort::Node, 0),
+                ty: NodeType::System(Rule::new(info, Vec::new(), conclusions, Vec::new())),
+            });
+            let abbrevs = compute_abbreviations(&repr, &AbbreviationOptions::default());
+            let name = lookup_abbreviation(&abbrevs, &enc).expect("senc term is abbreviated");
+            pretty_lnterm(name)
+        };
+        let msg = |name: &str| var(name, LSort::Msg);
+
+        assert_eq!(abbreviation(vec![]), "SE1");
+        // The variable `se1` is taken, also where it follows a fact name.
+        assert_eq!(abbreviation(vec![fact("St", vec![msg("se1")])]), "SE2");
+        // The fact name `Se1` is taken, also in front of a message variable.
+        assert_eq!(abbreviation(vec![fact("Se1", vec![msg("m")])]), "SE2");
+        // Neither `S(e1)` nor `S()` followed by `E1(~k)` contains `SE1`.
+        assert_eq!(abbreviation(vec![fact("S", vec![msg("e1")])]), "SE1");
+        let after_s = fact("E1", vec![var("k", LSort::Fresh)]);
+        assert_eq!(abbreviation(vec![fact("S", vec![]), after_s]), "SE1");
     }
 }

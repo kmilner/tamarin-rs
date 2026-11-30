@@ -19,9 +19,9 @@
 //! call it once, after the SAPIC and accountability translations, so the
 //! rules SAPIC generated and the lemmas accountability appended are in
 //! scope.  Both paths hand it the file's live Maude handle when startup
-//! succeeds, which HS's `ruleVariantsReport` needs.  The web path falls back
-//! to `None` only when Maude is unavailable, and that one check then reports
-//! nothing.
+//! succeeds, which variant validation needs. Without Maude, static checks
+//! remain available, but explicit variant families cannot be validated and
+//! must not be admitted for later proof search.
 //!
 //! Every check reads the theory's items through `Theory::items`,
 //! [`Theory::rules`] and [`Theory::lemmas`], which hand them out in item
@@ -30,11 +30,14 @@
 
 use std::collections::BTreeSet;
 
+use tamarin_term::lterm::{LNTerm, LVar};
 use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::pretty::pretty_nterm;
 
 use crate::pretty_hpj::{self as hpj, Doc};
 use crate::rule::{pretty_proto_rule_name, ProtoRuleE};
 use crate::theory::Theory;
+use crate::tools::rule_variants::VariantsError;
 
 pub mod check_terms;
 pub mod equations;
@@ -43,6 +46,7 @@ pub mod formulas;
 pub mod lemmas;
 pub mod mult;
 pub mod rules;
+pub mod variants;
 
 // =============================================================================
 // Error type
@@ -59,8 +63,14 @@ pub struct WfError {
     /// Fully-formatted HS-style block for this entry.  When multiple
     /// `WfError`s share a topic the `format_wf_block` formatter
     /// concatenates the messages, separated by blank lines, beneath
-    /// the topic header (which is part of `message`).
+    /// the topic header (which is part of `message`).  Rendered at
+    /// HughesPJ's default style, the plain `render` that `addComment`
+    /// (TheoryObject.hs) applies.
     pub message: String,
+    /// Fatal batch errors render the same document with Console.renderDoc's
+    /// wider style. Keep its rendered text because Doc contains non-Send Rc
+    /// nodes, while reports are also stored in shared server state.
+    console_message: Option<String>,
 }
 
 impl WfError {
@@ -68,19 +78,45 @@ impl WfError {
         WfError {
             topic: topic.into(),
             message: message.into(),
+            console_message: None,
         }
     }
 
     /// A `WfError` whose body is a ready `Doc`, framed the way
-    /// `prettyWfErrorReport` frames a topic group: `text topic $-$ nest 2
-    /// body` (Wellformedness.hs), rendered into
+    /// `prettyWfErrorReport` frames a plain topic group:
+    /// `text topic $-$ nest 2 body`, rendered into
     /// [`WfError::message`].
     pub fn block(topic: impl Into<String>, body: Doc) -> Self {
         let topic = topic.into();
         let message = Doc::text(&topic)
             .above_g(body.nest(2))
-            .render_with(WF_LINE_LENGTH, WF_RIBBON);
-        WfError { topic, message }
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
+        WfError {
+            topic,
+            message,
+            console_message: None,
+        }
+    }
+
+    /// A block with an underlined heading, retaining the bare grouping topic.
+    /// Haskell opts into `underlineTopic` per check; accountability uses plain
+    /// headings and must not inherit the rule checks' formatting.
+    pub fn underlined_block(topic: impl Into<String>, body: Doc) -> Self {
+        let topic = topic.into();
+        let block = Doc::text(underline_topic(&topic)).above_g(body.nest(2));
+        let message = block
+            .clone()
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
+        let console_message = Some(block.render_with(hpj::LINE_LENGTH, hpj::RIBBON));
+        WfError {
+            topic,
+            message,
+            console_message,
+        }
+    }
+
+    pub(crate) fn console_message(&self) -> &str {
+        self.console_message.as_deref().unwrap_or(&self.message)
     }
 
     /// A `WfError` whose body is HS's `text info $-$ nest 2 (fsep $ punctuate
@@ -114,19 +150,14 @@ impl WfError {
         let message = Doc::text(info.into())
             .above_g(list.nest(2))
             .nest(2)
-            .render_with(WF_LINE_LENGTH, WF_RIBBON);
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
         WfError {
             topic: topic.into(),
             message,
+            console_message: None,
         }
     }
 }
-
-/// `lineLength` of the style HughesPJ's `render` uses, reached from HS through
-/// `addComment`'s `render` (TheoryObject.hs).
-const WF_LINE_LENGTH: usize = 100;
-/// `ribbonLen = round (100 / 1.5) = 67` for [`WF_LINE_LENGTH`].
-const WF_RIBBON: usize = 67;
 
 pub type WfReport = Vec<WfError>;
 
@@ -146,21 +177,36 @@ pub type WfReport = Vec<WfError>;
 /// the signature reads it off the theory (`get (sigpMaudeSig . thySignature)
 /// thy`, Wellformedness.hs), which is what `thy.signature` is here.
 ///
-/// `ruleVariantsReport` (HS position 6) and `acCoherenceReport` (appended
-/// after the list) are the checks that need the algebra backend, hence
-/// `maude`: the batch driver passes the handle it spawned for the file, and
-/// the web load path passes its load-time handle.
-pub fn check_wellformedness(thy: &Theory, maude: Option<&MaudeHandle>) -> WfReport {
+/// Variant checks need a live Maude process. Without it, theories declaring
+/// explicit families return an error, even if those families might be valid:
+/// missing validation must not become permission to use them after recovery.
+/// With a handle, call [`crate::tools::rule_variants::populate_rule_variants`]
+/// first: the no-variant check reads those cached computation results.
+/// `acCoherenceReport` (appended after the list) also asks the algebra
+/// backend, so it is absent without a handle.
+/// Frontends normally use [`crate::closed_theory::close_theory`],
+/// which owns that ordering and the subsequent fatal-error policy.
+pub fn check_wellformedness(
+    thy: &Theory,
+    maude: Option<&MaudeHandle>,
+) -> Result<WfReport, VariantsError> {
     // WF reports are plain text even when the interactive caller is building
     // an HTML document. Keep that invariant at the pass boundary so every
     // current and future sub-report is covered uniformly.
     let _plain = crate::pretty_hpj::HtmlDocGuard::disable();
+    let variants = match maude {
+        Some(maude) => variants::explicit_variants_report(thy, maude)?,
+        None if thy.rules().any(|r| !r.rule_ac.is_empty()) => {
+            return Err(VariantsError::MissingMaudeForExplicitVariants);
+        }
+        None => Vec::new(),
+    };
     let mut report = lemmas::check_if_lemmas_in_theory(thy);
     report.extend(rules::unbound_report(thy));
     report.extend(rules::fresh_names_report(thy));
     report.extend(rules::public_names_report(thy));
     report.extend(rules::rule_sorts_report(thy));
-    report.extend(rules::rule_variants_report(thy, maude));
+    report.extend(variants);
     report.extend(facts::fact_reports(thy));
     report.extend(formulas::formula_reports(thy));
     report.extend(lemmas::lemma_attribute_report(thy));
@@ -173,7 +219,7 @@ pub fn check_wellformedness(thy: &Theory, maude: Option<&MaudeHandle>) -> WfRepo
     if let Some(maude) = maude {
         report.extend(equations::ac_coherence_report(maude));
     }
-    report
+    Ok(report)
 }
 
 /// The ordered set of distinct topic strings present in `report`.
@@ -203,6 +249,30 @@ fn quote(s: &str) -> String {
     format!("`{}'", s)
 }
 
+/// HS `wrappedText = fsep . map text . words` (Wellformedness.hs).
+fn wrapped_text(s: &str) -> Doc {
+    hpj::fsep(s.split_whitespace().map(Doc::text).collect())
+}
+
+/// HS `prettyVarList = fsep . punctuate comma . map prettyLVar`
+/// (TheoryObject.hs), whose `prettyLVar = text . show` (LTerm.hs) makes
+/// each cell a leaf.
+fn pretty_var_list(vars: &[LVar]) -> Doc {
+    hpj::fsep(hpj::punctuate(
+        Doc::char(','),
+        vars.iter().map(|v| Doc::text(v.to_string())).collect(),
+    ))
+}
+
+/// HS `prettyLNTermList = fsep . punctuate comma . map prettyLNTerm`
+/// (Wellformedness.hs).
+fn pretty_lnterm_list(ts: &[LNTerm]) -> Doc {
+    hpj::fsep(hpj::punctuate(
+        Doc::char(','),
+        ts.iter().map(pretty_nterm).collect(),
+    ))
+}
+
 /// Build an HS `underlineTopic` block: `"<title>\n<====>\n"` where the
 /// underline matches the title length exactly (counting any trailing
 /// space).  Mirrors `underlineTopic` in `Theory.Tools.Wellformedness`.
@@ -224,4 +294,18 @@ pub fn underline_topic(title: &str) -> String {
 /// so a 1-of-10+ list prints ` 1.`…`10.`.
 fn numbered_index_width(count: usize) -> usize {
     count.to_string().len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_heading_style_is_explicit() {
+        let plain = WfError::block("Topic", Doc::text("body"));
+        let underlined = WfError::underlined_block("Topic", Doc::text("body"));
+        assert_eq!(plain.topic, underlined.topic);
+        assert_eq!(plain.message, "Topic\n  body");
+        assert_eq!(underlined.message, "Topic\n=====\n\n  body");
+    }
 }

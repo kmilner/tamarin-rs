@@ -3,30 +3,45 @@
 
 //! HughesPJ-faithful pretty-printer Doc engine.
 //!
-//! Port of the layout algorithm from
-//! `Text.PrettyPrint.HughesPJ` (pretty-1.1.3.6) — the non-annotated
-//! module used in production (HS `Text/PrettyPrint/Class.hs`).
+//! Port of `Text.PrettyPrint.HughesPJ` (pretty-1.1.3.6) — the non-annotated
+//! module used in production (HS `Text/PrettyPrint/Class.hs`), whose
+//! definitions live in `Text/PrettyPrint/Annotated/HughesPJ.hs`.
 //!
-//! The HS `Doc` is reduced to an RDoc with five constructors —
-//! `Empty`, `NilAbove`, `TextBeside`, `Nest`, `Union`, plus the
-//! failure constructor `NoDoc`.  Combinators (`<>`, `<+>`, `$$`, `$+$`,
-//! `sep`, `cat`, `fsep`, `fcat`, `nest`) build a `Doc`; `render` walks
-//! the doc using HughesPJ's `best` / `get` / `get1` choosing between
-//! Union alternatives via `nicest1` /`fits`.  We track per-line `w`
-//! shrinkage at each `NilAbove` (HS `get1` in pretty-1.1.3.6:
-//! `get1 w sl (NilAbove p) = nilAbove_ (get (w - sl) p)`).
+//! The library's complexity depends on lazy evaluation: each combinator
+//! returns one constructor and leaves the rest of the document unevaluated,
+//! and `best` evaluates only the first line of each layout alternative it
+//! considers.  The port therefore runs on a small call-by-need runtime:
+//!
+//! * `thunk.rs`: [`Doc`] as a memoised thunk, the weak-head evaluator, and an
+//!   iterative `Drop`;
+//! * `reduce.rs`: the HughesPJ equations (`reduceDoc`, `beside`, `above`,
+//!   `aboveNest`, `sep1`, `fill1`, …), one match arm per equation;
+//! * `layout.rs`: `best`, `nicest1`, `fits`, and the PageMode and OneLineMode
+//!   printers.
+//!
+//! This file is the public API: the combinators, rendering, and the
+//! HtmlDoc/highlight layer.  No combinator evaluates anything.  Each
+//! allocates one suspended thunk, and a list combinator one list cell per
+//! item as well, so a combinator costs O(1) for each document it is given.
+//! Rendering evaluates each part of a document at most once, and each layout
+//! decision looks at no more than a ribbon's width of output, as in HS.  No
+//! native recursion grows with the size of a document.
 //!
 //! Defaults: `lineWidth = 110` (HS src/Main/Console.hs), threaded into
 //! HughesPJ's `lineLength` field, `ribbonsPerLine = 1.5` (HS HughesPJ.hs),
-//! giving `ribbon = round(110/1.5) = 73` (HS HughesPJ.hs).
-//!
-//! Subset choice: we omit `Above`/`Beside` lazy constructors and the
-//! `g` (with-space) tracking around fillNB's special "Empty after
-//! Nest" handling — our concrete callers always emit explicit
-//! `TextBeside " "` between items.  We also omit annotations
-//! (`AnnotStart`/`AnnotEnd`) — text output only.
+//! giving `ribbon = round(110/1.5) = 73` (HS HughesPJ.hs).  Annotations
+//! (`AnnotStart`/`AnnotEnd`) are not ported: the output is text only.
+
+mod layout;
+mod reduce;
+mod thunk;
+
+pub use thunk::Doc;
 
 use std::rc::Rc;
+
+use reduce::{lazy, Susp};
+use thunk::{whnf, DocList, Head, Txt};
 
 // HS `flushRight` (`Extension/Prelude.hs`): left-pad with spaces to a
 // given character width, no truncation.
@@ -41,25 +56,9 @@ pub const RIBBON: usize = 73;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Process-wide DISPLAY width used by the bare [`Doc::render`] path.
-///
-/// The two output modes render at different widths in HS, and it is a
-/// property of the whole process (you invoke either `--prove` OR
-/// `interactive`, never both in one process):
-///   - the CLI (`--prove`) renders at the *console* width
-///     `LINE_LENGTH`/`RIBBON` = 110/73 (`src/Main/Console.hs`
-///     `renderDoc`);
-///   - the interactive web server renders every HTTP response at HS's
-///     *web* width 100/67 — HughesPJ's default `style` used by `render`
-///     (`getTheorySourceR` = `render . prettyClosedTheory`,
-///     `src/Web/Handler.hs`) and by `renderHtmlDoc`
-///     (`Text/PrettyPrint/Html.hs`).
-///
-/// Defaults to 110/73 so the CLI path is unchanged; the server calls
-/// [`set_display_width`] once at startup, before any rendering.  This is
-/// presentation-only — it can never affect proof search or verdicts —
-/// and the explicit `render_with`/`render_at` widths (WF/oracle/goal
-/// rendering) are unaffected.
+/// Width of the bare [`Doc::render`]: the console's 110/73 for the CLI
+/// (`src/Main/Console.hs`), or HughesPJ's default 100/67, which the
+/// interactive server installs once at startup (HS web `render`).
 static DISPLAY_LINE_LENGTH: AtomicUsize = AtomicUsize::new(LINE_LENGTH);
 static DISPLAY_RIBBON: AtomicUsize = AtomicUsize::new(RIBBON);
 
@@ -90,61 +89,6 @@ pub fn set_display_width(line_length: usize, ribbon: usize) {
 }
 
 thread_local! {
-    /// When set, [`Doc::text`]/[`Doc::char`] measure each token's *fill* width
-    /// as its HTML-entity-escaped column count instead of its visible column
-    /// count.  This mirrors HS's web render path, which builds every document
-    /// through the `HtmlDoc Doc` transformer: its `Document (HtmlDoc d)`
-    /// instance (`Text/PrettyPrint/Html.hs`) runs `escapeHtmlEntities`
-    /// on every `text`/`char` token BEFORE the HughesPJ fill measures it, so a
-    /// `<`/`>` costs 4 columns (`&lt;`/`&gt;`) and a `'` costs 5 (`&#39;`) when
-    /// deciding line breaks.  The interactive server escapes AFTER rendering
-    /// (`html_escape`), so without matching this accounting its `fsep`/`fcat`
-    /// wraps a pair-tuple `<…>` at a different column than HS (a space
-    /// appears/disappears before a tuple's closing `>`).
-    ///
-    /// This is presentation-only: it never affects proof search or verdicts,
-    /// and it is scoped (via [`HtmlEntityWidthGuard`]) to the web
-    /// constraint-system pane only, so the `--prove` byte-identity corpus is
-    /// untouched (the flag defaults to `false`).
-    static HTML_ENTITY_WIDTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Column width of `s` after HTML-entity escaping, matching HS
-/// `escapeHtmlEntities` (`Text/PrettyPrint/Html.hs`) and the server's
-/// `html_escape`: `<`/`>` → `&lt;`/`&gt;` (4), `&` → `&amp;` (5), `'` →
-/// `&#39;` (5), `"` → `&quot;` (6); every other codepoint counts as 1 column.
-fn html_entity_col_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| match c {
-            '<' | '>' => 4,
-            '&' | '\'' => 5,
-            '"' => 6,
-            _ => 1,
-        })
-        .sum()
-}
-
-/// RAII guard enabling HTML-entity fill-width accounting on the current thread
-/// until dropped (see [`HTML_ENTITY_WIDTH`]).  Restores the previous value on
-/// drop, so nested/re-entrant use is safe.
-#[must_use = "dropping this guard immediately ends the scope it protects"]
-pub struct HtmlEntityWidthGuard(bool);
-
-impl HtmlEntityWidthGuard {
-    /// Enable entity-width accounting for the current thread; the previous
-    /// value is restored when the returned guard is dropped.
-    pub fn enable() -> Self {
-        HtmlEntityWidthGuard(HTML_ENTITY_WIDTH.with(|c| c.replace(true)))
-    }
-}
-
-impl Drop for HtmlEntityWidthGuard {
-    fn drop(&mut self) {
-        HTML_ENTITY_WIDTH.with(|c| c.set(self.0));
-    }
-}
-
-thread_local! {
     /// The full "HtmlDoc" render mode: a faithful port of HS building every
     /// web pane through the `HtmlDoc Doc` transformer (`Text/PrettyPrint/Html.hs`).
     /// When enabled:
@@ -152,8 +96,7 @@ thread_local! {
     ///     BEFORE it enters the layout, exactly as the `Document (HtmlDoc d)`
     ///     instance (`Html.hs`) — so the stored bytes are already escaped
     ///     and the HughesPJ fill measures each token at its escaped-entity width
-    ///     (`<`/`>` = 4, `&`/`'` = 5, `"` = 6).  This is a superset of the
-    ///     width-only [`HtmlEntityWidthGuard`].
+    ///     (`<`/`>` = 4, `&`/`'` = 5, `"` = 6).
     ///   * the highlight combinators ([`keyword`]/[`operator`]/[`comment`] via
     ///     [`Doc::highlight`]) wrap their argument in a `<span class="hl_*">…</span>`
     ///     emitted as ZERO-WIDTH text (HS `withTag`, `Html.hs`,
@@ -196,134 +139,46 @@ impl Drop for HtmlDocGuard {
 }
 
 /// Whether the full HtmlDoc render mode is active on this thread.
+///
+/// Read only while documents are built, never while one is evaluated:
+/// evaluation is deferred until rendering, possibly outside the
+/// `HtmlDocGuard` scope the document was built in.
 #[inline]
 pub fn html_mode() -> bool {
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        !thunk::evaluating(),
+        "pretty_hpj: html_mode() read while a document is evaluated; evaluation must be pure"
+    );
     HTML_MODE.with(|c| c.get())
 }
 
 /// HS `escapeHtmlEntities` (`Text/PrettyPrint/Html.hs`, copied there
 /// from blaze-html) — escape the five HTML metacharacters in the exact HS
 /// order/mapping so escaped column widths and output bytes match.
-pub use crate::pretty_html::escape_html_entities;
-
-/// The fill width of a text run `s`: its visible column count, or — under an
-/// active [`HtmlEntityWidthGuard`] or [`HtmlDocGuard`] — its HTML-entity-escaped
-/// column count.
-#[inline]
-fn fill_width(s: &str) -> usize {
-    if HTML_MODE.with(|c| c.get()) || HTML_ENTITY_WIDTH.with(|c| c.get()) {
-        html_entity_col_width(s)
-    } else {
-        s.chars().count()
-    }
-}
-
-// ============================================================================
-// Doc tree
-// ============================================================================
-
-/// HS `Doc` from `pretty-1.1.3.6/Text/PrettyPrint/HughesPJ.hs` (the
-/// non-annotated module used in production, HS `Text/PrettyPrint/Class.hs`)
-/// — minus the `Above`/`Beside` lazy constructors (we eagerly reduce on
-/// build).
-#[derive(Clone)]
-pub enum Doc {
-    /// Empty doc, length 0.
-    Empty,
-    /// `NilAbove p` — emit a newline, then `p` on the next line.
-    NilAbove(Rc<Doc>),
-    /// `TextBeside s p` — emit `s` (a text run of `width` cols) then
-    /// continue with `p` on the same line.  `width` is decoupled from
-    /// `s.len()` to support multi-byte chars (e.g. `∧` = 1 col).
-    TextBeside(Rc<str>, usize, Rc<Doc>),
-    /// `Nest n p` — add `n` to the current indent for the rest of `p`.
-    Nest(isize, Rc<Doc>),
-    /// `Union p q` — try `p` first; if it doesn't fit, use `q`.
-    Union(Rc<Doc>, Rc<Doc>),
-    /// Lazy variant of `Union`: the left (flat) branch `p` is materialised,
-    /// but the right branch is a memoised thunk forced only when `p` does
-    /// not fit.  HughesPJ relies on Haskell's laziness so that the `q`
-    /// branch of a `Union` (which, in `fill1`/`fillNBE`/`sep1`, recursively
-    /// re-lays the remaining items) is never built unless a line actually
-    /// breaks there.  An eager Rust port materialises both branches at
-    /// construction time, making the reduced tree O(2^depth) for deeply
-    /// nested terms (e.g. TLS `Out( <senc(<..>, h(<..>)), ..> )`).  This
-    /// thunk restores HS's laziness: construction stays linear, and only
-    /// the layout path that is actually chosen forces its right branches.
-    LazyUnion(Rc<Doc>, Rc<LazyRight>),
-    /// Deferred reduction continuation: a memoised thunk holding the
-    /// `get`/`get1` reduction of some sub-doc.  `get`/`get1` wrap each
-    /// recursive position in a `Deferred` so that — exactly as in HS's
-    /// call-by-need `best` — the reduced doc past the first line break is
-    /// NOT built until `fits` (which stops at the first `NilAbove`) or
-    /// `lay` actually walks into it.  This is what keeps reduction linear
-    /// in the output size instead of eagerly materialising every layout
-    /// alternative (the 56 s / 64 GB blowup on `arpki`'s `ILS_Reg_ILS`).
-    Deferred(Rc<LazyRight>),
-    /// `NoDoc` — failure marker (only appears inside reduced Unions).
-    NoDoc,
-}
-
-/// Memoised thunk for the right branch of a `LazyUnion`.
-pub struct LazyRight {
-    thunk: std::cell::RefCell<Option<Box<dyn FnOnce() -> Doc>>>,
-    value: std::cell::RefCell<Option<Rc<Doc>>>,
-}
-
-impl LazyRight {
-    fn new(f: impl FnOnce() -> Doc + 'static) -> Rc<LazyRight> {
-        Rc::new(LazyRight {
-            thunk: std::cell::RefCell::new(Some(Box::new(f))),
-            value: std::cell::RefCell::new(None),
-        })
-    }
-    /// Force the thunk, memoising the result.
-    fn force(&self) -> Rc<Doc> {
-        if let Some(v) = self.value.borrow().as_ref() {
-            return v.clone();
+pub fn escape_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            x => out.push(x),
         }
-        let f = self
-            .thunk
-            .borrow_mut()
-            .take()
-            .expect("LazyRight forced while already forcing (cycle)");
-        let d = Rc::new(f());
-        *self.value.borrow_mut() = Some(d.clone());
-        d
     }
+    out
 }
 
-// `LazyRight` deliberately does NOT implement `Clone`.  It is only ever
-// shared via `Rc<LazyRight>` inside `Doc`, and `#[derive(Clone)] for Doc`
-// only requires the *fields* (`Rc<LazyRight>`) to be `Clone`, which they
-// always are — the `Rc` clone bumps the refcount without touching the inner
-// thunk.  Omitting the impl turns any stray direct deep-clone of a
-// `LazyRight` value into a compile error rather than a runtime panic.
-
-// There is deliberately no whole-`Doc` `force()` helper: forcing a
-// `LazyUnion`'s right branch eagerly runs the deferred `aboveNest`/`fill`
-// reconstruction even for layouts that never break, degenerating
-// reduction to O(n²) on large docs.  Every consumer must force the
-// memoised thunk only on the path that actually needs it, matching HS's
-// call-by-need `best`.
-
-/// Wrap a `get`/`get1` reduction step as a memoised `Deferred` node, so
-/// it is only run when `fits`/`lay` walks into it.
-fn defer(f: impl FnOnce() -> Doc + 'static) -> Doc {
-    Doc::Deferred(LazyRight::new(f))
-}
-
-/// HS `mkUnion` with a lazy right branch.
-fn lazy_union(p: Doc, q: impl FnOnce() -> Doc + 'static) -> Doc {
-    if matches!(p, Doc::Empty) {
-        return Doc::Empty;
-    }
-    Doc::LazyUnion(rc(p), LazyRight::new(q))
-}
+// ============================================================================
+// Documents
+// ============================================================================
 
 impl Doc {
+    /// HS `empty`.
     pub fn empty() -> Doc {
-        Doc::Empty
+        Doc::shared_empty()
     }
 
     /// `text s` with `width = s.chars().count()` — the number of
@@ -342,8 +197,7 @@ impl Doc {
             let w = esc.chars().count();
             Doc::text_w(&esc, w)
         } else {
-            let w = fill_width(s);
-            Doc::text_w(s, w)
+            Doc::text_w(s, s.chars().count())
         }
     }
 
@@ -351,73 +205,98 @@ impl Doc {
     /// match the rendered column count (e.g. zero-width markers).
     pub fn text_w(s: &str, width: usize) -> Doc {
         if s.is_empty() && width == 0 {
-            Doc::Empty
+            Doc::empty()
         } else {
-            Doc::TextBeside(Rc::from(s), width, Rc::new(Doc::Empty))
+            Doc::value(Head::TextBeside(
+                Txt {
+                    s: Rc::from(s),
+                    w: width,
+                },
+                Doc::empty(),
+            ))
         }
     }
 
     /// `text s` for a run that may be EMPTY.  Unlike [`Doc::text`], `""`
-    /// stays a zero-width text run instead of collapsing to `Doc::Empty`,
-    /// which is what HughesPJ's `text ""` is: `nilBeside` (ported below as
-    /// `nil_beside`) drops a `<+>` separator only for `Empty`, so
-    /// `d <+> text ""` keeps its space while `d <+> empty` does not.  Use
-    /// this at any port of a `d <+> text s` chain over a possibly-absent `s`.
+    /// stays a zero-width text run instead of collapsing to `empty`, which
+    /// is what HughesPJ's `text ""` is: `nilBeside` drops a `<+>` separator
+    /// only for `Empty`, so `d <+> text ""` keeps its space while
+    /// `d <+> empty` does not.  Use this at any port of a `d <+> text s`
+    /// chain over a possibly-absent `s`.
     pub fn text_hs<S: AsRef<str>>(s: S) -> Doc {
         let s = s.as_ref();
         if s.is_empty() {
-            Doc::TextBeside(Rc::from(""), 0, Rc::new(Doc::Empty))
+            Doc::value(Head::TextBeside(
+                Txt {
+                    s: Rc::from(""),
+                    w: 0,
+                },
+                Doc::empty(),
+            ))
         } else {
             Doc::text(s)
         }
     }
 
+    /// HS `char c = text [c]`, also under `HtmlDoc` (`Html.hs`).
     pub fn char(c: char) -> Doc {
-        let mut buf = [0u8; 4];
-        let s = c.encode_utf8(&mut buf);
-        // HS `Document (HtmlDoc d)` (`Html.hs`): `char = HtmlDoc . text .
-        // escapeHtmlEntities . return`.  Escape in HtmlDoc mode (a bare `<`
-        // becomes `&lt;`, width 4); plain mode is unchanged.
-        if html_mode() {
-            let esc = escape_html_entities(s);
-            let w = esc.chars().count();
-            Doc::text_w(&esc, w)
-        } else {
-            let w = fill_width(s);
-            Doc::text_w(s, w)
-        }
+        Doc::text(c.encode_utf8(&mut [0u8; 4]))
     }
 
-    /// HS `<>` (beside without space).
+    /// HS `<>`: `beside_ p False q`.
     pub fn beside(self, other: Doc) -> Doc {
-        beside_text(self, other)
+        lazy(Susp::BesideSmart {
+            p: self,
+            g: false,
+            q: other,
+            checked_q: false,
+        })
     }
 
-    /// HS `<+>` (beside with one space).
+    /// HS `<+>`: `beside_ p True q` (beside with one space, unless either
+    /// side is `empty`).
     pub fn beside_sp(self, other: Doc) -> Doc {
-        if matches!(self, Doc::Empty) {
-            return other;
-        }
-        if matches!(other, Doc::Empty) {
-            return self;
-        }
-        self.beside(Doc::char(' ')).beside(other)
+        lazy(Susp::BesideSmart {
+            p: self,
+            g: true,
+            q: other,
+            checked_q: false,
+        })
     }
 
-    /// HS `$$` (above, no overlap-guard).  Concretely: emit self, then
-    /// `NilAbove` (line break), then other.
+    /// HS `$$`: `above_ p False q` (above, overlapping a short last line of
+    /// `self` with an indented first line of `other`).
     pub fn above(self, other: Doc) -> Doc {
-        above_g(self, false, other)
+        lazy(Susp::AboveSmart {
+            p: self,
+            g: false,
+            q: other,
+            checked_q: false,
+        })
     }
 
-    /// HS `$+$` (above with single-line padding between).
+    /// HS `$+$`: `above_ p True q` (above, never overlapping).
     pub fn above_g(self, other: Doc) -> Doc {
-        above_g(self, true, other)
+        lazy(Susp::AboveSmart {
+            p: self,
+            g: true,
+            q: other,
+            checked_q: false,
+        })
     }
 
-    /// HS `nest n p`.
+    /// HS `nest k p = mkNest k (reduceDoc p)`.
     pub fn nest(self, n: isize) -> Doc {
-        mk_nest(n, reduce_doc(self))
+        lazy(Susp::MkNest {
+            k: n,
+            p: lazy(Susp::Reduce(self)),
+        })
+    }
+
+    /// HS `isEmpty`: whether this document is `empty`.  Evaluates only its
+    /// head constructor.
+    pub fn is_empty(&self) -> bool {
+        matches!(whnf(self), Head::Empty)
     }
 
     /// Render at the process-wide display width (see
@@ -430,12 +309,12 @@ impl Doc {
         )
     }
 
+    /// HS `renderStyle` in PageMode at line length `line_length` and ribbon
+    /// `ribbon`: `display` of `best lineLength ribbon (reduceDoc doc)`.
     pub fn render_with(self, line_length: usize, ribbon: usize) -> String {
-        let reduced = reduce_doc(self);
-        let r = ribbon as isize;
-        let best = get_doc(line_length as isize, r, &reduced);
         let mut out = String::new();
-        lay(0, &best, &mut out);
+        let best = layout::best(line_length as isize, ribbon as isize, self);
+        layout::lay(0, best, &mut out, true);
         out
     }
 
@@ -445,13 +324,12 @@ impl Doc {
     /// The returned string is the Doc's rendering with continuation
     /// lines indented to start at column 0 (caller must pad as needed).
     pub fn render_at(self, line_length: usize, ribbon: usize, sl_initial: usize) -> String {
-        let reduced = reduce_doc(self);
-        let r = ribbon as isize;
-        let best = get1(line_length as isize, r, sl_initial as isize, reduced);
         let mut out = String::new();
-        // sl_initial doesn't appear in `out` (it's just budget bookkeeping);
+        let sl = sl_initial as isize;
+        let best = layout::best_at(line_length as isize, ribbon as isize, sl, self);
+        // `sl_initial` doesn't appear in `out` (it's just budget bookkeeping);
         // continuation lines come from `lay`'s nest tracking.
-        lay2(sl_initial as isize, &best, &mut out);
+        layout::lay(sl, best, &mut out, false);
         out
     }
 
@@ -464,28 +342,9 @@ impl Doc {
     /// exactly ONE space.  Used by HS `System/Dot.hs`'s `oneLineRender`
     /// to measure each record field's used width for `renderBalanced`.
     pub fn one_line_render(&self) -> String {
-        // Iterative for the same stack-depth reason as `lay_loop`.
         let mut out = String::new();
-        let mut cur: Doc = self.clone();
-        loop {
-            cur = match cur {
-                Doc::Empty => return out,
-                Doc::NoDoc => panic!("one_line_render: NoDoc"),
-                Doc::NilAbove(p) => {
-                    out.push(' ');
-                    (*p).clone()
-                }
-                Doc::TextBeside(s, _w, p) => {
-                    out.push_str(&s);
-                    (*p).clone()
-                }
-                Doc::Nest(_, p) => (*p).clone(),
-                // `easyDisplay`'s chooser for OneLineMode is `\_ y -> y`.
-                Doc::Union(_, q) => (*q).clone(),
-                Doc::LazyUnion(_, r) => (*r.force()).clone(),
-                Doc::Deferred(c) => (*c.force()).clone(),
-            };
-        }
+        layout::one_line(self.clone(), &mut out);
+        out
     }
 }
 
@@ -613,6 +472,11 @@ pub fn parens(d: Doc) -> Doc {
     Doc::char('(').beside(d).beside(Doc::char(')'))
 }
 
+/// HS `doubleQuotes p = char '"' <> p <> char '"'` (`Text/PrettyPrint/Class.hs`).
+pub fn double_quotes(d: Doc) -> Doc {
+    Doc::text("\"").beside(d).beside(Doc::text("\""))
+}
+
 // -- Postprocessing (HS Html.hs) --------------------------------------
 
 /// HS `postprocessHtmlDoc = unlines . map (addBreak . indent) . lines`
@@ -653,250 +517,31 @@ pub fn postprocess_html(s: &str) -> String {
 }
 
 // ============================================================================
-// Smart constructors (internal)
-// ============================================================================
-
-fn rc(d: Doc) -> Rc<Doc> {
-    Rc::new(d)
-}
-
-/// HS `nilAbove_`.
-fn nil_above_(d: Doc) -> Doc {
-    Doc::NilAbove(rc(d))
-}
-
-/// HS `textBeside_ s p`.
-fn text_beside_(s: Rc<str>, w: usize, p: Doc) -> Doc {
-    Doc::TextBeside(s, w, rc(p))
-}
-
-/// HS `nest_ k p`.
-fn nest_(k: isize, p: Doc) -> Doc {
-    Doc::Nest(k, rc(p))
-}
-
-/// HS `union_ p q`.
-fn union_(p: Doc, q: Doc) -> Doc {
-    Doc::Union(rc(p), rc(q))
-}
-
-/// HS `mkUnion`: drop union if left is Empty.
-fn mk_union(p: Doc, q: Doc) -> Doc {
-    if matches!(p, Doc::Empty) {
-        Doc::Empty
-    } else {
-        union_(p, q)
-    }
-}
-
-/// HS `mkNest`.
-fn mk_nest(k: isize, p: Doc) -> Doc {
-    match p {
-        Doc::Nest(k1, inner) => mk_nest(k + k1, (*inner).clone()),
-        Doc::NoDoc => Doc::NoDoc,
-        Doc::Empty => Doc::Empty,
-        _ if k == 0 => p,
-        _ => nest_(k, p),
-    }
-}
-
-/// HS `elideNest`.
-fn elide_nest(d: Doc) -> Doc {
-    match d {
-        Doc::Nest(_, inner) => (*inner).clone(),
-        other => other,
-    }
-}
-
-/// HS `reduceDoc` — our Doc has no `Above`/`Beside` lazy nodes so
-/// reduceDoc is the identity.  Kept for parity.
-fn reduce_doc(d: Doc) -> Doc {
-    d
-}
-
-// ============================================================================
-// Beside (HS `beside` — eager, RDoc->RDoc)
-// ============================================================================
-
-/// HS `beside p g q`.  Concats `p` followed by `q` (with optional space
-/// `g` = True for `<+>`).  We eagerly walk and avoid storing lazy
-/// `Beside` nodes.
-fn beside_text(p: Doc, q: Doc) -> Doc {
-    let q = reduce_doc(q);
-    beside_inner(reduce_doc(p), false, q)
-}
-
-fn beside_inner(p: Doc, g: bool, q: Doc) -> Doc {
-    match p {
-        // HS `beside NoDoc _ _ = NoDoc`.
-        Doc::NoDoc => Doc::NoDoc,
-        // HS `beside Empty _ q = q`.
-        Doc::Empty => q,
-        // HS `beside (Nest k p) g q = nest_ k $! beside p g q`.
-        Doc::Nest(k, inner) => nest_(k, beside_inner((*inner).clone(), g, q)),
-        // HS `beside (p1 Union p2) g q = beside p1 g q union beside p2 g q`.
-        // CRITICAL: HS's `union` is lazy in its right argument (a GHC thunk),
-        // and `best`/`fits` only forces the right branch when the left fails to
-        // fit.  Distributing `beside` over BOTH branches eagerly duplicates `q`
-        // into each branch at CONSTRUCTION time; for a doc with nested `sep`s
-        // (e.g. a large conjunction `A & B & C & …`) that builds a 2^depth tree
-        // before reduction even starts, OOMing the renderer.  Mirror HS by
-        // deferring the right branch exactly as the `LazyUnion` arm below does.
-        Doc::Union(a, b) => {
-            let q2 = q.clone();
-            lazy_union(beside_inner((*a).clone(), g, q), move || {
-                beside_inner((*b).clone(), g, q2)
-            })
-        }
-        // Lazy distribution of `beside` over a LazyUnion (keep right lazy).
-        Doc::LazyUnion(a, r) => {
-            let q2 = q.clone();
-            lazy_union(beside_inner((*a).clone(), g, q), move || {
-                beside_inner((*r.force()).clone(), g, q2)
-            })
-        }
-        // HS `beside (NilAbove p) g q = nilAbove_ $! beside p g q`.
-        Doc::NilAbove(p1) => nil_above_(beside_inner((*p1).clone(), g, q)),
-        // HS `beside (TextBeside t p) g q = TextBeside t rest
-        //       where rest = case p of { Empty -> nilBeside g q
-        //                               ; _     -> beside p g q }`.
-        // CRITICAL: when the inner doc ends (rest = Empty), HS routes the
-        // tail `q` through `nilBeside g`, which ELIDES q's leading `Nest`
-        // (`nilBeside g (Nest _ p) = nilBeside g p`).  Recursing through
-        // `beside_inner(Empty, g, q)` instead would RETAIN that leading
-        // Nest, shifting later wrap columns by the nest amount (the NSPK3
-        // GGuarded inner-sep drift).
-        Doc::TextBeside(s, w, rest) => {
-            let rest_inner = match &*rest {
-                Doc::Empty => nil_beside(g, q),
-                _ => beside_inner((*rest).clone(), g, q),
-            };
-            text_beside_(s, w, rest_inner)
-        }
-        // `Deferred` is produced only by `get`/`get1` during reduction,
-        // never by the construction combinators that feed `beside`.
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
-    }
-}
-
-// ============================================================================
-// Above (HS `above`)
-// ============================================================================
-
-fn above_g(p: Doc, g: bool, q: Doc) -> Doc {
-    if matches!(p, Doc::Empty) {
-        return q;
-    }
-    if matches!(q, Doc::Empty) {
-        return p;
-    }
-    let p = reduce_doc(p);
-    let q = reduce_doc(q);
-    above_nest(p, g, 0, q)
-}
-
-/// HS `aboveNest` — combine `p $$ nest k q`.  The boolean `g` carries
-/// the `$+$` flag (insert single-space line filler when one side is
-/// effectively empty).
-fn above_nest(p: Doc, g: bool, k: isize, q: Doc) -> Doc {
-    match p {
-        Doc::NoDoc => Doc::NoDoc,
-        // HS `aboveNest (p Union q) g k r = aboveNest p g k r `union_`
-        // aboveNest q g k r` (pretty-1.1.3.6 HughesPJ.hs).  CRITICAL:
-        // under GHC's call-by-need both distributed branches are thunks —
-        // `best`/`fits` forces the right one only when the left overflows.
-        // Distributing eagerly into BOTH branches rebuilds `q` under every
-        // Union alternative at construction time; for a union-rich doc (a
-        // vcat of 18 ∃-substs over bilinear eCK terms, each a nest of
-        // sep/fsep unions) that is O(2^depth) — an 8 GB web OOM on the
-        // source-cases page (Chen_Kudla `Init_2`).  Mirror HS's
-        // laziness exactly as `beside_inner`'s Union arm does: keep the
-        // right branch a memoised thunk.
-        Doc::Union(p1, p2) => {
-            let q2 = q.clone();
-            lazy_union(above_nest((*p1).clone(), g, k, q), move || {
-                above_nest((*p2).clone(), g, k, q2)
-            })
-        }
-        // Lazy distribution: keep the right branch a thunk.
-        Doc::LazyUnion(p1, r) => {
-            let q2 = q.clone();
-            lazy_union(above_nest((*p1).clone(), g, k, q), move || {
-                above_nest((*r.force()).clone(), g, k, q2)
-            })
-        }
-        Doc::Empty => mk_nest(k, q),
-        Doc::Nest(k1, inner) => nest_(k1, above_nest((*inner).clone(), g, k - k1, q)),
-        Doc::NilAbove(p1) => nil_above_(above_nest((*p1).clone(), g, k, q)),
-        Doc::TextBeside(s, w, rest) => {
-            let k1 = k - w as isize;
-            let rest_inner: Doc = (*rest).clone();
-            let rest_q = match rest_inner {
-                Doc::Empty => nil_above_nest(g, k1, q),
-                other => above_nest(other, g, k1, q),
-            };
-            text_beside_(s, w, rest_q)
-        }
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
-    }
-}
-
-/// HS `nilAboveNest`.
-fn nil_above_nest(g: bool, k: isize, q: Doc) -> Doc {
-    match q {
-        Doc::Empty => Doc::Empty,
-        Doc::Nest(k1, inner) => nil_above_nest(g, k + k1, (*inner).clone()),
-        Doc::LazyUnion(p1, r) => lazy_union(nil_above_nest(g, k, (*p1).clone()), move || {
-            nil_above_nest(g, k, (*r.force()).clone())
-        }),
-        other => {
-            if !g && k > 0 {
-                // HS: `textBeside_ (NoAnnot (Str (indent k)) k) q` —
-                // emit `k` spaces inline.  We don't see this on the
-                // sep/fsep path we care about but include for parity.
-                let spaces: String = " ".repeat(k as usize);
-                text_beside_(Rc::from(spaces.as_str()), k as usize, other)
-            } else {
-                nil_above_(mk_nest(k, other))
-            }
-        }
-    }
-}
-
-// ============================================================================
-// oneLiner
-// ============================================================================
-
-fn one_liner(d: Doc) -> Doc {
-    match d {
-        Doc::NoDoc | Doc::NilAbove(_) => Doc::NoDoc,
-        Doc::Empty => Doc::Empty,
-        Doc::TextBeside(s, w, p) => text_beside_(s, w, one_liner((*p).clone())),
-        Doc::Nest(k, p) => nest_(k, one_liner((*p).clone())),
-        Doc::Union(p, _) => one_liner((*p).clone()),
-        // oneLiner takes only the left (flat) branch — never force `q`.
-        Doc::LazyUnion(p, _) => one_liner((*p).clone()),
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
-    }
-}
-
-// ============================================================================
-// sep / cat / fsep / fcat
+// List combinators (HS `sep`, `fsep`, `fcat`, `hsep`, `hcat`, `vcat`)
 // ============================================================================
 
 /// HS `sep` — try one line (separated by spaces); else vertical.
 pub fn sep(ds: Vec<Doc>) -> Doc {
-    sep_x(true, ds)
+    lazy(Susp::SepX {
+        g: true,
+        ds: DocList::new(ds),
+    })
 }
 
 /// HS `fsep` — fill-style paragraph (greedy wrap), space-separated.
 pub fn fsep(ds: Vec<Doc>) -> Doc {
-    fill(true, ds)
+    lazy(Susp::Fill {
+        g: true,
+        ds: DocList::new(ds),
+    })
 }
 
 /// HS `fcat` — fill-style paragraph, no separator.
 pub fn fcat(ds: Vec<Doc>) -> Doc {
-    fill(false, ds)
+    lazy(Susp::Fill {
+        g: false,
+        ds: DocList::new(ds),
+    })
 }
 
 /// HS `nestShort' lead finish body =
@@ -911,396 +556,30 @@ pub fn nest_short_doc(lead: &str, finish: &str, body: Doc) -> Doc {
     sep(vec![above, Doc::text(finish)])
 }
 
-/// HS `hsep = foldr (\p q -> Beside p True q) empty` then reduce
-/// (HughesPJ.hs).  RIGHT fold, no Empty-filtering — the `beside_`
-/// smart constructor handles Empty.  Using a LEFT fold (or pre-filtering
-/// Empty) builds a structurally different RDoc whose `Nest`/`Union`
-/// accumulation diverges from HS for 3+ items (NSPK3 GGuarded inner sep).
+/// HS `hsep = snd . reduceHoriz . foldr (\p q -> Beside p True q) empty`
+/// (HughesPJ.hs): `<+>` over the list, `empty` items dropped.
 pub fn hsep(ds: Vec<Doc>) -> Doc {
-    foldr_beside(true, ds)
-}
-
-/// HS `hcat = foldr (\p q -> Beside p False q) empty` (HughesPJ.hs).
-pub fn hcat(ds: Vec<Doc>) -> Doc {
-    foldr_beside(false, ds)
-}
-
-/// HS `vcat = foldr (\p q -> Above p False q) empty` (HughesPJ.hs).
-/// RIGHT fold.
-pub fn vcat(ds: Vec<Doc>) -> Doc {
-    // foldr Above empty ds  →  d0 $$ (d1 $$ (... $$ empty))
-    let mut acc = Doc::Empty;
-    for d in ds.into_iter().rev() {
-        acc = above_g(d, false, acc);
-    }
-    acc
-}
-
-/// HS `foldr (\p q -> Beside p g q) empty` (the hsep/hcat shape).
-fn foldr_beside(g: bool, ds: Vec<Doc>) -> Doc {
-    let mut acc = Doc::Empty;
-    for d in ds.into_iter().rev() {
-        // `beside_ d g acc`: Empty operands collapse (Class/HughesPJ
-        // `beside_ p _ Empty = p; beside_ Empty _ q = q`).
-        acc = if matches!(d, Doc::Empty) {
-            acc
-        } else if matches!(acc, Doc::Empty) {
-            d
-        } else if g {
-            d.beside_sp(acc)
-        } else {
-            d.beside(acc)
-        };
-    }
-    acc
-}
-
-fn sep_x(x: bool, mut ds: Vec<Doc>) -> Doc {
-    if ds.is_empty() {
-        return Doc::Empty;
-    }
-    let first = ds.remove(0);
-    sep1(x, reduce_doc(first), 0, ds)
-}
-
-/// HS `sep1`.
-fn sep1(g: bool, p: Doc, k: isize, ys: Vec<Doc>) -> Doc {
-    match p {
-        Doc::NoDoc => Doc::NoDoc,
-        Doc::Union(p, q) => {
-            let left = sep1(g, (*p).clone(), k, ys.clone());
-            lazy_union(left, move || {
-                above_nest((*q).clone(), false, k, reduce_doc(vcat(ys)))
-            })
-        }
-        // Keep the right branch a thunk: forcing it eagerly here would run its
-        // `aboveNest`/`beside` reconstruction even for layouts that never break —
-        // see `get`'s LazyUnion arm.
-        Doc::LazyUnion(p, rt) => {
-            let left = sep1(g, (*p).clone(), k, ys.clone());
-            lazy_union(left, move || {
-                above_nest((*rt.force()).clone(), false, k, reduce_doc(vcat(ys)))
-            })
-        }
-        Doc::Deferred(c) => sep1(g, (*c.force()).clone(), k, ys),
-        Doc::Empty => mk_nest(k, sep_x(g, ys)),
-        Doc::Nest(n, inner) => nest_(n, sep1(g, (*inner).clone(), k - n, ys)),
-        Doc::NilAbove(p) => nil_above_(above_nest((*p).clone(), false, k, reduce_doc(vcat(ys)))),
-        Doc::TextBeside(s, w, p) => text_beside_(s, w, sep_nb(g, (*p).clone(), k - w as isize, ys)),
-    }
-}
-
-/// HS `sepNB`.
-fn sep_nb(g: bool, p: Doc, k: isize, ys: Vec<Doc>) -> Doc {
-    match p {
-        Doc::Nest(_, inner) => sep_nb(g, (*inner).clone(), k, ys),
-        Doc::Empty => {
-            // HS `sepNB g Empty k ys` (pretty-1.1.3.6 HughesPJ.hs):
-            //   = oneLiner (nilBeside g (reduceDoc rest)) `mkUnion`
-            //     nilAboveNest False k (reduceDoc (vcat ys))
-            //   where rest | g = hsep ys | otherwise = hcat ys
-            // The flag is `False` (see the XXX comment in pretty-1.1.3.6
-            // — GHC's bundled pretty settled on False).
-            let rest = if g {
-                hsep(ys.clone())
-            } else {
-                hcat(ys.clone())
-            };
-            let left = one_liner(nil_beside(g, reduce_doc(rest)));
-            let right = nil_above_nest(false, k, reduce_doc(vcat(ys)));
-            mk_union(left, right)
-        }
-        _ => sep1(g, p, k, ys),
-    }
-}
-
-/// HS `nilBeside`.
-fn nil_beside(g: bool, p: Doc) -> Doc {
-    match p {
-        Doc::Empty => Doc::Empty,
-        Doc::Nest(_, inner) => nil_beside(g, (*inner).clone()),
-        Doc::LazyUnion(p1, r) => lazy_union(nil_beside(g, (*p1).clone()), move || {
-            nil_beside(g, (*r.force()).clone())
-        }),
-        other => {
-            if g {
-                text_beside_(Rc::from(" "), 1, other)
-            } else {
-                other
-            }
-        }
-    }
-}
-
-/// HS `fill` — paragraph-fill greedy wrap.
-fn fill(g: bool, mut ds: Vec<Doc>) -> Doc {
-    if ds.is_empty() {
-        return Doc::Empty;
-    }
-    let first = ds.remove(0);
-    fill1(g, reduce_doc(first), 0, ds)
-}
-
-/// HS `fill1`.
-fn fill1(g: bool, p: Doc, k: isize, ys: Vec<Doc>) -> Doc {
-    match p {
-        Doc::NoDoc => Doc::NoDoc,
-        Doc::Union(p, q) => {
-            // Keep the right (line-breaking) branch lazy — it re-fills the
-            // remaining items and is only needed if the flat layout fails.
-            let left = fill1(g, (*p).clone(), k, ys.clone());
-            lazy_union(left, move || {
-                above_nest((*q).clone(), false, k, fill(g, ys))
-            })
-        }
-        // Keep the right branch a thunk (see `sep1`/`get`): forcing it eagerly
-        // here degenerates fill reduction to O(n²) on large docs.
-        Doc::LazyUnion(p, rt) => {
-            let left = fill1(g, (*p).clone(), k, ys.clone());
-            lazy_union(left, move || {
-                above_nest((*rt.force()).clone(), false, k, fill(g, ys))
-            })
-        }
-        Doc::Deferred(c) => fill1(g, (*c.force()).clone(), k, ys),
-        Doc::Empty => mk_nest(k, fill(g, ys)),
-        Doc::Nest(n, inner) => nest_(n, fill1(g, (*inner).clone(), k - n, ys)),
-        Doc::NilAbove(p) => nil_above_(above_nest((*p).clone(), false, k, fill(g, ys))),
-        Doc::TextBeside(s, w, p) => {
-            text_beside_(s, w, fill_nb(g, (*p).clone(), k - w as isize, ys))
-        }
-    }
-}
-
-/// HS `fillNB`.
-fn fill_nb(g: bool, p: Doc, k: isize, ys: Vec<Doc>) -> Doc {
-    match p {
-        Doc::Nest(_, inner) => fill_nb(g, (*inner).clone(), k, ys),
-        Doc::Empty => {
-            if ys.is_empty() {
-                return Doc::Empty;
-            }
-            // Skip leading Empty ys.
-            let mut iter = ys.into_iter();
-            let y_first = loop {
-                match iter.next() {
-                    None => return Doc::Empty,
-                    Some(Doc::Empty) => continue,
-                    Some(d) => break d,
-                }
-            };
-            let rest: Vec<Doc> = iter.collect();
-            fill_nbe(g, k, y_first, rest)
-        }
-        other => fill1(g, other, k, ys),
-    }
-}
-
-/// HS `fillNBE` (pretty-1.1.3.6 HughesPJ.hs):
-///   fillNBE g k y ys
-///     = nilBeside g (fill1 g ((elideNest . oneLiner . reduceDoc) y) k1 ys)
-///         `mkUnion` nilAboveNest False k (fill g (y:ys))
-///     where k1 | g = k - 1 | otherwise = k
-fn fill_nbe(g: bool, k: isize, y: Doc, ys: Vec<Doc>) -> Doc {
-    let k1 = if g { k - 1 } else { k };
-    let inner_y = elide_nest(one_liner(reduce_doc(y.clone())));
-    let left = nil_beside(g, fill1(g, inner_y, k1, ys.clone()));
-    // Right branch (`fill g (y:ys)`) re-fills the whole remaining list —
-    // keep it lazy so it is only built when the flat layout doesn't fit.
-    lazy_union(left, move || {
-        let mut y_and_ys = vec![y];
-        y_and_ys.extend(ys);
-        nil_above_nest(false, k, fill(g, y_and_ys))
+    lazy(Susp::Horiz {
+        g: true,
+        ds: DocList::new(ds),
     })
 }
 
-// ============================================================================
-// best / get / get1 / nicest1 / fits
-// ============================================================================
-
-/// HS `best w r doc = get w doc`.
-fn get_doc(w: isize, r: isize, d: &Doc) -> Doc {
-    get(w, r, d.clone())
+/// HS `hcat = snd . reduceHoriz . foldr (\p q -> Beside p False q) empty`
+/// (HughesPJ.hs): `<>` over the list, `empty` items dropped.
+pub fn hcat(ds: Vec<Doc>) -> Doc {
+    lazy(Susp::Horiz {
+        g: false,
+        ds: DocList::new(ds),
+    })
 }
 
-/// HS `get w doc` (line-start case).
-///
-/// LAZINESS (the whole point — see `Doc::Deferred`): every recursive
-/// reduction is wrapped in `defer`, so this returns only the HEAD
-/// constructor of the reduced doc; the tail is a memoised thunk forced on
-/// demand.  `fits` (which stops at the first `NilAbove`) therefore forces
-/// only the first line of a `Union`'s left branch before deciding, and the
-/// unchosen alternatives are never materialised.  This mirrors HS's
-/// call-by-need `best` and keeps reduction O(output) instead of O(2^depth).
-fn get(w: isize, r: isize, d: Doc) -> Doc {
-    match d {
-        Doc::Empty => Doc::Empty,
-        Doc::NoDoc => Doc::NoDoc,
-        Doc::NilAbove(p) => nil_above_(defer(move || get(w, r, (*p).clone()))),
-        Doc::TextBeside(s, sw, p) => {
-            let len = sw as isize;
-            text_beside_(s, sw, defer(move || get1(w, r, len, (*p).clone())))
-        }
-        Doc::Nest(k, p) => nest_(k, defer(move || get(w - k, r, (*p).clone()))),
-        Doc::Union(p, q) => {
-            // nicest1 w r 0 (get w p) (get w q): only `get` the flat branch
-            // `p` (returns its head + deferred tail); `fits` forces just its
-            // first line.  The line-breaking branch `q` is reduced ONLY when
-            // `p` overflows.
-            let p1 = get(w, r, (*p).clone());
-            let budget = std::cmp::min(w, r); // sl = 0 here
-            if fits(budget, &p1) {
-                p1
-            } else {
-                get(w, r, (*q).clone())
-            }
-        }
-        // CRITICAL (perf): a `LazyUnion` must NOT be `force()`d at
-        // the match head — that RUNS the right-branch thunk (an
-        // `aboveNest`/`fill` reconstruction over the remaining doc) even
-        // when the flat branch fits, degenerating reduction to O(n²) on
-        // large docs (the one-Doc web constraint-system pane).  HS's
-        // call-by-need `best` evaluates `q` only when `p` overflows;
-        // mirror that by forcing the thunk exclusively on the failure path.
-        Doc::LazyUnion(p, rt) => {
-            let p1 = get(w, r, (*p).clone());
-            let budget = std::cmp::min(w, r); // sl = 0 here
-            if fits(budget, &p1) {
-                p1
-            } else {
-                get(w, r, (*rt.force()).clone())
-            }
-        }
-        Doc::Deferred(c) => get(w, r, (*c.force()).clone()),
-    }
-}
-
-/// HS `get1 w sl doc` (in-line, after `sl` cols of text).
-fn get1(w: isize, r: isize, sl: isize, d: Doc) -> Doc {
-    match d {
-        Doc::Empty => Doc::Empty,
-        Doc::NoDoc => Doc::NoDoc,
-        Doc::NilAbove(p) => {
-            // After a line break the next line's budget shrinks by `sl`.
-            nil_above_(defer(move || get(w - sl, r, (*p).clone())))
-        }
-        Doc::TextBeside(s, sw, p) => {
-            let len = sw as isize;
-            text_beside_(s, sw, defer(move || get1(w, r, sl + len, (*p).clone())))
-        }
-        // Nest is a no-op while we're already mid-line.
-        Doc::Nest(_k, p) => get1(w, r, sl, (*p).clone()),
-        Doc::Union(p, q) => {
-            let p1 = get1(w, r, sl, (*p).clone());
-            let budget = std::cmp::min(w, r) - sl;
-            if fits(budget, &p1) {
-                p1
-            } else {
-                get1(w, r, sl, (*q).clone())
-            }
-        }
-        // See `get`'s LazyUnion arm: force the right branch ONLY when the
-        // flat branch overflows (HS call-by-need).
-        Doc::LazyUnion(p, rt) => {
-            let p1 = get1(w, r, sl, (*p).clone());
-            let budget = std::cmp::min(w, r) - sl;
-            if fits(budget, &p1) {
-                p1
-            } else {
-                get1(w, r, sl, (*rt.force()).clone())
-            }
-        }
-        Doc::Deferred(c) => get1(w, r, sl, (*c.force()).clone()),
-    }
-}
-
-/// HS `fits`.
-fn fits(n: isize, d: &Doc) -> bool {
-    if n < 0 {
-        return false;
-    }
-    match d {
-        Doc::NoDoc => false,
-        Doc::Empty => true,
-        Doc::NilAbove(_) => true,
-        Doc::TextBeside(_, w, p) => fits(n - *w as isize, p),
-        Doc::Nest(_, p) => fits(n, p),
-        Doc::Union(p, _) => fits(n, p), // pre-reduced, but be defensive
-        // Only the left (flat) branch matters for fits; never force `q`.
-        Doc::LazyUnion(p, _) => fits(n, p),
-        // A deferred reduction tail: force it (memoised) and continue.
-        // `fits` stops at the first `NilAbove`, so this only ever forces
-        // the first line of a reduced branch.
-        Doc::Deferred(c) => fits(n, &c.force()),
-    }
-}
-
-// ============================================================================
-// lay (render an RDoc to String)
-// ============================================================================
-
-/// HS `lay` — walk the reduced doc, accumulating output.
-///
-/// ITERATIVE: the walk is a pure state machine — `lay` (at
-/// line start, where `Nest` bumps the column and the first text emits the
-/// indent) vs `lay2` (mid-line, `Nest` inert) — so it is driven by a loop
-/// with a `line_start` flag instead of mutual recursion.  The recursive
-/// form's depth is the doc's total token count, which overflows the 2 MiB
-/// tokio worker stacks now that the web constraint-system pane is one
-/// single Doc (HS `prettyNonGraphSystem = vsep …`).  Semantics are
-/// byte-identical to the recursive HS `lay`/`lay2` pair.
-fn lay(k: isize, d: &Doc, out: &mut String) {
-    lay_loop(k, d, out, true)
-}
-
-/// HS `lay2` — continuation on the SAME line (no indent emission until
-/// NilAbove).  See `lay` for the loop rationale.
-fn lay2(k: isize, d: &Doc, out: &mut String) {
-    lay_loop(k, d, out, false)
-}
-
-fn lay_loop(k0: isize, d: &Doc, out: &mut String, line_start0: bool) {
-    let mut k = k0;
-    let mut line_start = line_start0;
-    let mut cur: Doc = d.clone();
-    loop {
-        cur = match cur {
-            Doc::Empty => return,
-            Doc::NoDoc => panic!(
-                "pretty_hpj::lay: NoDoc reached — best should have picked a fitting alternative"
-            ),
-            // `lay (k + k1)` at line start; `lay2` ignores Nest mid-line.
-            Doc::Nest(k1, p) => {
-                if line_start {
-                    k += k1;
-                }
-                (*p).clone()
-            }
-            // Both `lay` and `lay2` continue at column `k` on the next
-            // line (HS `lay2 k (NilAbove p) = nlText <> lay k p`).
-            Doc::NilAbove(p) => {
-                out.push('\n');
-                line_start = true;
-                (*p).clone()
-            }
-            Doc::TextBeside(s, w, p) => {
-                // First char of this line: emit indent if buffer is empty
-                // OR the last char was '\n'.  `'\n'` is ASCII, so the
-                // trailing-byte check is O(1) (no full-output scan).
-                if line_start && (out.is_empty() || out.ends_with('\n')) {
-                    for _ in 0..k.max(0) {
-                        out.push(' ');
-                    }
-                }
-                out.push_str(&s);
-                k += w as isize;
-                line_start = false;
-                (*p).clone()
-            }
-            Doc::Deferred(c) => (*c.force()).clone(),
-            Doc::Union(_, _) => panic!("pretty_hpj::lay: Union — best did not reduce"),
-            Doc::LazyUnion(_, _) => panic!("pretty_hpj::lay: LazyUnion — best did not reduce"),
-        };
-    }
+/// HS `vcat = snd . reduceVert . foldr (\p q -> Above p False q) empty`
+/// (HughesPJ.hs): `$$` over the list, `empty` items dropped.
+pub fn vcat(ds: Vec<Doc>) -> Doc {
+    lazy(Susp::Vert {
+        ds: DocList::new(ds),
+    })
 }
 
 // ============================================================================
@@ -1336,10 +615,10 @@ pub fn punctuate(sep: Doc, ds: Vec<Doc>) -> Vec<Doc> {
 /// The separator is [`Doc::text_hs`]`("")` so it survives as a blank line
 /// (indented under a surrounding `nest`).
 pub fn above_blank(d1: Doc, d2: Doc) -> Doc {
-    if matches!(d2, Doc::Empty) {
+    if d2.is_empty() {
         return d1;
     }
-    if matches!(d1, Doc::Empty) {
+    if d1.is_empty() {
         return d2;
     }
     d1.above_g(Doc::text_hs("")).above_g(d2)
@@ -1351,7 +630,7 @@ pub fn above_blank(d1: Doc, d2: Doc) -> Doc {
 /// `nWidth = length (show (length ds))`.  `[]` yields the empty doc.
 pub fn numbered(vsep: Doc, ds: Vec<Doc>) -> Doc {
     if ds.is_empty() {
-        return Doc::Empty;
+        return Doc::empty();
     }
     let n_width = ds.len().to_string().len();
     let entries: Vec<Doc> = ds
@@ -1394,7 +673,3 @@ pub fn numbered_prime(ds: Vec<Doc>) -> Doc {
 #[cfg(test)]
 #[path = "pretty_hpj_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "pretty_hpj_sep_nb_regression_tests.rs"]
-mod sep_nb_regression_tests;

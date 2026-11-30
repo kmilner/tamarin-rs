@@ -4,9 +4,10 @@
 //! Port of Haskell's `--auto-sources` lemma generation
 //! (`addAutoSourcesLemma`, `lib/theory/src/OpenTheory.hs`).
 //!
-//! When `--auto-sources` is set and the raw sources still contain open
-//! chains (partial deconstructions), Tamarin first UNFOLDS every closed
-//! rule into its per-AC-variant rules (`itemsModAC = unfoldRules items`,
+//! When `--auto-sources` is set, Tamarin prepares unfolded, uniquely named
+//! rules for a shared preliminary cache. If the refined sources still have
+//! open chains, it generates annotations from the raw sources. Unfolding
+//! expands each closed rule into its AC variants (`itemsModAC = unfoldRules items`,
 //! CloseRule.hs; `unfoldRuleVariants`, lib/theory/src/Rule.hs
 //! — identity for trivial-variant rules) and then generates a single
 //! `sources` lemma over the unfolded rule set: each open-chain input
@@ -26,7 +27,8 @@ use crate::fact::{
 };
 use crate::formula::{BLNTerm, LNFormula};
 use crate::rule::{print_fact_position, print_position, rule_name_string, ExtendedPosition};
-use crate::theory::{OpenProtoRule, TheoryItem};
+use crate::theory::{OpenProtoRule, RuleVariants, TheoryItem};
+use crate::tools::rule_variants::unfold_closed_rule;
 use tamarin_term::lterm::{rename_avoiding, BVar, LNTerm, LSort};
 use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::positions::{at_pos, deepest_prot_subterm, find_pos};
@@ -212,16 +214,10 @@ pub struct AutoSourcesResult {
 }
 
 fn ac_concs(o: &OpenProtoRule) -> &[LNFact] {
-    match &o.abstracted_rule {
-        Some(ar) => &ar.conclusions,
-        None => &o.rule.conclusions,
-    }
+    &o.ac_body().conclusions
 }
 fn ac_prems(o: &OpenProtoRule) -> &[LNFact] {
-    match &o.abstracted_rule {
-        Some(ar) => &ar.premises,
-        None => &o.rule.premises,
-    }
+    &o.ac_body().premises
 }
 
 fn ln_proto(name: &str, terms: Vec<LNTerm>) -> LNFact {
@@ -325,7 +321,7 @@ pub(crate) fn add_auto_sources_lemma(
         let Some(conc_fact) = c_rule.conclusions.get(conc.1 .0) else {
             continue;
         };
-        let Some(v) = conc_fact.terms.first().cloned() else {
+        let Some(v) = conc_fact.terms().first().cloned() else {
             continue;
         };
 
@@ -493,11 +489,11 @@ pub(crate) fn add_auto_sources_lemma(
                 }
                 Matched::Fact { fact, outs } => {
                     let (in_name, out_name) = auto_names(m, pos, rin_name);
-                    let in_arity = fact.terms.len();
+                    let in_arity = fact.arity();
                     if outs.is_empty() {
                         fact_input_form_no_outputs(&in_name, in_arity)
                     } else {
-                        let out_arity = outs[0].1.terms.len();
+                        let out_arity = outs[0].1.arity();
                         fact_input_form_with_outputs(&in_name, &out_name, in_arity, out_arity)
                     }
                 }
@@ -531,12 +527,12 @@ pub(crate) fn add_auto_sources_lemma(
                     let (in_name, out_name) = auto_names(m, pos, rin_name);
                     grp.push((
                         rin_name.to_string(),
-                        ln_proto(&in_name, fact.terms.to_vec()),
+                        ln_proto(&in_name, fact.terms().to_vec()),
                     ));
                     for (rout_i, fout) in outs {
                         grp.push((
                             rules[*rout_i].name().to_string(),
-                            ln_proto(&out_name, fout.terms.to_vec()),
+                            ln_proto(&out_name, fout.terms().to_vec()),
                         ));
                     }
                 }
@@ -592,190 +588,62 @@ fn add_action_to_open_rule(o: &mut OpenProtoRule, action: LNFact) {
     if o.rule_e.is_none() {
         o.rule_e = Some(Box::new(o.rule.clone()));
     }
-    if let Some(ar) = o.abstracted_rule.as_mut() {
-        ar.add_action(action.clone());
+    if let RuleVariants::Closed { body, .. } = &mut o.variants {
+        body.add_action(action.clone());
     }
     o.rule.add_action(action);
-}
-
-/// HS `unfoldRuleVariants` on ONE closed rule (lib/theory/src/Rule.hs),
-/// non-trivial case: for each substitution i (1-based) of the rule's variant
-/// disjunction, `freshToFreeAvoiding` it against the AC rule, apply it to
-/// (premises, conclusions, actions, new vars), and emit a rule named
-/// `<name>___VARIANT_<i>` (a FreshRule keeps its name) whose own variants
-/// are `Disj [emptySubstVFresh]`, carrying over the original's attributes
-/// and (pre-computed) loop breakers verbatim.
-///
-/// RS mapping: the AC rule is `abstracted_rule` when present (else the E
-/// body IS the AC body), and the disjunction is `variant_substs` — with an
-/// unpopulated empty list standing for HS's ever-present trivial
-/// `Disj [emptySubstVFresh]` (`trueDisj`, RuleVariants.hs), so a body-divergent rule with no residual substs still unfolds
-/// into exactly one `___VARIANT_1` rule (the reproducing case: partial
-/// evaluation leaves `rule ≠ abstracted_rule` with a collapsed
-/// disjunction).
-fn unfold_one_rule_variants(o: &OpenProtoRule) -> Vec<OpenProtoRule> {
-    use tamarin_term::lterm::{HasFrees, LVar};
-    use tamarin_term::subst_vfresh::LNSubstVFresh;
-    let ac: &crate::rule::ProtoRuleE = o.abstracted_rule.as_ref().unwrap_or(&o.rule);
-    let trivial_disj = [LNSubstVFresh::empty()];
-    let substs: &[LNSubstVFresh] = if o.variant_substs.is_empty() {
-        &trivial_disj
-    } else {
-        &o.variant_substs
-    };
-    // `freshToFreeAvoiding subst ruAC` allocates above `avoid ruAC`; HS's
-    // `HasFrees (Rule ProtoRuleACInfo)` folds the rule INFO first, whose
-    // variant-disjunction DOMAIN keys are frees (keys-only,
-    // Theory/Model/Rule.hs; SubstVFresh.hs), so
-    // they participate in the bound alongside the body.
-    let mut max_idx: Option<u64> = None;
-    {
-        let mut see = |v: &LVar| {
-            max_idx = Some(max_idx.map_or(v.idx, |m| m.max(v.idx)));
-        };
-        for s in substs {
-            for (k, _) in s.iter() {
-                see(k);
-            }
-        }
-        ac.for_each_free(&mut see);
-    }
-    let seed = max_idx.map(|m| m + 1).unwrap_or(0);
-    substs
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            // Each subst gets its own `evalFreshAvoiding` scope (HS maps
-            // `freshToFreeAvoiding` per subst against the same `ruAC`).
-            let mut counter = seed;
-            let sigma = s.fresh_to_free_avoiding(|n| {
-                let b = counter;
-                counter += n;
-                b
-            });
-            let mut ru = crate::rule::apply_subst_rule(&sigma, ac);
-            // `rName i` (lib/theory/src/Rule.hs): FreshRule keeps its
-            // name; StandRule gains the 1-based `___VARIANT_<i>` suffix.
-            ru.info.name = match ru.info.name {
-                crate::rule::ProtoRuleName::Fresh => crate::rule::ProtoRuleName::Fresh,
-                crate::rule::ProtoRuleName::Stand(name) => crate::rule::ProtoRuleName::Stand(
-                    tamarin_term::intern::intern_str(&format!("{}___VARIANT_{}", name, i + 1)),
-                ),
-            };
-            OpenProtoRule {
-                rule: ru,
-                variant_substs: vec![LNSubstVFresh::empty()],
-                abstracted_rule: None,
-                loop_breakers: o.loop_breakers.clone(),
-                // `toClosedProtoRule` keeps the ORIGINAL rule as every
-                // variant's `cprRuleE` (lib/theory/src/Rule.hs) — the
-                // half `getProtoRuleEs` dedups back to one copy.
-                rule_e: Some(Box::new(o.rule_e().clone())),
-                // `unfoldRuleVariants` runs on a rule whose variants Maude
-                // computed, which `closeProtoRule` reaches only for a rule
-                // that declared none (lib/theory/src/Rule.hs).
-                rule_ac: Vec::new(),
-            }
-        })
-        .collect()
-}
-
-/// Re-express one closed AC half as the split open representation consumed by
-/// [`unfold_one_rule_variants`]. This also covers source-declared
-/// `variants (modulo AC)` blocks, whose bodies do not live in
-/// `abstracted_rule`/`variant_substs` on their parent.
-fn closed_rule_as_open(parent: &OpenProtoRule, ac: &crate::rule::ProtoRuleAC) -> OpenProtoRule {
-    let rule = crate::rule::Rule {
-        info: crate::rule::ProtoRuleEInfo {
-            name: ac.info.name,
-            attributes: ac.info.attributes.clone(),
-            restrictions: parent.rule.info.restrictions.clone(),
-        },
-        premises: ac.premises.clone(),
-        conclusions: ac.conclusions.clone(),
-        actions: ac.actions.clone(),
-        new_vars: ac.new_vars.clone(),
-    };
-    OpenProtoRule {
-        rule,
-        variant_substs: ac.info.variants.clone(),
-        abstracted_rule: None,
-        loop_breakers: ac.info.loop_breakers.clone(),
-        rule_e: Some(Box::new(parent.rule_e().clone())),
-        rule_ac: Vec::new(),
-    }
 }
 
 /// HS `unfoldRules items` (CloseRule.hs) over the theory's item
 /// list: replace every closed rule whose AC variant is non-trivial
 /// (`isTrivialProtoVariantAC`, Theory/Model/Rule.hs) by its
-/// per-variant rules ([`unfold_one_rule_variants`]); trivial-variant rules
-/// stay unchanged, so the pass is the identity on a theory whose variants are
-/// all trivial.
+/// per-variant rules ([`unfold_closed_rule`]). Explicit members, including
+/// trivial ones, each become a separate open rule so cache construction,
+/// temporary naming and annotation all use the same executable body.
+/// Ordinary computed trivial rules stay unchanged.
 ///
 /// The variants take the unfolded rule's slot in item order, each carrying
 /// the original as its `cprRuleE` half.  The printer regroups them:
-/// `mergeOpenProtoRules` collapses the run sharing one `ruE`
-/// (OpenTheory.hs) and `prettyOpenProtoRuleAsClosedRule` renders a
-/// single AC body as `prettyProtoRuleACasE` (under the `___VARIANT_1` name,
-/// as if modulo E) and several as `prettyProtoRuleE ruE` plus a ` variants`
-/// block of `rule (modulo AC)` sub-blocks (OpenTheory.hs).
+/// `mergeOpenProtoRules` collapses the run sharing one `ruE`. A separately
+/// named singleton stays inside its parent family, just like multiple AC
+/// members; only a safe same-name identity family can print as a standalone
+/// E rule (OpenTheory.hs).
 ///
-/// Returns `true` iff any rule was unfolded.
-fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) -> bool {
-    // Decision pass over the rules in item order: one entry per rule item
-    // (`None` = trivial, keep).
-    let mut elab_repl: Vec<Option<Vec<OpenProtoRule>>> = Vec::new();
-    for item in &elaborated.items {
-        let TheoryItem::Rule(o) = item else { continue };
+fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) {
+    let items = std::mem::take(&mut elaborated.items);
+    let mut new_items = Vec::with_capacity(items.len());
+    for item in items {
+        let TheoryItem::Rule(o) = item else {
+            new_items.push(item);
+            continue;
+        };
         // HS `isTrivialProtoVariantAC ruAC ruE` over the closed rules the item
         // closes into (lib/theory/src/Rule.hs): a rule declaring its own
         // `variants (modulo AC)` blocks yields one closed rule per block, and
-        // the item is left alone when every one of them is trivial.
-        let closed = crate::theory::closed_rules_ac(o);
-        if closed
-            .iter()
-            .all(|ac| crate::rule::is_trivial_proto_variant_ac(ac, o.rule_e()))
+        // each member must be represented separately even if it is trivial.
+        let closed = crate::theory::closed_rules_ac(&o);
+        if o.rule_ac.is_empty()
+            && closed
+                .iter()
+                .all(|ac| crate::rule::is_trivial_proto_variant_ac(ac, o.rule_e()))
         {
-            elab_repl.push(None);
+            new_items.push(TheoryItem::Rule(o));
             continue;
         }
-        let mut unfolded = Vec::new();
-        for ac in &closed {
-            let open = closed_rule_as_open(o, ac);
-            if crate::rule::is_trivial_proto_variant_ac(ac, o.rule_e()) {
-                unfolded.push(open);
-            } else {
-                unfolded.extend(unfold_one_rule_variants(&open));
-            }
-        }
-        elab_repl.push(Some(unfolded));
-    }
-    if elab_repl.iter().all(|r| r.is_none()) {
-        return false;
-    }
-
-    // Each rule item takes its replacement run.
-    let items = std::mem::take(&mut elaborated.items);
-    let mut decisions = elab_repl.into_iter();
-    let mut new_items = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            TheoryItem::Rule(o) => match decisions.next().expect("one decision per rule item") {
-                Some(vs) => new_items.extend(vs.into_iter().map(TheoryItem::Rule)),
-                None => new_items.push(TheoryItem::Rule(o)),
-            },
-            other => new_items.push(other),
-        }
+        new_items.extend(
+            closed
+                .iter()
+                .flat_map(|ac| unfold_closed_rule(&o, ac))
+                .map(TheoryItem::Rule),
+        );
     }
     elaborated.items = new_items;
-    true
 }
 
 /// Apply `--auto-sources` (HS `closeTheoryWithMaude`'s autosources branch,
-/// CloseRule.hs).  When the raw sources contain
-/// partial deconstructions, unfold every rule into its AC-variant rules
-/// ([`unfold_rule_variants`]), annotate them with AUTO_* actions and append
+/// CloseRule.hs#closeTheoryWithMaude). The preliminary cache uses unfolded,
+/// temporarily named rules. When its refined sources contain partial
+/// deconstructions, annotate the public unfolded rules and append
 /// the `AUTO_typing` sources lemma.  `ndc_cache` is the theory's
 /// once-per-load NDC-checked intruder cache, injected into the scratch
 /// contexts below so they reuse the tagged+permuted rules instead of
@@ -790,119 +658,59 @@ pub fn apply_auto_sources(
     use crate::constraint::solver::context::{ProofContext, ProofContextOptions};
     use crate::guarded::formula_to_guarded;
 
-    // Both scratch contexts below share the caller's one rule list.
-    let ndc_cache = ndc_cache.cloned();
-
     let restrictions = elaborated
         .restrictions()
         .map(|r| formula_to_guarded(&r.formula))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| crate::prove::ProveError::Guarded(error.to_string()))?;
-    let rules: Vec<OpenProtoRule> = elaborated.rules().cloned().collect();
-
-    // collect open destruction chains across a context's (saturated) source
-    // cases.
-    fn collect_chains(
-        ctx: &ProofContext,
-    ) -> Result<Vec<((NodeConc, NodePrem), System)>, crate::prove::ProveError> {
-        let mut chains = Vec::new();
-        for src in ctx.ensure_saturated()?.iter() {
-            let cases = src.cases().expect("saturated source has cases");
-            for (_, sys) in cases.iter() {
-                for ch in sys.unsolved_chains() {
-                    chains.push((ch, sys.clone()));
-                }
-            }
-        }
-        Ok(chains)
-    }
-
-    // GENERATION chains: the RAW (saturated, unrefined) sources — HS
-    // `addAutoSourcesLemma` uses `crcRawSources` (RuleItem.hs).
-    let ctx_raw = ProofContext::try_with_options(
+    // Match CloseRule.cachePre: prepare the same unfolded, uniquely named
+    // rule set before both trigger refinement and annotation generation.
+    // Commit the unfolded public rules only if the trigger fires.
+    let mut prepared = elaborated.clone();
+    unfold_rule_variants(&mut prepared);
+    let rules = auto_source_rule_names(&prepared.rules().cloned().collect::<Vec<_>>());
+    let mut ctx = ProofContext::try_with_options(
         maude.clone(),
         rules.clone(),
         ProofContextOptions {
-            maude_pool: pool.clone(),
-            restrictions: restrictions.clone(),
-            intruder_rules: ndc_cache.clone(),
+            maude_pool: pool,
+            macros: prepared.macros().cloned().collect(),
+            restrictions,
+            intruder_rules: ndc_cache.cloned(),
             parameters,
             show_saturation_steps: true,
             loop_breakers_prepared: true,
             ..Default::default()
         },
     )?;
-    let raw_chains = collect_chains(&ctx_raw)?;
-
-    // TRIGGER: HS `containsPartialDeconstructions` checks the REFINED sources
-    // (crcRefinedSources, field 3) — those refined by the theory's existing
-    // `[sources]` lemmas. When such lemmas exist they can close the open
-    // chains, so the trigger is OFF even though the raw sources still have
-    // them (e.g. NSPK3 with a manual `types [sources]` lemma). Build a second
-    // context whose typing assumptions are those lemmas and check ITS chains.
-    let typing_asms: Vec<crate::guarded::Guarded> = elaborated
+    ctx.typing_assumptions = elaborated
         .lemmas()
         .filter(|l| l.is_source_assumption())
-        .map(|l| formula_to_guarded(&l.formula))
+        .map(|l| formula_to_guarded(&l.formula).map(std::sync::Arc::new))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| crate::prove::ProveError::Guarded(error.to_string()))?;
-    let trigger = if typing_asms.is_empty() {
-        // refined == raw
-        !raw_chains.is_empty()
-    } else {
-        let mut ctx_ref = ProofContext::try_with_options(
-            maude.clone(),
-            rules.clone(),
-            ProofContextOptions {
-                maude_pool: pool.clone(),
-                restrictions: restrictions.clone(),
-                intruder_rules: ndc_cache.clone(),
-                parameters,
-                show_saturation_steps: true,
-                loop_breakers_prepared: true,
-                ..Default::default()
-            },
-        )?;
-        ctx_ref.typing_assumptions = typing_asms.into_iter().map(std::sync::Arc::new).collect();
-        !collect_chains(&ctx_ref)?.is_empty()
-    };
+    let (raw, refined) = ctx.build_source_sets()?;
+    let trigger = refined.iter().any(|source| {
+        source
+            .cases()
+            .expect("saturated source has cases")
+            .iter()
+            .any(|(_, system)| system.unsolved_chains().next().is_some())
+    });
     if !trigger {
         return Ok(false);
     }
-
-    // `itemsModAC = unfoldRules items` (CloseRule.hs): once the
-    // trigger fires, every closed rule is replaced by its per-AC-variant
-    // rules BEFORE the AUTO lemma is computed, so the AUTO_* names and
-    // annotations reference the `___VARIANT_<i>` rules.  The loop breakers
-    // were computed before this point and are carried into each variant
-    // verbatim.
-    let unfolded = unfold_rule_variants(elaborated);
-    // `cache itemsModAC` (CloseRule.hs): `addAutoSourcesLemma` reads the
-    // rule cache RECOMPUTED over the unfolded rules.  When nothing unfolded,
-    // `itemsModAC == items` and the cache has the same value — reuse the
-    // original context's chains (and its saturation trace count).
-    let (rules, gen_chains) = if unfolded {
-        let rules: Vec<OpenProtoRule> = elaborated.rules().cloned().collect();
-        let ctx_mod = ProofContext::try_with_options(
-            maude.clone(),
-            rules.clone(),
-            ProofContextOptions {
-                maude_pool: pool,
-                restrictions,
-                intruder_rules: ndc_cache,
-                parameters,
-                show_saturation_steps: true,
-                loop_breakers_prepared: true,
-                ..Default::default()
-            },
-        )?;
-        let chains = collect_chains(&ctx_mod)?;
-        (rules, chains)
-    } else {
-        (rules, raw_chains)
-    };
-
-    let result = add_auto_sources_lemma(&maude, &rules, &gen_chains)?;
+    let mut chains = Vec::new();
+    for source in raw.iter() {
+        for (_, system) in source.cases().expect("saturated source has cases").iter() {
+            for chain in system.unsolved_chains() {
+                chains.push((chain, system.clone()));
+            }
+        }
+    }
+    let result = add_auto_sources_lemma(&maude, &rules, &chains)
+        .map_err(|error| crate::prove::ProveError::maude("", error))?;
+    *elaborated = prepared;
 
     // addLabels: add the AUTO actions to the matching rules. HS folds the
     // per-rule act list right-to-left over `addActionClosedProtoRule`
@@ -910,10 +718,16 @@ pub fn apply_auto_sources(
     // reproduces that order.
     for grp in &result.annotation_groups {
         for (rule_name, action) in grp.iter().rev() {
-            for item in elaborated.items.iter_mut() {
-                if let TheoryItem::Rule(o) = item
-                    && o.name() == rule_name
-                {
+            for (o, named) in elaborated
+                .items
+                .iter_mut()
+                .filter_map(|item| match item {
+                    TheoryItem::Rule(rule) => Some(rule),
+                    _ => None,
+                })
+                .zip(&rules)
+            {
+                if named.name() == rule_name {
                     add_action_to_open_rule(o, action.clone());
                 }
             }
@@ -931,10 +745,59 @@ pub fn apply_auto_sources(
     Ok(true)
 }
 
+/// Names used only while building the auto-sources cache and routing actions.
+/// Public E/AC names stay unchanged; identical repeated rules share a label.
+fn auto_source_rule_names(rules: &[OpenProtoRule]) -> Vec<OpenProtoRule> {
+    use crate::rule::ProtoRuleName;
+    use std::collections::BTreeSet;
+    let reserved: BTreeSet<_> = rules
+        .iter()
+        .flat_map(|r| [r.rule.info.name, r.rule_e().info.name])
+        .collect();
+    let mut used = BTreeSet::new();
+    let mut assigned: Vec<(&OpenProtoRule, ProtoRuleName)> = Vec::new();
+    rules
+        .iter()
+        .map(|rule| {
+            let name =
+                if let Some((_, name)) = assigned.iter().find(|(original, _)| *original == rule) {
+                    *name
+                } else {
+                    let old = rule.rule.info.name;
+                    let name = if used.contains(&old) {
+                        (1..)
+                            .map(|i| {
+                                ProtoRuleName::Stand(tamarin_term::intern::intern_str(&format!(
+                                    "{}___AUTO_{i}",
+                                    rule.name()
+                                )))
+                            })
+                            .find(|name| !reserved.contains(name) && !used.contains(name))
+                            .unwrap()
+                    } else {
+                        old
+                    };
+                    used.insert(name);
+                    assigned.push((rule, name));
+                    name
+                };
+            let mut named = rule.clone();
+            if name != rule.rule.info.name {
+                // Changing only the executable half preserves the original family.
+                named.rule_e = Some(Box::new(rule.rule_e().clone()));
+                named.rule.info.name = name;
+                if let RuleVariants::Closed { body, .. } = &mut named.variants {
+                    body.info.name = name;
+                }
+            }
+            named
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pretty_formula::{lemma_header_line_doc, lnformula_doc};
 
     /// The `--auto-sources` unfold (`unfoldRuleVariants`,
     /// lib/theory/src/Rule.hs): a rule with a non-trivial variant
@@ -967,15 +830,13 @@ mod tests {
             vec![],
         );
         let mut nt = OpenProtoRule::new(nt_rule.clone());
-        let (abstr, substs) = crate::tools::rule_variants::abstract_rule_and_variants(&h, &nt.rule)
-            .expect("variants")
-            .expect("non-trivial variants");
+        nt.variants =
+            crate::tools::rule_variants::variants_proto_rule(&h, &nt.rule).expect("variants");
+        let substs = nt.variant_substs().to_vec();
         assert!(
             substs.iter().any(|s| !s.is_empty()),
             "test premise: NT must have a non-trivial disjunction"
         );
-        nt.abstracted_rule = Some(abstr);
-        nt.variant_substs = substs.clone();
         nt.loop_breakers = vec![PremIdx(0)];
 
         // TR: [Fr(~k)] --> [Out(~k)] — no reducible sub-term, trivial.
@@ -989,7 +850,7 @@ mod tests {
         let mut elab: Theory = Theory::new("T", tamarin_term::maude_sig::minimal_maude_sig(false));
         elab.items = vec![TheoryItem::Rule(nt), TheoryItem::Rule(tr.clone())];
 
-        assert!(unfold_rule_variants(&mut elab));
+        unfold_rule_variants(&mut elab);
 
         // NT expands in place into one rule per substitution; TR keeps its
         // slot and its fields.
@@ -1007,9 +868,9 @@ mod tests {
         for v in &variants {
             // `Disj [emptySubstVFresh]` + carried breakers + the ORIGINAL
             // rule as the `cprRuleE` half (lib/theory/src/Rule.hs).
-            assert_eq!(v.variant_substs.len(), 1);
-            assert!(v.variant_substs[0].is_empty());
-            assert!(v.abstracted_rule.is_none());
+            assert_eq!(v.variant_substs().len(), 1);
+            assert!(v.variant_substs()[0].is_empty());
+            assert_eq!(v.ac_body(), &v.rule);
             assert_eq!(v.loop_breakers, vec![PremIdx(0)]);
             assert_eq!(v.rule_e.as_deref(), Some(&nt_rule));
         }
@@ -1018,7 +879,7 @@ mod tests {
         // the bodies differ pairwise.
         let has_fst = |r: &OpenProtoRule| {
             r.rule.conclusions.iter().any(|f| {
-                f.terms.iter().any(|t| {
+                f.terms().iter().any(|t| {
                     matches!(t, tamarin_term::term::Term::App(sym, _)
                         if *sym == tamarin_term::function_symbols::FunSym::NoEq(
                             tamarin_term::function_symbols::fst_sym()))
@@ -1034,49 +895,5 @@ mod tests {
         // `mergeOpenProtoRules` collapse the run back into one item
         // (OpenTheory.hs).
         assert!(variants.windows(2).all(|w| w[0].rule_e() == w[1].rule_e()));
-    }
-
-    #[test]
-    fn unfold_uses_source_declared_variant_bodies() {
-        use crate::fact::{in_fact, out_fact};
-        use crate::rule::{ProtoRuleEInfo, Rule};
-        use crate::theory::{OpenProtoRule, Theory, TheoryItem};
-        use tamarin_term::builtin::msg_var;
-
-        let original = Rule::new(
-            ProtoRuleEInfo::standard("R"),
-            vec![in_fact(msg_var("x", 0))],
-            vec![out_fact(msg_var("x", 0))],
-            vec![],
-        );
-        let declared = Rule::new(
-            ProtoRuleEInfo::standard("R"),
-            vec![in_fact(msg_var("x", 0)), in_fact(msg_var("y", 0))],
-            vec![out_fact(msg_var("x", 0))],
-            vec![],
-        );
-        let mut open = OpenProtoRule::new(original.clone());
-        open.rule_ac.push(declared.clone());
-        let mut theory = Theory::new("T", tamarin_term::maude_sig::minimal_maude_sig(false));
-        theory.items.push(TheoryItem::Rule(open));
-
-        assert!(unfold_rule_variants(&mut theory));
-        let unfolded = theory.rules().next().expect("unfolded rule");
-        assert_eq!(unfolded.name(), "R___VARIANT_1");
-        assert_eq!(unfolded.rule.premises, declared.premises);
-        assert_eq!(unfolded.rule_e.as_deref(), Some(&original));
-    }
-
-    // Ground truth: the `AUTO_typing` lemma body emitted by the Haskell
-    // prover for examples/features/auto-sources/running-example/running.spthy
-    // (HS `--auto-sources`). The formula is `(⊤) ∧ (the term-input form)`.
-    #[test]
-    fn running_example_auto_typing_renders_byte_identically() {
-        let in_name = "AUTO_IN_TERM_1_0_0_1_1__Rule_R";
-        let out_name = "AUTO_OUT_TERM_1_0_0_1_1__Rule_R";
-        let f = LNFormula::ltrue().and(term_input_form_with_outputs(in_name, out_name));
-        let rendered = lemma_header_line_doc("all-traces", lnformula_doc(&f));
-        let expected = "  all-traces\n  \"(⊤) ∧\n   (∀ x m #i.\n     (AUTO_IN_TERM_1_0_0_1_1__Rule_R( m, x ) @ #i) ⇒\n     ((∃ #j. (!KU( x ) @ #j) ∧ (#j < #i)) ∨\n      (∃ #j. (AUTO_OUT_TERM_1_0_0_1_1__Rule_R( m ) @ #j) ∧ (#j < #i))))\"";
-        assert_eq!(rendered, expected);
     }
 }

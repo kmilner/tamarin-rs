@@ -554,6 +554,7 @@ pub(crate) mod imp {
                     NameTag::Nat => o.push('%'),
                     NameTag::Node => o.push('#'),
                     NameTag::Abbrev => o.push('?'),
+                    NameTag::Skolem { .. } => o.push('!'),
                 }
                 let _ = write!(o, "'{}'", n.id.as_str());
             }

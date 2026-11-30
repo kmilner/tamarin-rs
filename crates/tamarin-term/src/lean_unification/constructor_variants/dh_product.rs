@@ -6,7 +6,7 @@ use crate::builtin::{dh_rules, one_const};
 use crate::function_symbols::{dh_neutral_sym, exp_sym, inv_sym, one_sym, AcSym, FunSym};
 use crate::lean_unification::{open_match, Error, Outcome};
 use crate::lterm::{frees, LNTerm, LVar, Name};
-use crate::maude_proc::unskolemize;
+use crate::maude_proc::thaw as unskolemize;
 use crate::rewriting::RRule;
 use crate::subst::{apply_vterm, Subst};
 use crate::term::{f_app, f_app_ac, map_lits, Term};

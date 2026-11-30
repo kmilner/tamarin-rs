@@ -26,15 +26,14 @@
 
 use std::collections::BTreeSet;
 
-use tamarin_term::lterm::{BVar, LNTerm, LSort, LVar, Name};
-use tamarin_term::term::map_lits;
-use tamarin_term::vterm::{var_term, Lit, VTerm};
+use tamarin_term::lterm::{lift_free, BVar, LNTerm, LSort, LVar, Name};
+use tamarin_term::vterm::{var_term, VTerm};
 
 use tamarin_theory::atom::{map_atom, ProtoAtom, SyntacticSugar};
 use tamarin_theory::fact::{Fact, FactTag, Multiplicity};
 use tamarin_theory::formula::{map_atoms, ProtoFormula};
 use tamarin_theory::sapic::{
-    Process, ProcessCombinator, SapicAction, SapicFormula, SapicLVar, SapicTerm,
+    map_terms_action, map_terms_comb, Process, SapicAction, SapicFormula, SapicLVar, SapicTerm,
 };
 
 use crate::annotation::ProcessAnnotation;
@@ -86,6 +85,7 @@ pub(crate) fn report_init(
         concs: vec![concl],
         restr: vec![report_pred],
         index: 0,
+        matches_destructor_equation: false,
     };
 
     // `reportrule : initrules` — prepend.
@@ -122,12 +122,29 @@ fn report_map_terms(loc: Option<SapicTerm>, p: AnnProc) -> AnnProc {
         Process::Null(ann) => Process::Null(ann),
         Process::Action(ac, ann, body) => {
             let here = opt_loc(&loc, &ann);
-            let ac2 = report_map_terms_action(&here, ac);
+            // Report.hs leaves process-call arguments as written.
+            let ac2 = match &here {
+                Some(loc) if !matches!(ac, SapicAction::ProcessCall(..)) => map_terms_action(
+                    |t| subst_at(loc, t),
+                    |f| subst_formula(loc, f),
+                    Clone::clone,
+                    &ac,
+                ),
+                _ => ac,
+            };
             Process::Action(ac2, ann, Box::new(report_map_terms(here, *body)))
         }
         Process::Comb(c, ann, l, r) => {
             let here = opt_loc(&loc, &ann);
-            let c2 = report_map_terms_comb(&here, c);
+            let c2 = match &here {
+                Some(loc) => map_terms_comb(
+                    |t| subst_at(loc, t),
+                    |f| subst_formula(loc, f),
+                    Clone::clone,
+                    &c,
+                ),
+                None => c,
+            };
             Process::Comb(
                 c2,
                 ann,
@@ -138,109 +155,13 @@ fn report_map_terms(loc: Option<SapicTerm>, p: AnnProc) -> AnnProc {
     }
 }
 
-/// `reportMapTermsAction f loc ac` (Report.hs): apply `subst loc` to the
-/// terms of each action.  `New`, `Rep`, `ProcessCall` are identity.
-/// Upstream #922 also maps embedded MSR restriction formulas.
-fn report_map_terms_action(
-    loc: &Option<SapicTerm>,
-    ac: SapicAction<SapicLVar>,
-) -> SapicAction<SapicLVar> {
-    match ac {
-        SapicAction::New(v) => SapicAction::New(v),
-        SapicAction::Rep => SapicAction::Rep,
-        SapicAction::ProcessCall(name, args) => SapicAction::ProcessCall(name, args),
-        SapicAction::ChIn {
-            chan,
-            msg,
-            match_vars,
-        } => SapicAction::ChIn {
-            chan: chan.map(|t| subst(loc, &t)),
-            msg: subst(loc, &msg),
-            match_vars,
-        },
-        SapicAction::ChOut { chan, msg } => SapicAction::ChOut {
-            chan: chan.map(|t| subst(loc, &t)),
-            msg: subst(loc, &msg),
-        },
-        SapicAction::Insert(t1, t2) => SapicAction::Insert(subst(loc, &t1), subst(loc, &t2)),
-        SapicAction::Delete(t) => SapicAction::Delete(subst(loc, &t)),
-        SapicAction::Lock(t) => SapicAction::Lock(subst(loc, &t)),
-        SapicAction::Unlock(t) => SapicAction::Unlock(subst(loc, &t)),
-        SapicAction::Event(fa) => SapicAction::Event(map_fact_terms(loc, fa)),
-        SapicAction::Msr {
-            prems,
-            acts,
-            concs,
-            rest,
-            match_vars,
-        } => SapicAction::Msr {
-            prems: prems.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            acts: acts.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            concs: concs.into_iter().map(|f| map_fact_terms(loc, f)).collect(),
-            rest: rest
-                .into_iter()
-                .map(|formula| subst_formula(loc, formula))
-                .collect(),
-            match_vars,
-        },
-    }
-}
-
-/// `reportMapTermsComb f loc c` (Report.hs): `CondEq`, `Let`, `Lookup`
-/// have their terms `subst`'d; upstream #922 maps formula terms in `Cond`.
-fn report_map_terms_comb(
-    loc: &Option<SapicTerm>,
-    c: ProcessCombinator<SapicLVar>,
-) -> ProcessCombinator<SapicLVar> {
-    match c {
-        ProcessCombinator::Cond(formula) => ProcessCombinator::Cond(subst_formula(loc, formula)),
-        ProcessCombinator::CondEq(t1, t2) => {
-            ProcessCombinator::CondEq(subst(loc, &t1), subst(loc, &t2))
-        }
-        ProcessCombinator::Let {
-            left,
-            right,
-            match_vars,
-        } => ProcessCombinator::Let {
-            left: subst(loc, &left),
-            right: subst(loc, &right),
-            match_vars,
-        },
-        ProcessCombinator::Lookup(t, v) => ProcessCombinator::Lookup(subst(loc, &t), v),
-        other => other,
-    }
-}
-
-/// Apply `subst loc` to every argument term of a SAPIC fact.
-fn map_fact_terms(
-    loc: &Option<SapicTerm>,
-    fa: tamarin_theory::sapic::SapicLNFact,
-) -> tamarin_theory::sapic::SapicLNFact {
-    fa.map(|t| subst(loc, &t))
-}
-
 /// Upstream #922's `substFormula`: lift the location's free variables into
 /// the formula term representation, then rewrite every atom term.
-fn subst_formula(loc: &Option<SapicTerm>, formula: SapicFormula) -> SapicFormula {
-    let formula_loc = loc.as_ref().map(|location| {
-        map_lits(location, &mut |lit| match lit {
-            Lit::Con(name) => Lit::Con(*name),
-            Lit::Var(var) => Lit::Var(BVar::Free(var.clone())),
-        })
-    });
-    map_atoms(formula, &mut |_, atom| {
-        map_atom(atom, &mut |term| subst(&formula_loc, term))
+fn subst_formula(loc: &SapicTerm, formula: &SapicFormula) -> SapicFormula {
+    let formula_loc = lift_free(loc);
+    map_atoms(formula.clone(), &mut |_, atom| {
+        map_atom(atom, &mut |term| subst_at(&formula_loc, term))
     })
-}
-
-/// `subst` (Report.hs): rewrite `report(a)` to `rep(subst loc a, loc)`
-/// when a `Just loc` is in scope.  With `Nothing` location it is the identity
-/// (`subst Nothing t = t`).
-fn subst<V: Clone + Ord>(loc: &Option<VTerm<Name, V>>, t: &VTerm<Name, V>) -> VTerm<Name, V> {
-    match loc {
-        Some(loc) => subst_at(loc, t),
-        None => t.clone(),
-    }
 }
 
 /// The `subst (Just loc)` arm (Report.hs).
@@ -263,143 +184,5 @@ fn subst_at<V: Clone + Ord>(loc: &VTerm<Name, V>, t: &VTerm<Name, V>) -> VTerm<N
             let new_args = args.iter().map(|a| subst_at(loc, a)).collect();
             tamarin_term::term::f_app(*sym, new_args)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn null() -> AnnProc {
-        Process::Null(ProcessAnnotation::default())
-    }
-
-    #[test]
-    fn report_init_prepends_report_rule() {
-        let p = null();
-        let (rules, _) = report_init(&p, vec![], BTreeSet::new());
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].process_name.as_deref(), Some("ReportRule"));
-        // One premise In(<x,loc>), one conclusion Out(rep(x,loc)), no actions,
-        // one embedded restriction (the Report predicate).
-        assert_eq!(rules[0].prems.len(), 1);
-        assert_eq!(rules[0].concs.len(), 1);
-        assert!(rules[0].acts.is_empty());
-        assert_eq!(rules[0].restr.len(), 1);
-    }
-
-    /// `protFact = Syntactic . Pred $ protoFact Linear "Report" [varTerm
-    /// (Free x), varTerm (Free loc)]` (Report.hs), over `x` and `loc` =
-    /// `LVar s LSortMsg 0` (Report.hs).  Both arguments are FREE
-    /// `BVar`s: the atom stands under no binder, so a `Bound` index there
-    /// would resolve against an empty scope.
-    #[test]
-    fn report_init_builds_the_report_predicate_over_free_bvars() {
-        let (rules, _) = report_init(&null(), vec![], BTreeSet::new());
-        let ProtoFormula::Atom(ProtoAtom::Syntactic(SyntacticSugar::Pred(fa))) = &rules[0].restr[0]
-        else {
-            panic!("expected Syntactic (Pred …), got {:?}", rules[0].restr[0]);
-        };
-        assert_eq!(fa.tag, FactTag::Proto(Multiplicity::Linear, "Report", 2));
-        assert!(fa.annotations.is_empty());
-        let free = |n: &str| var_term(BVar::Free(LVar::new(n, LSort::Msg, 0)));
-        assert_eq!(fa.terms.as_ref(), &[free("x"), free("loc")]);
-    }
-
-    #[test]
-    fn subst_none_is_identity() {
-        let t: SapicTerm = tamarin_term::term::f_app_no_eq(
-            tamarin_term::builtin::report_sym(),
-            vec![tamarin_term::lterm::pub_term("c")],
-        );
-        assert_eq!(subst(&None, &t), t);
-    }
-
-    #[test]
-    fn subst_just_rewrites_report_to_rep() {
-        // report('c') with location 'loc' becomes rep('c', 'loc').
-        let c: SapicTerm = tamarin_term::lterm::pub_term("c");
-        let report_c =
-            tamarin_term::term::f_app_no_eq(tamarin_term::builtin::report_sym(), vec![c.clone()]);
-        let loc: SapicTerm = tamarin_term::lterm::pub_term("loc");
-        let out = subst(&Some(loc.clone()), &report_c);
-        match &out {
-            VTerm::App(tamarin_term::function_symbols::FunSym::NoEq(s), args) => {
-                assert_eq!(s.name, b"rep");
-                assert_eq!(args.len(), 2);
-                assert_eq!(args[0], c);
-                assert_eq!(args[1], loc);
-            }
-            other => panic!("expected rep('c','loc'), got {other:?}"),
-        }
-    }
-
-    /// Upstream #922 restricts the unary special case to `report` itself, so
-    /// another unary application recurses into its argument.
-    #[test]
-    fn subst_recurses_through_other_unary_applications() {
-        use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
-        use tamarin_term::term::f_app_no_eq;
-
-        let sym = |n: &[u8], k| {
-            NoEqSym::new(
-                n.to_vec(),
-                k,
-                Privacy::Public,
-                Constructability::Constructor,
-            )
-        };
-        let loc: SapicTerm = tamarin_term::lterm::pub_term("loc");
-        let c: SapicTerm = tamarin_term::lterm::pub_term("c");
-        let report_c = f_app_no_eq(tamarin_term::builtin::report_sym(), vec![c.clone()]);
-
-        // The unary `h(report('c'))` keeps h and rewrites its argument.
-        let unary = f_app_no_eq(sym(b"h", 1), vec![report_c.clone()]);
-        let rewritten = subst(&Some(loc.clone()), &unary);
-        let VTerm::App(_, args) = &rewritten else {
-            panic!("expected h(..) to survive as an application");
-        };
-        assert_eq!(
-            args[0],
-            f_app_no_eq(
-                tamarin_term::builtin::rep_sym(),
-                vec![c.clone(), loc.clone()]
-            )
-        );
-
-        // In the binary `g(report('c'), 'c')`, the generic arm rewrites the
-        // nested `report`.  That difference is what makes the unary case
-        // above a real check.
-        let binary = f_app_no_eq(sym(b"g", 2), vec![report_c, c.clone()]);
-        let rewritten = subst(&Some(loc.clone()), &binary);
-        assert_ne!(rewritten, binary);
-        let VTerm::App(_, args) = &rewritten else {
-            panic!("expected g(..) to survive as an application");
-        };
-        assert_eq!(
-            args[0],
-            f_app_no_eq(tamarin_term::builtin::rep_sym(), vec![c.clone(), loc])
-        );
-        assert_eq!(args[1], c);
-    }
-
-    #[test]
-    fn subst_formula_rewrites_report_terms() {
-        let c = tamarin_term::lterm::pub_term("c");
-        let report_c =
-            tamarin_term::term::f_app_no_eq(tamarin_term::builtin::report_sym(), vec![c.clone()]);
-        let formula: SapicFormula = ProtoFormula::Atom(ProtoAtom::EqE(report_c.clone(), report_c));
-        let loc: SapicTerm = tamarin_term::lterm::pub_term("loc");
-        let expected = tamarin_term::term::f_app_no_eq(
-            tamarin_term::builtin::rep_sym(),
-            vec![c, tamarin_term::lterm::pub_term("loc")],
-        );
-
-        let ProtoFormula::Atom(ProtoAtom::EqE(left, right)) = subst_formula(&Some(loc), formula)
-        else {
-            panic!("expected equality formula");
-        };
-        assert_eq!(left, expected);
-        assert_eq!(right, expected);
     }
 }

@@ -46,8 +46,8 @@ use tamarin_algebra_sys::{
 use tamarin_utils::cancellation::{self, CancellationToken};
 
 use crate::function_symbols::{nat_one_sym, AcSym, FunSym};
+use crate::lterm::sort_of_name;
 use crate::lterm::{sort_compare, LNTerm, LSort, LVar, Name};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::term::{f_app_ac, Term};
 use crate::vterm::Lit;
