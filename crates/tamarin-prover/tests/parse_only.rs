@@ -21,7 +21,10 @@ fn run_parse_only(test: &str, files: &[(&str, &str)], inputs: &[&str]) -> (i32, 
         std::fs::write(dir.join(name), body).expect("write fixture");
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
-    cmd.current_dir(&dir).arg("--parse-only");
+    // The Maude backend, the default of a build without lean-unification,
+    // prints nothing about the algebra library on stderr.
+    cmd.current_dir(&dir)
+        .args(["--algebra-backend=maude", "--parse-only"]);
     for i in inputs {
         cmd.arg(i);
     }

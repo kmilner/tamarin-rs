@@ -55,7 +55,9 @@ def exclusion(args):
 def rust_case(relative, case):
     case = case.copy()
     # Clap requires '=' for optional short values. Preserve all configurations.
-    case["args"] = [re.sub(r"^-D(?!=)(.+)$", r"-D=\1", arg)
+    # Upstream's assertions are Maude's: the Maude backend runs them, also in a
+    # build with lean-unification, whose default is native.
+    case["args"] = ["--algebra-backend=maude"] + [re.sub(r"^-D(?!=)(.+)$", r"-D=\1", arg)
                     for arg in case.get("args", [])]
     # These parser diagnostics use codespan, not Parsec. Keep the rejection
     # and offending-token assertions; fail if upstream changes the assertion

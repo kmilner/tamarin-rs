@@ -168,7 +168,7 @@ class UpstreamCommandRegressions(unittest.TestCase):
         self.assertEqual(len(cases), 3)
         self.assertEqual(len({case[0] for case in cases}), 3)
         self.assertEqual(excluded, [])
-        self.assertEqual(cases[1][2]["args"], ["-D=VARIANT"])
+        self.assertEqual(cases[1][2]["args"], ["--algebra-backend=maude", "-D=VARIANT"])
         self.assertEqual(self.runner.validate.call_count, 3)
         self.sidecar("new.spthy", [{"name": "newly-added"}])
         self.assertEqual(len(UPSTREAM.discover(self.root, self.runner)[0]), 4)

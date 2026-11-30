@@ -80,7 +80,10 @@ pub struct TheoryLoadOptions {
 }
 
 impl TheoryLoadOptions {
-    /// HS `defaultTheoryLoadOptions` with the given Maude binary.
+    /// HS `defaultTheoryLoadOptions` with the given Maude binary, on the
+    /// Maude backend. The CLI replaces these options with its own
+    /// (`--algebra-backend`, native by default in a build with
+    /// lean-unification).
     pub fn new(maude_path: String) -> Self {
         Self {
             prove_mode: false,
@@ -102,7 +105,7 @@ impl TheoryLoadOptions {
             maude_path,
             maude_processes: 1,
             quiet: false,
-            algebra_backend: Default::default(),
+            algebra_backend: tamarin_term::algebra_backend::AlgebraBackend::Maude,
         }
     }
 

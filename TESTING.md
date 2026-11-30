@@ -965,11 +965,32 @@ scripts/test.sh harness
 ## Algebra backends
 
 The binary has three algebra backends (README, "Algebra backends").
-`--algebra-backend=maude`, the default, is the oracle-compatible one every
-gate above measures. `--algebra-backend=native` and `--algebra-backend=proved-only`
+`--algebra-backend=maude` is the oracle-compatible one every gate above
+measures. `--algebra-backend=native` and `--algebra-backend=proved-only`
 exist in a build with `--features lean-unification` and answer from the
-Lean library in-process; neither starts Maude. Build and test them with the
-feature on:
+Lean library in-process; neither starts Maude. A run that names no backend
+is on `native` in a build with the feature (the `test` self-test on
+`maude`) and on `maude` in one without it.
+
+The gates and suites that compare the port with the Haskell oracle or with
+upstream's assertions name `--algebra-backend=maude`, so a build with the
+feature measures the same backend and a reference never changes meaning:
+`rs_ref_check.sh` (both `generate` and `check`), `corpus_file_diff.sh`,
+`corpus_raw_diff.sh`, `diff_proof_raw.sh`, the sweeps of `sweep_common.sh`
+and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice
+checks of `gate_common.sh`, `upstream_regressions.py` (`test.sh
+regressions`), and the Rust suites that pin oracle bytes or need Maude's
+process (`common::MAUDE_BACKEND` in `crates/tamarin-prover/tests`).
+`backend_gate.py` names every backend it runs. Not pinned: the web gates
+(`web_parity.sh`, `pane_byte_check.sh`; the server command is part of the
+fingerprint of the Haskell web cache), `bench.sh` and
+`prove_and_reverify.sh`, which run the binary as built; run them on a build
+without the feature to measure Maude. `native_is_the_default_backend` in
+`crates/tamarin-prover/tests/native_backend.rs` holds the default to
+native, and `algebra_backend_selection_is_explicit_and_global` in
+`crates/tamarin-prover/src/cli_tests.rs` to each build's default.
+
+Build and test them with the feature on:
 
 ```bash
 cargo build --profile ci -p tamarin-prover --features lean-unification

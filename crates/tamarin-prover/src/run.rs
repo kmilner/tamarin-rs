@@ -208,10 +208,16 @@ pub fn run(args: &Args) -> Result<i32, RunError> {
 /// Lean library answers and whether its proofs were checked when it was
 /// built (the line `--version` ends with). `--quiet` drops it, except when
 /// the proofs were not checked or the source is not the pinned revision.
-/// Standard output, and so every comparison of it, is unaffected.
+/// Standard output, and so every comparison of it, is unaffected. A run that
+/// asks the library nothing (`--parse-only`, `input-manifest`) prints no
+/// line, so its standard error is the Maude backend's, whichever backend is
+/// the default.
 fn report_algebra_build(args: &Args) {
     use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision};
-    if args.algebra_backend.uses_maude() || matches!(args.subcommand, Subcommand::InputManifest) {
+    if args.algebra_backend.uses_maude()
+        || args.parse_only
+        || matches!(args.subcommand, Subcommand::InputManifest)
+    {
         return;
     }
     let Some(build) = algebra_build() else {

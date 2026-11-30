@@ -179,7 +179,7 @@ worker() {
     fi
 
     local rs_t0; rs_t0=$(gate_now_ms)
-    timeout "$RS_TIMEOUT" env $EXTRA_ENV "$RS_PATH" --with-maude="$MAUDE" --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove="$lemma" "$f" 2>/dev/null > "$tmp/rs.out"
+    timeout "$RS_TIMEOUT" env $EXTRA_ENV "$RS_PATH" --algebra-backend=maude --with-maude="$MAUDE" --derivcheck-timeout="$DERIVCHECK_TIMEOUT" --prove="$lemma" "$f" 2>/dev/null > "$tmp/rs.out"
     local rs_rc=$?
     local rs_ms=$(( $(gate_now_ms) - rs_t0 ))
 
