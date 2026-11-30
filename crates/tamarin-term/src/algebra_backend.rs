@@ -107,19 +107,11 @@ impl AlgebraBackend {
     }
 
     pub fn validate(self) -> Result<(), String> {
-        if !self.uses_maude() {
-            if !cfg!(feature = "lean-unification") {
-                let name = self.name();
-                return Err(format!(
-                    "{name} requires a build with --features lean-unification"
-                ));
-            }
-            // The oracle compares a normal-form shortcut with Maude's reply.
-            let name = "TAM_RS_VERIFY_REDUCE_NF";
-            if std::env::var_os(name).is_some() {
-                let backend = self.name();
-                return Err(format!("{backend} is incompatible with {name}; unset it"));
-            }
+        if !self.uses_maude() && !cfg!(feature = "lean-unification") {
+            let name = self.name();
+            return Err(format!(
+                "{name} requires a build with --features lean-unification"
+            ));
         }
         Ok(())
     }

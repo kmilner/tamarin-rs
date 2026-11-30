@@ -5,10 +5,9 @@
 //! (`lib/sapic/src/Sapic.hs`) and `gen` (sapic/src/Sapic.hs).
 //!
 //! For a single top-level process, [`translate`]:
-//!   1. annotates it — `toAnProcess`, `propagateNames`,
-//!      `annotateSecretChannels`, then the `_stateChannelOpt`-gated
-//!      `annotatePureStates` and `_transReport`-gated `translateTermsReport`,
-//!      then `translateLetDestr` and `annotateLocks`;
+//!   1. annotates it — `toAnProcess`, `propagateNames`, the `_transReport`-gated
+//!      `translateTermsReport`, `translateLetDestr`, `annotateSecretChannels`,
+//!      the `_stateChannelOpt`-gated `annotatePureStates`, then `annotateLocks`;
 //!   2. chains the initial rules `baseInit` → `progressInit` →
 //!      `reliableChannelInit` → `reportInit`, each gated on its option;
 //!   3. walks the process with `gen`, whose per-node translation is
@@ -27,13 +26,11 @@ use std::collections::BTreeSet;
 
 use tamarin_term::lterm::LVar;
 
-use tamarin_theory::formula::{LNFormula, SyntacticLNFormula};
+use tamarin_theory::formula::LNFormula;
 use tamarin_theory::restriction::Restriction;
 use tamarin_theory::rule::ProtoRuleE;
-use tamarin_theory::sapic::{
-    process_at, GoodAnnotation, PlainProcess, Process, ProcessPosition, SapicLVar,
-};
-use tamarin_utils::prelude_ext::nub_on;
+use tamarin_theory::sapic::{GoodAnnotation, PlainProcess, Process, ProcessPosition, SapicLVar};
+use tamarin_utils::prelude_ext::nub;
 
 use tamarin_theory::sapic::ProcessCombinator;
 
@@ -43,24 +40,16 @@ use crate::base_translation::{
     single_session_restriction, state_restrictions, RuleBody,
 };
 use crate::facts::{to_rule, AnnotatedRule, RulePosition, StateKind, TransFact};
-
-type Pos = Vec<i64>;
-type PosSet = BTreeSet<Vec<i64>>;
+use crate::progress_translation::Progress;
 
 /// Per-translation context for the gated progress / reliable / async wrappers
 /// (HS `trans` = `progressTrans . reliableChannelTrans . baseTrans` in
-/// `sapic/src/Sapic.hs`).  The progress function domain / inverse are computed once
-/// (HS recomputes `pfFrom`/`pfInv` per node; identical result, computed once
-/// here for speed).
+/// `sapic/src/Sapic.hs`).  `progress` is set iff `_transProgress`.
 struct TransCtx {
     needs_in_ev_res: bool,
     async_channels: bool,
-    trans_progress: bool,
     trans_reliable: bool,
-    /// progress-function domain `pfFrom anP` (only used when `trans_progress`).
-    dom_pf: PosSet,
-    /// progress-function inverse `pfInv anP` (only used when `trans_progress`).
-    inv_pf: Option<Box<dyn Fn(&[i64]) -> Option<Pos>>>,
+    progress: Option<Progress>,
 }
 
 /// `propagateNames` (Facts.hs): push each node's process-names down to
@@ -72,21 +61,15 @@ pub(crate) fn propagate_names<A: GoodAnnotation>(
         prefix: Vec<String>,
         p: Process<A, SapicLVar>,
     ) -> Process<A, SapicLVar> {
+        let mut names = prefix;
+        names.extend(p.annotation().parsed().process_names.iter().cloned());
         match p {
-            Process::Null(ann) => {
-                let mut names = prefix;
-                names.extend(ann.parsed().process_names.clone());
-                Process::Null(set_names(ann, names))
-            }
+            Process::Null(ann) => Process::Null(set_names(ann, names)),
             Process::Action(a, ann, body) => {
-                let mut names = prefix;
-                names.extend(ann.parsed().process_names.clone());
                 let ann2 = set_names(ann, names.clone());
                 Process::Action(a, ann2, Box::new(go(names, *body)))
             }
             Process::Comb(c, ann, l, r) => {
-                let mut names = prefix;
-                names.extend(ann.parsed().process_names.clone());
                 let ann2 = set_names(ann, names.clone());
                 Process::Comb(
                     c,
@@ -112,10 +95,32 @@ fn map_to_annotated_rule(
     p: &ProcessPosition,
     bodies: Vec<RuleBody>,
 ) -> Vec<AnnotatedRule<ProcessAnnotation<LVar>>> {
+    let equation_patterns: BTreeSet<_> = proc
+        .annotation()
+        .let_plan
+        .iter()
+        .enumerate()
+        .flat_map(|(i, stage)| {
+            stage
+                .alternatives
+                .iter()
+                .filter_map(move |(pattern, reduct)| {
+                    reduct
+                        .as_ref()
+                        .map(|_| (crate::annotation::let_stage_position(p, i), pattern))
+                })
+        })
+        .collect();
     bodies
         .into_iter()
         .enumerate()
         .map(|(i, (prems, acts, concs, restr))| AnnotatedRule {
+            matches_destructor_equation: prems.iter().any(|premise| match premise {
+                TransFact::FLet(position, term, _) => {
+                    equation_patterns.contains(&(position.clone(), term))
+                }
+                _ => false,
+            }),
             process_name: None,
             process: proc.clone(),
             position: RulePosition::Pos(p.clone()),
@@ -128,29 +133,27 @@ fn map_to_annotated_rule(
         .collect()
 }
 
-/// `gen` (sapic/src/Sapic.hs).  Handles `Null`, `Action` (incl. the `Rep`
-/// replication action), and the `Comb` combinators in scope — `Parallel`,
-/// `NDC` (with the `substStatePos` shared-position rewrite), and `CondEq`.
-/// `Cond`-with-a-formula / `Lookup` / `Let` are rejected in `base_trans_comb`.
+/// `gen` (sapic/src/Sapic.hs): emit each node's rules before its continuations,
+/// carrying absolute positions and the variables available on each branch.
+/// NDC children share their parent's state position through `substStatePos`.
 fn generate_rules(
     ctx: &TransCtx,
-    an_proc: &Process<ProcessAnnotation<LVar>, SapicLVar>,
+    proc: &Process<ProcessAnnotation<LVar>, SapicLVar>,
     p: &ProcessPosition,
     tildex: &BTreeSet<LVar>,
 ) -> Result<Vec<AnnotatedRule<ProcessAnnotation<LVar>>>, String> {
-    let proc = process_at(an_proc, p).ok_or_else(|| format!("gen: invalid position {p:?}"))?;
     match proc {
         Process::Null(_) => {
             // `trans_null` is the identity wrapper for progress/reliable.
             let bodies = base_trans_null(p, tildex);
             Ok(map_to_annotated_rule(proc, p, bodies))
         }
-        Process::Action(ac, ann, _) => {
+        Process::Action(ac, ann, body) => {
             let (bodies, tildex2) = trans_action(ctx, ac, ann, p, tildex)?;
             let mut here = map_to_annotated_rule(proc, p, bodies);
             let mut child_pos = p.clone();
             child_pos.push(1);
-            let rest = generate_rules(ctx, an_proc, &child_pos, &tildex2)?;
+            let rest = generate_rules(ctx, body, &child_pos, &tildex2)?;
             here.extend(rest);
             Ok(here)
         }
@@ -160,13 +163,13 @@ fn generate_rules(
         // correct position suffix), then rewrite the State premise of EVERY
         // generated rule from the child position back to the parent `p`
         // (`substStatePos`).
-        Process::Comb(ProcessCombinator::Ndc, _, _, _) => {
+        Process::Comb(ProcessCombinator::Ndc, _, left, right) => {
             let mut pl = p.clone();
             pl.push(1);
             let mut pr = p.clone();
             pr.push(2);
-            let l = generate_rules(ctx, an_proc, &pl, tildex)?;
-            let r = generate_rules(ctx, an_proc, &pr, tildex)?;
+            let l = generate_rules(ctx, left, &pl, tildex)?;
+            let r = generate_rules(ctx, right, &pr, tildex)?;
             let mut out = subst_state_pos_rules(l, &pl, p);
             out.extend(subst_state_pos_rules(r, &pr, p));
             Ok(out)
@@ -174,17 +177,17 @@ fn generate_rules(
         // General combinator (sapic/src/Sapic.hs): emit this node's own rules,
         // then recurse into the left child with `tildex'1` and (if present) the
         // right child with `tildex'2`.
-        Process::Comb(c, ann, _, _) => {
+        Process::Comb(c, ann, left, right) => {
             let (bodies, tildex_l, tildex_r) = trans_comb(ctx, c, ann, p, tildex)?;
             let mut here = map_to_annotated_rule(proc, p, bodies);
             let mut pl = p.clone();
             pl.push(1);
-            let msrs_l = generate_rules(ctx, an_proc, &pl, &tildex_l)?;
+            let msrs_l = generate_rules(ctx, left, &pl, &tildex_l)?;
             here.extend(msrs_l);
             if let Some(tx_r) = tildex_r {
                 let mut pr = p.clone();
                 pr.push(2);
-                let msrs_r = generate_rules(ctx, an_proc, &pr, &tx_r)?;
+                let msrs_r = generate_rules(ctx, right, &pr, &tx_r)?;
                 here.extend(msrs_r);
             }
             Ok(here)
@@ -203,7 +206,7 @@ fn trans_action(
     tildex: &BTreeSet<LVar>,
 ) -> Result<(Vec<RuleBody>, BTreeSet<LVar>), String> {
     // reliable channel act: overrides base for 'c'/'r' channels, else base.
-    let (bodies, tx1) = if ctx.trans_reliable {
+    let (mut bodies, mut tx1) = if ctx.trans_reliable {
         match crate::reliable_channel::reliable_channel_trans_act(ac, p, tildex)? {
             Some(res) => res,
             None => base_trans_action(ctx.async_channels, ctx.needs_in_ev_res, ac, ann, p, tildex)?,
@@ -211,18 +214,11 @@ fn trans_action(
     } else {
         base_trans_action(ctx.async_channels, ctx.needs_in_ev_res, ac, ann, p, tildex)?
     };
-    if ctx.trans_progress {
-        let inv = ctx.inv_pf.as_ref().expect("inv_pf set when trans_progress");
-        Ok(crate::progress_translation::progress_trans_act(
-            &ctx.dom_pf,
-            inv,
-            p,
-            bodies,
-            tx1,
-        ))
-    } else {
-        Ok((bodies, tx1))
+    if let Some(progress) = &ctx.progress {
+        bodies = progress.trans_rules(p, bodies);
+        progress.extend_vars(p, &mut tx1);
     }
+    Ok((bodies, tx1))
 }
 
 /// `trans_comb` = `progressTransComb baseTransComb`.  Reliable channels do NOT
@@ -234,20 +230,26 @@ fn trans_comb(
     p: &ProcessPosition,
     tildex: &BTreeSet<LVar>,
 ) -> Result<(Vec<RuleBody>, BTreeSet<LVar>, Option<BTreeSet<LVar>>), String> {
-    let (bodies, tx1, tx2) = base_trans_comb(c, ann, p, tildex)?;
-    if ctx.trans_progress {
-        let inv = ctx.inv_pf.as_ref().expect("inv_pf set when trans_progress");
-        Ok(crate::progress_translation::progress_trans_comb(
-            &ctx.dom_pf,
-            inv,
-            p,
-            bodies,
-            tx1,
-            tx2,
-        ))
+    // Under progress, an omitted else is still the terminating process 0.
+    // Its failure transition must be available instead of forcing the let
+    // to succeed merely to discharge the progress restriction.
+    let mut progress_ann;
+    let ann = if ctx.progress.is_some() && matches!(c, ProcessCombinator::Let { .. }) {
+        progress_ann = ann.clone();
+        progress_ann.else_branch = true;
+        &progress_ann
     } else {
-        Ok((bodies, tx1, tx2))
+        ann
+    };
+    let (mut bodies, mut tx1, mut tx2) = base_trans_comb(c, ann, p, tildex)?;
+    if let Some(progress) = &ctx.progress {
+        bodies = progress.trans_rules(p, bodies);
+        progress.extend_vars(p, &mut tx1);
+        if let Some(tx2) = &mut tx2 {
+            progress.extend_vars(p, tx2);
+        }
     }
+    Ok((bodies, tx1, tx2))
 }
 
 /// `substStatePos p_old p_new` over a list of generated rules
@@ -284,48 +286,36 @@ fn subst_state_pos_fact(f: TransFact, p_old: &[i64], p_new: &[i64]) -> TransFact
     }
 }
 
-/// `getLockPositions = pfoldMap getLock` (Basetranslation.hs): the lock
-/// variables of every `Lock` action with `pureState=False` and a `lock`
-/// annotation, in `pfoldMap` order, NOT deduplicated.
-fn get_lock_positions(p: &Process<ProcessAnnotation<LVar>, SapicLVar>) -> Vec<LVar> {
+/// `getLockPositions` / `getUnlockPositions` (Basetranslation.hs): the lock
+/// variable of every `Lock` (or, with `unlock`, `Unlock`) action that has
+/// `pureState=False` and its `lock`/`unlock` annotation, in `pfoldMap` order.
+fn lock_positions(p: &Process<ProcessAnnotation<LVar>, SapicLVar>, unlock: bool) -> Vec<LVar> {
     use tamarin_theory::sapic::SapicAction;
     let mut out = Vec::new();
     tamarin_theory::sapic::for_each_process(p, &mut |proc| {
-        if let Process::Action(SapicAction::Lock(_), an, _) = proc
-            && !an.pure_state
-            && let Some(v) = &an.lock
-        {
+        let Process::Action(action, an, _) = proc else {
+            return;
+        };
+        if an.pure_state {
+            return;
+        }
+        let var = match action {
+            SapicAction::Lock(_) if !unlock => &an.lock,
+            SapicAction::Unlock(_) if unlock => &an.unlock,
+            _ => return,
+        };
+        if let Some(v) = var {
             out.push(v.0);
         }
     });
     out
 }
 
-/// `nub $ getUnlockPositions` (Basetranslation.hs): the lock variables of
-/// every `Unlock` action with `pureState=False` and an `unlock` annotation, in
-/// `pfoldMap` order, first-occurrence deduplicated (HS `List.nub`).
-fn get_unlock_positions(p: &Process<ProcessAnnotation<LVar>, SapicLVar>) -> Vec<LVar> {
-    use tamarin_theory::sapic::SapicAction;
-    let mut raw = Vec::new();
-    tamarin_theory::sapic::for_each_process(p, &mut |proc| {
-        if let Process::Action(SapicAction::Unlock(_), an, _) = proc
-            && !an.pure_state
-            && let Some(v) = &an.unlock
-        {
-            raw.push(v.0);
-        }
-    });
-    nub_on(&raw, |v| *v)
-}
-
 /// The result of translating a single top-level process.
 pub(crate) struct Translation {
-    /// The generated rules, each paired with its embedded `_restrict`
-    /// formulas.  HS attaches these as the rule's `_preRestriction`
-    /// (sapic/src/Sapic/Facts.hs); the port pairs them with the rule
-    /// here, and `apply_sapic` runs the `_restrict` expansion (HS
-    /// `liftedAddProtoRule`) over them.
-    pub rules: Vec<(ProtoRuleE, Vec<SyntacticLNFormula>)>,
+    /// The generated rules, their embedded `_restrict` formulas in
+    /// `info.restrictions` (HS `_preRestriction`, sapic/src/Sapic/Facts.hs).
+    pub rules: Vec<ProtoRuleE>,
     pub restrictions: Vec<Restriction>,
 }
 
@@ -360,117 +350,76 @@ pub(crate) fn translate(
     plain: &PlainProcess,
     needs_in_ev_res: bool,
     st_rules: &std::collections::BTreeSet<tamarin_term::subterm_rule::CtxtStRule>,
+    macros: &[tamarin_theory::theory::LNMacro],
     opts: TranslateOptions,
 ) -> Result<Translation, String> {
     // The annotation chain, innermost first (sapic/src/Sapic.hs): toAnProcess,
-    // propagateNames, annotateSecretChannels, annotatePureStates,
-    // translateTermsReport, translateLetDestr — then annotateLocks.
+    // propagateNames, translateTermsReport, translateLetDestr,
+    // annotateSecretChannels, annotatePureStates — then annotateLocks.
     let an_proc_pre: Process<ProcessAnnotation<LVar>, SapicLVar> =
         propagate_names(to_annotated::<LVar>(plain));
-    // annotateSecretChannels (sapic/src/Sapic.hs): attach
-    // `secret_channel` to every ChIn/ChOut whose channel is an always-secret
-    // fresh variable.
-    let an_proc_sec = crate::secret_channels::annotate_secret_channels(an_proc_pre);
-    // `checkOps' (._stateChannelOpt) annotatePureStates`
-    // (sapic/src/Sapic.hs): the
-    // pure-state / state-channel optimisation, off unless the theory declares
-    // `options: translation-state-optimisation`.
-    let an_proc_states = if opts.state_channel_opt {
-        crate::states::annotate_pure_states(an_proc_sec)
-    } else {
-        an_proc_sec
-    };
     // `checkOps' (._transReport) translateTermsReport`
     // (sapic/src/Sapic.hs): rewrite
     // `report(t)` terms to `rep(t, loc)` under the in-scope `@location`
     // annotation.
     let an_proc_rep = if opts.trans_report {
-        crate::report::translate_terms_report(an_proc_states)
+        crate::report::translate_terms_report(an_proc_pre)
     } else {
-        an_proc_states
+        an_proc_pre
     };
-    let an_proc_let = crate::let_destructors::translate_let_destr(st_rules, an_proc_rep);
-    let an_proc = crate::locks::annotate_locks(an_proc_let)?;
+    let an_proc_let = crate::let_destructors::translate_let_destr(macros, st_rules, an_proc_rep)?;
+    // Substituting a let can expose a channel name through an escaping alias.
+    let an_proc_sec = crate::secret_channels::annotate_secret_channels(an_proc_let);
+    // State identifiers and generated-plan binders are final after substitution.
+    let an_proc_states = if opts.state_channel_opt {
+        crate::states::annotate_pure_states(an_proc_sec)
+    } else {
+        an_proc_sec
+    };
+    let an_proc = crate::locks::annotate_locks(an_proc_states)?;
 
-    // Build the translation context (gated progress/reliable/async wrappers).
-    // The progress-function domain / inverse are computed once (HS recomputes
-    // them per node; same result).
-    let (dom_pf, inv_pf): (PosSet, Option<Box<dyn Fn(&[i64]) -> Option<Pos>>>) =
-        if opts.trans_progress {
-            let dom = crate::progress_function::pf_from(&an_proc)?;
-            let inv = crate::progress_function::pf_inv(&an_proc)?;
-            (dom, Some(Box::new(inv)))
-        } else {
-            (PosSet::new(), None)
-        };
-    let ctx = TransCtx {
-        needs_in_ev_res,
-        async_channels: opts.async_channels,
-        trans_progress: opts.trans_progress,
-        trans_reliable: opts.trans_reliable,
-        dom_pf,
-        inv_pf,
+    let progress = if opts.trans_progress {
+        Some(Progress::new(&an_proc)?)
+    } else {
+        None
     };
 
     // initial rules + initial tildex.  HS chains (right-to-left via `=<<`):
     //   baseInit → progressInit → reliableChannelInit → reportInit
     // i.e. reportInit runs LAST, prepending the `ReportRule` to the front.
     let (mut init_rules, mut init_tx) = base_init(&an_proc);
-    if opts.trans_progress {
-        let (r, t) = crate::progress_translation::progress_init(&an_proc, init_rules, init_tx)?;
-        init_rules = r;
-        init_tx = t;
+    if let Some(progress) = &progress {
+        (init_rules, init_tx) = progress.init(init_rules, init_tx);
     }
     if opts.trans_reliable {
-        let (r, t) = crate::reliable_channel::reliable_channel_init(&an_proc, init_rules, init_tx);
-        init_rules = r;
-        init_tx = t;
+        (init_rules, init_tx) =
+            crate::reliable_channel::reliable_channel_init(&an_proc, init_rules, init_tx);
     }
     if opts.trans_report {
-        let (r, t) = crate::report::report_init(&an_proc, init_rules, init_tx);
-        init_rules = r;
-        init_tx = t;
+        (init_rules, init_tx) = crate::report::report_init(&an_proc, init_rules, init_tx);
     }
 
+    let ctx = TransCtx {
+        needs_in_ev_res,
+        async_channels: opts.async_channels,
+        trans_reliable: opts.trans_reliable,
+        progress,
+    };
     // protocol rules
     let proto_rules = generate_rules(&ctx, &an_proc, &Vec::new(), &init_tx)?;
 
-    // toRule over (initRules ++ protoRules); HS then applies pathCompression
-    // (gated on progress) over the ELABORATED rules, BEFORE pairing with the
-    // per-rule embedded restrictions.  Path compression operates on
-    // `Rule ProtoRuleEInfo` and never touches the embedded `_restrict` formulas
-    // (those rules — `Cond` / `let`-else arms — carry no `State_( )`-reachable
-    // silent shape that compresses; their `restr` is preserved per-rule below).
+    // `map toRule (initRules ++ protoRule)`, then `pathCompression` under
+    // progress (sapic/src/Sapic.hs).  Each rule carries its `_restrict`
+    // formulas in `_preRestriction`, which `mergeInfo` (Compression.hs)
+    // concatenates when it absorbs a rule.
     let mut all = init_rules;
     all.extend(proto_rules);
-    // The embedded restriction formulas, keyed by rule NAME (compression keeps
-    // the first rule's name and never merges `_restrict`-bearing arms — see the
-    // `isLetFact`/no-compress guards), so re-pairing by name is faithful.
-    // restriction-by-name re-pair map; keyed lookup only, never iterated;
-    // std kept (byte-inert) — iteration order never reaches output.
-    #[allow(clippy::disallowed_types)]
-    let restr_by_name: std::collections::HashMap<String, Vec<SyntacticLNFormula>> = all
-        .iter()
-        .filter(|r| !r.restr.is_empty())
-        .map(|r| (crate::facts::rule_name(r), r.restr.clone()))
-        .collect();
-    let elaborated: Vec<ProtoRuleE> = all.iter().map(to_rule).collect();
-    let elaborated = if opts.trans_progress {
-        crate::compression::path_compression(opts.compress_events, elaborated)
+    let rules: Vec<ProtoRuleE> = all.into_iter().map(to_rule).collect();
+    let rules = if opts.trans_progress {
+        crate::compression::path_compression(opts.compress_events, rules)
     } else {
-        elaborated
+        rules
     };
-    let rules: Vec<(ProtoRuleE, Vec<SyntacticLNFormula>)> = elaborated
-        .into_iter()
-        .map(|r| {
-            let name = match &r.info.name {
-                tamarin_theory::rule::ProtoRuleName::Stand(n) => n.to_string(),
-                tamarin_theory::rule::ProtoRuleName::Fresh => "Fresh".to_string(),
-            };
-            let restr = restr_by_name.get(&name).cloned().unwrap_or_default();
-            (r, restr)
-        })
-        .collect();
 
     // restrictions (baseRestr, Basetranslation.hs), in HS order:
     //   [setIn, setNotIn]   if the process `contains isLookup`
@@ -509,8 +458,8 @@ pub(crate) fn translate(
     // hardcoded restrictions, in HS order:
     //   lockingWithUnlock = map (resLocking True)  (nub  getUnlockPositions)
     //   lockingOnlyLock   = map (resLocking False) (getLockPositions \\ getUnlockPositions)
-    let unlock_positions = get_unlock_positions(&an_proc); // nub'd
-    let lock_positions = get_lock_positions(&an_proc); // NOT nub'd (HS `getLockPositions`)
+    let unlock_positions = nub(lock_positions(&an_proc, true));
+    let lock_positions = lock_positions(&an_proc, false);
     for v in &unlock_positions {
         restrictions.push(crate::base_translation::res_locking(true, v));
     }
@@ -524,8 +473,8 @@ pub(crate) fn translate(
 
     // HS chains (right-to-left via `=<<`):
     //   baseRestr → progressRestr (if progress) → reliableChannelRestr (if reliable)
-    if opts.trans_progress {
-        restrictions = crate::progress_translation::progress_restr(&an_proc, restrictions)?;
+    if let Some(progress) = &ctx.progress {
+        restrictions = progress.restr(&an_proc, restrictions)?;
     }
     if opts.trans_reliable {
         restrictions = crate::reliable_channel::reliable_channel_restr(&an_proc, restrictions);
@@ -623,53 +572,11 @@ fn is_pos_neg_atom(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typing::type_and_rename_process;
-    use tamarin_parser::ast as p;
-    use tamarin_term::lterm::LSort;
-    use tamarin_theory::process_convert::convert_process;
     use tamarin_theory::sapic::ProcessParsedAnnotation;
-
-    fn typing2_process() -> p::Process {
-        let xspec = p::VarSpec {
-            name: "x".into(),
-            idx: 0,
-            sort: LSort::Msg,
-            typ: Some("lol".into()),
-        };
-        let xref = p::Term::Var(p::VarSpec {
-            name: "x".into(),
-            idx: 0,
-            sort: LSort::Msg,
-            typ: None,
-        });
-        let ffx = p::Term::App(
-            "f".into(),
-            vec![p::Term::App("f".into(), vec![xref.clone()])],
-        );
-        p::Process::Action {
-            action: p::SapicAction::New(xspec),
-            body: Box::new(p::Process::Action {
-                action: p::SapicAction::Event(p::Fact {
-                    persistent: false,
-                    name: "Test".into(),
-                    args: vec![xref],
-                    annotations: vec![],
-                }),
-                body: Box::new(p::Process::Action {
-                    action: p::SapicAction::ChOut {
-                        chan: None,
-                        msg: ffx,
-                    },
-                    body: Box::new(p::Process::Null),
-                }),
-            }),
-        }
-    }
 
     #[test]
     fn propagate_names_preserves_location() {
-        // The first patch of upstream #922: setting propagated process names
-        // updates only that field of the parsed annotation.
+        // Propagated process names leave the other annotation fields intact.
         let location = tamarin_term::lterm::pub_term("site");
         let ann = ProcessParsedAnnotation {
             process_names: vec!["P".into()],
@@ -683,91 +590,5 @@ mod tests {
         };
         assert_eq!(propagated.process_names, ["P"]);
         assert_eq!(propagated.location, Some(location));
-    }
-
-    #[test]
-    fn translate_typing2_rule_names_and_restriction() {
-        // No function-typing needed for the rule-count check; convert and
-        // type over an empty signature (defaults all funs).
-        let sig = tamarin_term::maude_sig::MaudeSig::default();
-        let plain = convert_process(&typing2_process(), &sig).unwrap();
-        let typed = type_and_rename_process(&sig, &[], &plain).unwrap();
-        let st_rules = std::collections::BTreeSet::new();
-        let tr = translate(&typed, false, &st_rules, TranslateOptions::default()).unwrap();
-        // The rules are Init, new, event, out and null, in that order.  They
-        // use the `<label>_<index>_<position>` naming that HS derives from
-        // the pretty-printed head of each node (Facts.hs `toRule`).  The test
-        // compares the names, not the count.  So it catches a rule emitted
-        // for the wrong node.  It also catches a position suffix that comes
-        // from a wrong walk, and a changed emission order.
-        let names: Vec<String> = tr
-            .rules
-            .iter()
-            .map(|r| match &r.0.info.name {
-                tamarin_theory::rule::ProtoRuleName::Stand(n) => n.to_string(),
-                other => panic!("expected a standard rule name, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "Init",
-                "newxlol_0_",
-                "eventTestxlol_0_1",
-                "outffxlol_0_11",
-                "p_0_111"
-            ]
-        );
-        // Every SAPIC theory also gets the `single_session` restriction.
-        assert_eq!(tr.restrictions.len(), 1);
-        assert_eq!(tr.restrictions[0].name, "single_session");
-    }
-
-    /// `name()@#i` as the lemma formula holds it: a `ProtoFact` action atom
-    /// over a free node variable.
-    fn action_atom(name: &str) -> LNFormula {
-        use tamarin_term::lterm::BVar;
-        use tamarin_term::vterm::var_term;
-        use tamarin_theory::atom::ProtoAtom;
-        use tamarin_theory::fact::{Fact, FactTag, Multiplicity};
-        use tamarin_theory::formula::ProtoFormula;
-        let i = var_term(BVar::Free(LVar::new("i", LSort::Node, 0)));
-        ProtoFormula::Atom(ProtoAtom::Action(
-            i,
-            Fact::new(
-                FactTag::Proto(
-                    Multiplicity::Linear,
-                    tamarin_term::intern::intern_str(name),
-                    0,
-                ),
-                vec![],
-            ),
-        ))
-    }
-
-    /// `Conn Iff p q -> isPosNegFormula $ p .==>. q .&&. q .==>. p`
-    /// (sapic/src/Sapic.hs) parses as `p .==>. ((q .&&. q) .==>. p)` (`.&&.` infixl 3
-    /// binds tighter than `.==>.` infixr 1, Theory/Model/Formula.hs),
-    /// so with `p` symmetric and `q` a `K` atom the polarity is `(F, T)` — the
-    /// negative component survives.  The symmetric `(p ==> q) && (q ==> p)`
-    /// reading yields `(F, F)` and wrongly makes an all-traces lemma need the
-    /// `in_event` restriction.
-    #[test]
-    fn iff_polarity_follows_hs_fixity_parse() {
-        let iff = action_atom("A").iff(action_atom("K"));
-        assert_eq!(is_pos_neg_formula(&iff), (false, true));
-
-        let lem = tamarin_theory::theory::Lemma {
-            heuristic_in_file: None,
-            name: "weird".into(),
-            attributes: vec![],
-            trace_quantifier: tamarin_theory::theory::TraceQuantifier::AllTraces,
-            formula: iff,
-            original_formula: None,
-            proof: None,
-            plaintext: String::new(),
-        };
-        // HS: (AllTraces, (_, True)) -> False — no in_event restriction.
-        assert!(!lemma_needs_in_ev_res(&lem));
     }
 }

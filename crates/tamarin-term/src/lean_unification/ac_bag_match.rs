@@ -7,8 +7,8 @@ use super::{
 };
 use crate::function_symbols::{AcSym, FunSym};
 use crate::lean_identity::IdentityTable;
+use crate::lterm::sort_of_name;
 use crate::lterm::{sort_of_lterm, LNTerm, LVar};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::term::Term;
 use crate::vterm::{is_ground_vterm, Lit};

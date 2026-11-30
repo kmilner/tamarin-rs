@@ -746,7 +746,7 @@ fn a_free_request_is_named_by_the_library_as_the_maude_backend_names_it() {
                 continue;
             };
             let expected = match crate::unification::unify_lterm_factored(
-                &crate::maude_types::sort_of_name,
+                &crate::lterm::sort_of_name,
                 eqs.clone(),
             ) {
                 None => Vec::new(),
@@ -838,7 +838,7 @@ fn a_request_is_solved_by_the_free_unifier_only_where_no_ac_terms_meet() {
         );
         if alone {
             let factored =
-                crate::unification::unify_lterm_factored(&crate::maude_types::sort_of_name, eqs);
+                crate::unification::unify_lterm_factored(&crate::lterm::sort_of_name, eqs);
             assert!(factored.is_none_or(|(_, residual)| residual.is_empty()));
         }
     }

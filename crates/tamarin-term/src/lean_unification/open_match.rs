@@ -6,8 +6,8 @@ use super::{
 };
 use crate::function_symbols::{AcSym, FunSym};
 use crate::lean_identity::IdentityTable;
+use crate::lterm::sort_of_name;
 use crate::lterm::{sort_of_lterm, LNTerm, LVar};
-use crate::maude_types::sort_of_name;
 use crate::term::{f_app_ac, map_lits, Term};
 use crate::vterm::Lit;
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};

@@ -100,7 +100,7 @@ fn proved_only_solves_supported_ac_without_any_binary() {
 #[test]
 fn unsupported_unification_is_an_error_and_latches_across_clones() {
     let h = native();
-    let clone = h.with_fresh_counter_from(7);
+    let clone = h.clone();
     let eq = Equal {
         // A hash declaration is absent from the multiset-only signature.
         lhs: sum(tamarin_term::builtin::hash(variable("x")), variable("w")),
@@ -1247,8 +1247,7 @@ fn offset_witness_is_shared_after_factoring_and_scoped_to_the_answer() {
         mset_maude_sig().merge(pair_maude_sig()),
         AlgebraBackend::ProvedOnly,
     )
-    .unwrap()
-    .with_fresh_counter_next(2000);
+    .unwrap();
     // One name/index collision and one same-sort name different from x.
     let x = LVar::new("x", LSort::Msg, 17);
     let y = LVar::new("y", LSort::Msg, 17);
@@ -1307,7 +1306,6 @@ fn offset_witness_is_shared_after_factoring_and_scoped_to_the_answer() {
     for arm in plain {
         assert!(arm.dom().all(|v| *v == x || *v == y));
     }
-    assert_eq!(h.fresh_counter_peek(), 2000);
     assert_eq!(h.stats().unify_count, 0);
     assert_eq!(h.stats().lean_unify_count, 2);
     h.check_backend_status().unwrap();
@@ -1510,7 +1508,6 @@ fn common_compound_children_keep_contextual_witnesses_and_check_declarations() {
             rhs: sum(common, hash(var(y))),
         },
     ];
-    let before = h.fresh_counter_peek();
     let answers = h.unify(&eqs).unwrap();
     assert_eq!(answers.len(), 1);
     let arm = LNSubstVFresh::from_list(answers[0].clone());
@@ -1523,7 +1520,6 @@ fn common_compound_children_keep_contextual_witnesses_and_check_declarations() {
     assert_eq!(arm.image_of(&x), Some(&hash(wy.clone())));
     assert_eq!(arm.image_of(&k), Some(&pair(hash(wy), we)));
     assert_eq!(h.unify(&eqs).unwrap(), answers);
-    assert_eq!(h.fresh_counter_peek(), before);
     assert_eq!(h.stats().unify_count, 0);
     assert_eq!(h.stats().lean_unify_count, 1); // the repeat came from the memo
     let bad = hash(var(LVar::new("i", LSort::Node, 0)));
@@ -1858,9 +1854,7 @@ fn commutative_branch_witnesses_preserve_full_query_aliases_without_a_process() 
     use tamarin_term::maude_sig::{bp_maude_sig, dh_maude_sig};
     use tamarin_term::subst_vfresh::LNSubstVFresh;
     let sig = bp_maude_sig().merge(dh_maude_sig()).merge(pair_maude_sig());
-    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly)
-        .unwrap()
-        .with_fresh_counter_next(1000);
+    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     let (x, y, z, u, alias, ambient) = (
         LVar::new("x", LSort::Msg, 0),
         LVar::new("x", LSort::Msg, 1),
@@ -1897,7 +1891,6 @@ fn commutative_branch_witnesses_preserve_full_query_aliases_without_a_process() 
     straight.sort_unstable();
     assert_eq!(straight, [false, true]);
     assert_eq!(h.unify(&eqs).unwrap(), answers);
-    assert_eq!(h.fresh_counter_peek(), 1000);
     assert_eq!(h.stats().lean_unify_count, 1); // the repeat came from the memo
     assert_eq!(h.stats().unify_count, 0);
 }
@@ -2031,7 +2024,6 @@ fn repeated_commutative_operand_keeps_independent_equations_in_one_branch() {
 fn mixed_commutative_and_free_equations_use_skolem_message_sorts_in_every_order() {
     use tamarin_term::builtin::emap;
     use tamarin_term::maude_sig::{bp_maude_sig, dh_maude_sig};
-    use tamarin_term::maude_types::SKOLEM_MSG_PREFIX;
     let h = MaudeHandle::start_with_backend(
         MISSING,
         bp_maude_sig().merge(dh_maude_sig()),
@@ -2044,7 +2036,7 @@ fn mixed_commutative_and_free_equations_use_skolem_message_sorts_in_every_order(
     };
     let impossible = Equal {
         lhs: Term::Lit(Lit::Var(LVar::new("p", LSort::Pub, 0))),
-        rhs: pub_term(format!("{SKOLEM_MSG_PREFIX}example")),
+        rhs: msg_skolem("example"),
     };
     assert!(h
         .unify(std::slice::from_ref(&impossible))
@@ -2455,14 +2447,25 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
     let mut shared = 0;
     for answer in answers {
         let subst = Subst::from_list(answer);
-        let base = subst.image_of(&peer).unwrap();
-        let Term::Lit(Lit::Var(fresh)) = subst.image_of(&r).unwrap() else {
-            panic!("fresh exponent lost its sort");
+        // A variant that only renames the two variables lists neither
+        // (`removeRenamings`, as the Maude backend presents Maude's reply).
+        let Some(base) = subst.image_of(&peer) else {
+            assert!(subst.image_of(&r).is_none());
+            continue;
+        };
+        // An exponent bound to a witness that occurs nowhere else is a
+        // renaming, which the answer leaves out.
+        let fresh = match subst.image_of(&r) {
+            Some(Term::Lit(Lit::Var(fresh))) => {
+                assert!(!caller.contains(fresh));
+                *fresh
+            }
+            None => r,
+            Some(_) => panic!("fresh exponent lost its sort"),
         };
         assert_eq!(fresh.sort, LSort::Fresh);
-        shared += usize::from(frees(base).contains(fresh));
+        shared += usize::from(frees(base).contains(&fresh));
         assert!(frees(base).iter().all(|v| !caller.contains(v)));
-        assert!(!caller.contains(fresh));
     }
     assert_eq!(shared, 4);
     assert_eq!(h.stats().var_count, 0);
@@ -3726,7 +3729,6 @@ fn total_mixed_unification_uses_original_slots_without_a_rule_table_or_process()
 fn ordinary_unification_uses_module_sorts_before_rust_factoring() {
     use tamarin_term::function_symbols::{nat_one_sym, FunSym};
     use tamarin_term::maude_sig::nat_maude_sig;
-    use tamarin_term::maude_types::SKOLEM_MSG_PREFIX;
     use tamarin_term::term::f_app;
 
     let mut sig = nat_maude_sig();
@@ -3736,7 +3738,7 @@ fn ordinary_unification_uses_module_sorts_before_rust_factoring() {
     let h = MaudeHandle::start_with_backend(MISSING, sig.refresh(), AlgebraBackend::ProvedOnly)
         .unwrap();
     for (sort, rhs) in [
-        (LSort::Pub, pub_term(format!("{SKOLEM_MSG_PREFIX}fixture"))),
+        (LSort::Pub, msg_skolem("fixture")),
         (LSort::Nat, f_app(FunSym::NoEq(shadow), vec![])),
     ] {
         let eq = Equal {
@@ -3980,4 +3982,17 @@ fn native_matching_uses_the_total_exports_and_keeps_one_copy_of_each_answer() {
     assert_eq!(seen.fresh(Command::Match, Origin::NativeRust), 0);
     assert_eq!(h.stats().match_count, 0);
     h.check_backend_status().unwrap();
+}
+
+/// A message-sorted skolem constant (`NameTag::Skolem`), which a public
+/// variable cannot take.
+fn msg_skolem(name: &str) -> LNTerm {
+    use tamarin_term::lterm::{Name, NameId, NameTag};
+    Term::Lit(Lit::Con(Name {
+        tag: NameTag::Skolem {
+            idx: 0,
+            sort: LSort::Msg,
+        },
+        id: NameId::new(name),
+    }))
 }

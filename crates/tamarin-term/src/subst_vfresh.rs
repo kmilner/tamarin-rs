@@ -300,56 +300,15 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         )
     }
 
-    /// `freshToFree`: convert this VFresh substitution to a free `Subst`
-    /// by renaming each range variable to a fresh LVar using indices
-    /// obtained from `alloc_idxs` (a MonadFresh substitute — typically
-    /// wrapping `MaudeHandle::reserve_idxs`).  Implements the
-    /// `freshToFree`/`freshToFreeAvoiding` algorithm
-    /// (Term/Substitution.hs): sort by image size + per-binding name
-    /// hints + `importBinding` caching.  (The uniform-shift
-    /// `freshToFreeAvoidingFast` at Term/Substitution.hs is instead
-    /// implemented by `fresh_to_free_uniform_shift`.)
-    ///
-    /// The reduction layer composes the result into the eq-store's
-    /// free substitution so the picked variant's bindings propagate
-    /// to rule terms during the next `substSystem` pass.
-    pub fn fresh_to_free<F: FnMut(u64) -> u64>(
-        &self,
-        alloc_idxs: F,
-    ) -> crate::subst::Subst<C, LVar> {
-        // Every range var is treated as a witness and gets renamed.
-        self.fresh_to_free_avoiding(alloc_idxs)
-    }
-
-    /// `freshToFreeAvoiding`: convert VFresh → free subst.
-    ///
-    /// Mirrors Haskell `freshToFreeAvoiding s t = freshToFree s
-    /// \`evalFreshAvoiding\` t` (Term/Substitution.hs, built on
-    /// `freshToFree`): sorts entries by image size and applies
-    /// the per-binding name-hint rule.  It renames every range var
-    /// unconditionally (HS has no "preserve" concept — `evalFreshAvoiding`
-    /// only seeds the fresh counter above `t`'s max idx, it never skips a
-    /// variable).
+    /// HS `freshToFreeAvoiding s t = freshToFree s `evalFreshAvoiding` t`
+    /// (Term/Substitution.hs): rename every range variable, in order of
+    /// image size, with `alloc_idxs` seeded above `t`.
     pub fn fresh_to_free_avoiding<F: FnMut(u64) -> u64>(
         &self,
         mut alloc_idxs: F,
     ) -> crate::subst::Subst<C, LVar> {
         use crate::subst::Subst;
-        // HS has NO preserve concept in ANY freshToFree* variant:
-        //   - `freshToFree` (Term/Substitution.hs) imports EVERY range
-        //     var to a brand-new fresh var via `importBinding`;
-        //   - `freshToFreeAvoiding` is just
-        //     `freshToFree s \`evalFreshAvoiding\` t` — `evalFreshAvoiding`
-        //     only SEEDS the fresh counter above t's max idx, it never
-        //     skips a variable;
-        //   - `freshToFreeAvoidingFast` renames all range vars
-        //     via `rename ... \`evalFreshAvoiding\` t` — same.
-        // We therefore rename every range var unconditionally.  HS maintains
-        // the invariant that VFresh ranges are pure-fresh (composeVFresh's
-        // `extendWithRenaming`, Term/Substitution.hs), so keeping a range
-        // var's identity would be unsound: it could fuse a Maude witness with
-        // an unrelated live system var that happens to share (name, sort, idx).
-        // HS-faithful port (Term/Substitution.hs):
+        // HS (Term/Substitution.hs):
         //
         //   freshToFree subst = (`evalBindT` noBindings) $ do
         //       let slist = sortOn (size . snd) $ substToListVFresh subst
@@ -362,24 +321,7 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         //               Lit (Var _) -> lvarName lv -- keep name of oldvar
         //               _           -> lvarName v
         //
-        // Two key behaviours:
-        // 1. Sort by image size (singletons first) — gives single-var
-        //    images the chance to claim the fresh slot first.
-        // 2. Name hint: for a singleton-Var image `(lv, ~x.K)`, name the
-        //    fresh from the DOMAIN var's name (`lvarName lv`).  For an
-        //    App image like `(lv, h(...))`, the inner vars keep their
-        //    ORIGINAL names (`lvarName v`).
-        //
-        // `evalBindT noBindings` caches rename decisions per VFresh
-        // range var: the first binding to claim a range var sets its
-        // name+idx; subsequent uses reuse the cached fresh.  This is
-        // what makes `~k → ~x.11` followed by `~k.1 → ~x.11` produce a
-        // SHARED renamed var (both → ~k.<new>), folding the alpha-
-        // equivalence into the free subst.
-
-        // Step 0: sort entries by size of image (smaller first).
-        // HS's `sortOn (size . snd)` — stable sort by size, via the
-        // `TermSize` trait (term.rs) which encodes HS's `Term.size`.
+        // Every range variable is renamed; one binding per range variable.
         let mut slist: Vec<(LVar, VTerm<C, LVar>)> = self.to_list();
         slist.sort_by_key(|(_, t)| t.size());
 

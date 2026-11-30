@@ -9,8 +9,8 @@ use super::{
 use crate::apply::LeafSubst;
 use crate::function_symbols::FunSym;
 use crate::lean_identity::IdentityTable;
+use crate::lterm::sort_of_name;
 use crate::lterm::{sort_of_lterm, HasFrees, LNTerm, LVar, Name};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::subst::{apply_vterm, SingleBinding, Subst};
 use crate::term::{f_app_ac, Term};

@@ -31,10 +31,10 @@ fn corpus_theory(relative: &str) -> String {
 
 async fn server(theory: &str, backend: AlgebraBackend) -> TestServer {
     start_server_with_theory_and(theory, |cfg| {
-        cfg.algebra_backend = backend;
+        cfg.load.algebra_backend = backend;
         if backend == AlgebraBackend::ProvedOnly {
             // A native session must never reach for a Maude binary.
-            cfg.maude_path = "/nonexistent/maude-for-proved-only".into();
+            cfg.load.maude_path = "/nonexistent/maude-for-proved-only".into();
         }
     })
     .await
@@ -159,7 +159,7 @@ async fn compare_backends(theory: &str, lemma: &str, exact: bool) {
     assert!(proved_lemmas(finished) > 0, "{finished}");
     assert!(!finished.contains("by sorry"), "{finished}");
 
-    if !maude_available() {
+    if !tamarin_test_support::maude_available() {
         return;
     }
     let maude = session(&server(theory, AlgebraBackend::Maude).await, lemma).await;
@@ -281,7 +281,7 @@ fn proved_only_needs_the_lean_library() {
             None,
             "/nonexistent/maude".to_string(),
         );
-        cfg.algebra_backend = AlgebraBackend::ProvedOnly;
+        cfg.load.algebra_backend = AlgebraBackend::ProvedOnly;
         cfg
     };
     let loaded = tamarin_server::theory_io::load_from_path(&fixture_path("issue193.spthy"), &cfg);

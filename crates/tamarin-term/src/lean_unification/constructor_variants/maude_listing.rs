@@ -25,9 +25,9 @@
 use super::RuleTable;
 use crate::function_symbols::FunSym;
 use crate::lean_unification::{subsort, Error, Substitutions};
+use crate::lterm::sort_of_name;
 use crate::lterm::{HasFrees, LNTerm, LSort, LVar};
 use crate::maude_sig::MaudeSig;
-use crate::maude_types::sort_of_name;
 use crate::rewriting::{Equal, RRule};
 use crate::subst::{apply_vterm, Subst};
 use crate::term::{f_app, Term};

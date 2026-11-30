@@ -31,7 +31,6 @@ use crate::maude_sig::MaudeSig;
 use crate::maude_types::{lterm_to_mterm_global, mterm_to_lnterm, ConvCtx, MSubst, MTerm};
 use crate::rewriting::Equal;
 use tamarin_utils::cancellation;
-use tamarin_utils::fresh::MonadFresh;
 
 const PROMPT: &[u8] = b"Maude> ";
 
@@ -100,8 +99,8 @@ impl From<maude_parse::ParseError> for MaudeError {
 // sort. The free factorer only looks at an application's result sort.
 fn contains_kind_sum(t: &LNTerm) -> bool {
     use crate::function_symbols::{nat_one_sym, AcSym, FunSym};
+    use crate::lterm::sort_of_name;
     use crate::lterm::LSort;
-    use crate::maude_types::sort_of_name;
     use crate::term::Term;
     use crate::vterm::Lit;
     let Term::App(f, args) = t else { return false };
@@ -146,7 +145,7 @@ fn factor_unification(
     }
     // HS unifyLTermFactored retains the local bindings and delays AC/C
     // equations in a single traversal. Skolem constants use their wire sort.
-    crate::unification::unify_lterm_factored(&crate::maude_types::sort_of_name, eqs.to_vec())
+    crate::unification::unify_lterm_factored(&crate::lterm::sort_of_name, eqs.to_vec())
 }
 
 /// A unification request of the equation store split as the store keeps its
@@ -273,15 +272,9 @@ pub(crate) fn solved_by_free_unifier(eqs: &[Equal<LNTerm>]) -> bool {
     seen.iter().all(|&n| n == 1)
 }
 
-/// True if `t` contains NO Ac- or C-headed application anywhere.  Backs
-/// the per-rule LHS flags `maude_sig::StRules` carries — behind
-/// `MaudeHandle::reduce_by_structure` and `norm::go_nf`'s per-rule
-/// dispatch: `nf_via_haskell`'s pure st-rule arm matches with the no-AC
-/// matcher (`solve_match_lterm_no_ac`), whose `match_raw` raises
-/// `NeedsAC` only at Ac-vs-Ac / C-vs-C positions — so the matcher is
-/// complete (never misses a match Maude would find) exactly when the
-/// PATTERN (the rule LHS) is Ac/C-free.  Rules failing this predicate
-/// need the Maude-backed path (`norm::rule_applies_ac`).
+/// True if `t` contains no Ac- or C-headed application.  The native matcher
+/// never needs Maude for such a pattern, so the `reduce` NF fast path is
+/// complete when every st-rule LHS passes this.
 pub(crate) fn term_ac_c_free(t: &LNTerm) -> bool {
     use crate::function_symbols::FunSym;
     t.all_fun_syms(|f| !matches!(f, FunSym::Ac(_) | FunSym::C(_)))
@@ -1086,7 +1079,20 @@ impl TermHash {
                 self.bytes(v.name.as_bytes());
             }
             Term::Lit(Lit::Con(n)) => {
-                self.add(0x100 | n.tag as u64);
+                use crate::lterm::NameTag;
+                let tag = match n.tag {
+                    NameTag::Fresh => 0,
+                    NameTag::Pub => 1,
+                    NameTag::Node => 2,
+                    NameTag::Nat => 3,
+                    NameTag::Abbrev => 4,
+                    NameTag::Skolem { idx, sort } => {
+                        self.add(idx);
+                        self.add(sort as u64);
+                        5
+                    }
+                };
+                self.add(0x100 | tag);
                 self.bytes(n.id.0.as_bytes());
             }
             Term::App(f, args) => {
@@ -1744,7 +1750,6 @@ struct MaudeProcessInner {
     backend: AlgebraBackend,
     maude_path: String,
     child: Arc<Mutex<MaudeChildReaper>>,
-    turn: Arc<Turn>,
     initialized: bool,
     /// All x0 .. x{ordered_variables - 1} have been read in a consistent
     /// order. This belongs to the subprocess, not the shared reply cache.
@@ -1811,7 +1816,7 @@ impl MaudeProcessInner {
                 std::panic::resume_unwind(panic);
             }
         };
-        // Any interrupted or failed exchange invalidates this connection.
+        // A cancelled or failed exchange invalidates this connection.
         // Keep complete memo entries, but discard its pipes before reuse.
         if result.is_err() {
             self.initialized = false;
@@ -1840,7 +1845,6 @@ impl MaudeProcessInner {
         }
         if !self.initialized {
             self.ordered_variables = 0;
-            let started = std::time::Instant::now();
             self.read_until_prompt()?;
             for cmd in [
                 "set show command off .\n",
@@ -1874,17 +1878,7 @@ impl MaudeProcessInner {
             let reply = self.execute_raw(cmd.as_bytes())?;
             check_name_registration(&reply)?;
             self.ordered_variables = 1;
-            #[cfg(test)]
-            {
-                let preamble = self.turn.preamble.lock().unwrap().clone();
-                if !preamble.is_empty() {
-                    self.execute_raw(&preamble)?;
-                }
-            }
             self.initialized = true;
-            self.turn
-                .startup_micros
-                .store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -2030,225 +2024,6 @@ impl MaudeProcessInner {
     }
 }
 
-/// The least time an exchange may keep a job that a sequential run would
-/// visit earlier waiting before that job interrupts it.
-const INTERRUPT_FLOOR: std::time::Duration = std::time::Duration::from_millis(250);
-/// An interrupt costs a new process. Only pay that for an exchange that has
-/// already run this many times as long as a process takes to start.
-const INTERRUPT_STARTUPS: u32 = 4;
-/// The longest an interrupted job stays away before it tries again, unless
-/// an exchange may run for longer than this before it is interrupted.
-const BACKOFF_CEILING: std::time::Duration = std::time::Duration::from_secs(4);
-
-/// The exchange in flight on a process, visible to jobs waiting for it.
-///
-/// Jobs of one parallel map share a process when they have none of their
-/// own. Some of them are speculative: a sequential run might never reach
-/// them. A speculative exchange must not hold up a job that run would reach
-/// first, so such a job may kill the process under it. The interrupted job
-/// gives the process up, stays away for a while, and then repeats its
-/// command on a new process.
-#[derive(Default)]
-struct Turn {
-    state: parking_lot::Mutex<TurnState>,
-    changed: parking_lot::Condvar,
-    /// The waiter the process is held for after an interruption, or 0.
-    /// Only that waiter may lock the process.
-    reserved: AtomicU64,
-    /// How long the last process took to start and load the theory.
-    startup_micros: AtomicU64,
-    /// Interrupted jobs staying away, and how often the process was locked
-    /// or unlocked while any of them was.
-    away: AtomicU64,
-    uses: AtomicU64,
-    /// Commands a test has every new process run after loading the theory.
-    #[cfg(test)]
-    preamble: Mutex<Vec<u8>>,
-}
-
-#[derive(Default)]
-struct TurnState {
-    exchange: Option<Exchange>,
-    waiters: u64,
-}
-
-struct Exchange {
-    rank: Option<tamarin_utils::parallel::Rank>,
-    since: std::time::Instant,
-    interrupted: bool,
-}
-
-/// Marks an exchange as in flight until it is finished or dropped.
-struct InFlight<'a>(&'a Turn);
-
-impl InFlight<'_> {
-    /// End the exchange and report whether a waiter interrupted it.
-    fn finish(self) -> bool {
-        let exchange = self.0.state.lock().exchange.take();
-        std::mem::forget(self);
-        exchange.is_some_and(|exchange| exchange.interrupted)
-    }
-}
-
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        self.0.state.lock().exchange = None;
-    }
-}
-
-impl Turn {
-    fn begin(&self) -> InFlight<'_> {
-        let rank = tamarin_utils::parallel::Rank::current();
-        self.state.lock().exchange = Some(Exchange {
-            rank,
-            since: std::time::Instant::now(),
-            interrupted: false,
-        });
-        InFlight(self)
-    }
-
-    /// How long an exchange may run before an earlier job may interrupt it.
-    fn interrupt_after(&self) -> std::time::Duration {
-        let startup = std::time::Duration::from_micros(self.startup_micros.load(Ordering::Relaxed));
-        INTERRUPT_FLOOR.max(startup * INTERRUPT_STARTUPS)
-    }
-
-    /// How long until a job of this rank may interrupt the exchange in
-    /// flight. `None` if it may not: there is none, it was interrupted
-    /// already, or a sequential run would not reach the job first.
-    fn patience(
-        &self,
-        state: &TurnState,
-        rank: Option<&tamarin_utils::parallel::Rank>,
-    ) -> Option<std::time::Duration> {
-        let exchange = state.exchange.as_ref()?;
-        let holder = exchange.rank.as_ref()?;
-        (!exchange.interrupted && rank?.precedes(holder)).then(|| {
-            self.interrupt_after()
-                .saturating_sub(exchange.since.elapsed())
-        })
-    }
-
-    fn release(&self, waiter: u64) {
-        if waiter != 0
-            && self
-                .reserved
-                .compare_exchange(waiter, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            let _state = self.state.lock();
-            self.changed.notify_all();
-        }
-    }
-
-    /// Wait until the process is no longer held for `other`.
-    fn wait_for_release(&self, other: u64) {
-        let mut state = self.state.lock();
-        if self.reserved.load(Ordering::Acquire) == other {
-            self.changed
-                .wait_for(&mut state, std::time::Duration::from_millis(50));
-        }
-    }
-
-    /// Tell jobs that are staying away that the process is in use.
-    #[inline]
-    fn note_use(&self) {
-        if self.away.load(Ordering::Relaxed) != 0 {
-            self.uses.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// Stay away after an interruption: for `backoff`, or until nobody has
-    /// used the process for as long as an exchange may run undisturbed.
-    fn stay_away(&self, backoff: std::time::Duration) {
-        const POLL: std::time::Duration = std::time::Duration::from_millis(20);
-        self.away.fetch_add(1, Ordering::Relaxed);
-        let away = std::time::Instant::now();
-        let mut quiet = away;
-        let mut uses = self.uses.load(Ordering::Relaxed);
-        while cancellation::check().is_ok() {
-            let other = self.reserved.load(Ordering::Acquire);
-            if other != 0 {
-                self.wait_for_release(other);
-                quiet = std::time::Instant::now();
-                continue;
-            }
-            let seen = self.uses.load(Ordering::Relaxed);
-            if seen != uses {
-                uses = seen;
-                quiet = std::time::Instant::now();
-            }
-            if away.elapsed() >= backoff || quiet.elapsed() >= self.interrupt_after() {
-                break;
-            }
-            std::thread::sleep(POLL);
-        }
-        self.away.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// The reservation a waiter holds after interrupting an exchange.
-struct Waiter<'a> {
-    turn: &'a Turn,
-    id: u64,
-}
-
-impl Drop for Waiter<'_> {
-    fn drop(&mut self) {
-        self.turn.release(self.id);
-    }
-}
-
-/// Exclusive use of a process's transport and counters. The lock is given
-/// up only while an interrupted command waits to be repeated.
-struct InnerGuard<'a> {
-    guard: Option<parking_lot::MutexGuard<'a, MaudeProcessInner>>,
-    handle: &'a MaudeHandle,
-}
-
-impl Deref for InnerGuard<'_> {
-    type Target = MaudeProcessInner;
-    fn deref(&self) -> &MaudeProcessInner {
-        self.guard.as_ref().expect("the process is locked")
-    }
-}
-
-impl std::ops::DerefMut for InnerGuard<'_> {
-    fn deref_mut(&mut self) -> &mut MaudeProcessInner {
-        self.guard.as_mut().expect("the process is locked")
-    }
-}
-
-impl Drop for InnerGuard<'_> {
-    fn drop(&mut self) {
-        self.guard = None;
-        self.handle.turn.note_use();
-    }
-}
-
-impl InnerGuard<'_> {
-    /// Run one command. If a job that needs the process sooner interrupts
-    /// it, give the process up and run the command again later.
-    fn execute(&mut self, cmd: &[u8], variable_bound: u64) -> Result<Vec<u8>, MaudeError> {
-        let turn = &self.handle.turn;
-        let mut backoff = turn.interrupt_after();
-        loop {
-            let exchange = turn.begin();
-            let result = MaudeProcessInner::execute(self, cmd, variable_bound);
-            if !exchange.finish() || result.is_ok() {
-                return result;
-            }
-            // A job that interrupts once will usually be back. Stay away
-            // for longer each time, so that repeating this command does not
-            // keep holding it up.
-            self.guard = None;
-            turn.stay_away(backoff);
-            self.guard = Some(self.handle.lock_process()?);
-            backoff = (backoff * 2).min(BACKOFF_CEILING.max(turn.interrupt_after()));
-        }
-    }
-}
-
 fn spawn_maude(maude_path: &str) -> Result<(ChildStdin, ChildStdout, Child), MaudeError> {
     let mut command = Command::new(maude_path);
     tamarin_utils::process::isolate_process_group(&mut command);
@@ -2365,7 +2140,7 @@ fn check_name_registration(reply: &[u8]) -> Result<(), MaudeError> {
 /// internally to serialize exchanges with the Maude subprocess.
 ///
 /// Parallel jobs may share one handle. On the Maude backend they take turns
-/// on the process (see [`Turn`]). A native or proved-only session has no transport to
+/// on the process, one exchange at a time. A native or proved-only session has no transport to
 /// take turns on: every answer is computed on the calling thread from the
 /// request and the immutable signature, the session memos and the failure
 /// latch are behind their own short locks, and `inner` is locked only to
@@ -2384,35 +2159,11 @@ pub struct MaudeHandle {
     theory_fallback: bool,
     inner: Arc<parking_lot::Mutex<MaudeProcessInner>>,
     child: Arc<Mutex<MaudeChildReaper>>,
-    turn: Arc<Turn>,
     /// The session's memo caches, provenance tally and failure latch, read
     /// without the I/O mutex.
     caches: Arc<SharedMaudeCaches>,
-    /// Monotonically-increasing counter for fresh-variable allocation.
-    ///
-    /// Mirrors Haskell's `MonadFresh` (`FreshT m` in lib/utils): a SINGLE
-    /// global counter shared across the entire proof session so that
-    /// every `freshLVar` call gets a unique idx.  Without this, two
-    /// independent Maude calls can both compute `avoid_max + 1` as the
-    /// next witness idx and produce colliding `(name, idx)` LVars at
-    /// different sorts (e.g. `~mw:Pub:17` from one call and
-    /// `~mw:Msg:17` from another).  Those collisions break our
-    /// `(name, sort, idx)` LVar identity, leading to sort-conflated
-    /// saved source cases.
-    ///
-    /// Used by:
-    /// - `msubst_to_lnsubst_with_avoid` for Maude witness allocation.
-    /// - `freshen_witness_range` (eq_store) for post-unification renames.
-    /// - `freshen_rule` (reduction) for rule shift.
-    ///
-    /// Every consumer first calls `ensure_above(local_avoid_max)` to
-    /// guarantee the counter is at least as high as the current system
-    /// bounds, then calls `fresh_idx()` to allocate.  The counter NEVER
-    /// goes backward, so once a witness/rule idx is allocated it can
-    /// never be reused.
-    fresh_counter: Arc<AtomicU64>,
-    /// The theory signature, shared (`Arc`) with `inner` and across every
-    /// `with_fresh_counter_from` clone.  Immutable after `start()`, so
+    /// The theory signature, shared (`Arc`) with `inner` and every clone of
+    /// the handle.  Immutable after `start()`, so
     /// `maude_sig()` hands out a cheap refcount-bumped clone WITHOUT taking the
     /// IPC mutex or deep-cloning the `BTreeSet`s.
     sig: Arc<MaudeSig>,
@@ -2600,8 +2351,6 @@ impl MaudeHandle {
     ) -> Result<Self, MaudeError> {
         backend.validate().map_err(MaudeError::Other)?;
         caches.backend.get_or_init(|| backend);
-        // Wrap once: `inner`, the handle, and every `with_fresh_counter_from`
-        // clone share this single immutable signature.
         let sig = Arc::new(sig);
         // stderr: INHERIT, not pipe.  HS uses `runInteractiveCommand`
         // (System.Process) at Maude/Process.hs, which opens a PIPE for
@@ -2631,12 +2380,10 @@ impl MaudeHandle {
             restart: false,
         }));
         let indexed = reduction_heads_indexed(&sig);
-        let turn = Arc::<Turn>::default();
         let mut inner = MaudeProcessInner {
             backend,
             maude_path: maude_path.to_owned(),
             child: reaper.clone(),
-            turn: turn.clone(),
             initialized: false,
             ordered_variables: 0,
             stdin,
@@ -2654,11 +2401,7 @@ impl MaudeHandle {
             theory_fallback: false,
             inner: Arc::new(parking_lot::Mutex::new(inner)),
             child: reaper,
-            turn,
             caches,
-            // The global fresh counter starts at 0 (HS-faithful: HS's
-            // `MonadFresh` global counter starts at 0).
-            fresh_counter: Arc::new(AtomicU64::new(0)),
             native_declarations: (!backend.uses_maude()).then(|| Arc::new(sig.declared_fun_syms())),
             // The two normal-form shortcuts of `reduce` save a round trip to
             // Maude. Proved-only has none to save: every reduction is the
@@ -2920,122 +2663,6 @@ impl MaudeHandle {
         }
     }
 
-    /// Return the next unique idx and increment the counter.
-    /// Mirrors Haskell's `freshIdent` / `freshLVar` — every call returns
-    /// a globally-unique integer across the entire proof session.
-    pub fn fresh_idx(&self) -> u64 {
-        self.fresh_counter.fetch_add(1, Ordering::SeqCst)
-    }
-
-    /// Atomically reserve `n` consecutive idxs from the global counter,
-    /// returning the FIRST one.  Used by `freshen_rule` to shift a rule's
-    /// vars into a globally unique range without per-call collisions.
-    /// Haskell's MonadFresh equivalent: `freshIdents n` (replicates
-    /// `freshIdent` n times).
-    pub fn reserve_idxs(&self, n: u64) -> u64 {
-        if n == 0 {
-            return self.fresh_counter.load(Ordering::SeqCst);
-        }
-        self.fresh_counter.fetch_add(n, Ordering::SeqCst)
-    }
-
-    /// Bump the counter so the next allocation is strictly greater than `n`.
-    /// No-op if the counter is already > `n`.  Callers use this before
-    /// `fresh_idx()` to guarantee new allocations don't collide with
-    /// any system var below `n`.  The counter never goes backward.
-    pub fn ensure_above(&self, n: u64) {
-        let target = n.saturating_add(1);
-        let mut cur = self.fresh_counter.load(Ordering::SeqCst);
-        while cur < target {
-            match self.fresh_counter.compare_exchange(
-                cur,
-                target,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return,
-                Err(actual) => cur = actual,
-            }
-        }
-    }
-
-    /// Current counter value (for diagnostics / probe output).
-    pub fn fresh_counter_peek(&self) -> u64 {
-        self.fresh_counter.load(Ordering::SeqCst)
-    }
-
-    /// Force-set the counter to `n` (overwriting the current value
-    /// even if `n` is BELOW current).  Used by `apply_eq_store` to
-    /// reset the counter between per-variant Maude calls so each
-    /// variant's witness allocation starts from the same baseline —
-    /// HS-faithful `evalFreshAvoiding` semantics where each
-    /// per-variant `applyBound` call has its own fresh state.
-    ///
-    /// IMPORTANT: callers MUST advance the counter back to the high
-    /// water mark after the per-variant loop or subsequent
-    /// allocations could collide with the per-variant outputs.
-    pub fn reset_counter_to(&self, n: u64) {
-        self.fresh_counter.store(n, Ordering::SeqCst);
-    }
-
-    /// Clone this handle but with a FRESH fresh_counter initialised to
-    /// `avoid_max + 1`.  Mirrors Haskell's `runReduction _ _ _ (avoid sys)`
-    /// — every Reduction starts with a counter that's local to that
-    /// Reduction call, computed from the system's current free-var max.
-    /// Within the Reduction the counter advances (so sequential calls
-    /// don't collide), but the next Reduction starts fresh.
-    ///
-    /// The Maude PROCESS state (the `inner`/`child` Arcs) is shared —
-    /// only the counter is per-handle. Logical variable indices are scoped by
-    /// each call's conversion context; the shared process serializes queries
-    /// and registers wire names in a consistent order before executing them.
-    pub fn with_fresh_counter_from(&self, avoid_max: u64) -> MaudeHandle {
-        MaudeHandle {
-            backend: self.backend,
-            #[cfg(feature = "lean-unification")]
-            theory_fallback: self.theory_fallback,
-            inner: self.inner.clone(),
-            child: self.child.clone(),
-            turn: self.turn.clone(),
-            caches: self.caches.clone(),
-            fresh_counter: Arc::new(AtomicU64::new(avoid_max.saturating_add(1))),
-            reduce_by_symbol: self.reduce_by_symbol,
-            reduce_by_structure: self.reduce_by_structure,
-            sig: Arc::clone(&self.sig),
-            native_declarations: self.native_declarations.clone(),
-            #[cfg(feature = "lean-unification")]
-            native_rules: Arc::clone(&self.native_rules),
-            #[cfg(feature = "lean-unification")]
-            reference: self.reference,
-        }
-    }
-
-    /// Like [`with_fresh_counter_from`] but takes the NEXT-draw value
-    /// directly (HS `FreshState` units).  HS `avoid sys` (LTerm.hs,
-    /// `maybe 0 (succ . snd) . boundsVarIdx`) is legitimately 0 for a
-    /// system with NO free variables (e.g. a lemma's root system: closed
-    /// formula, no nodes), which the `avoid_max + 1` form cannot express.
-    pub fn with_fresh_counter_next(&self, next: u64) -> MaudeHandle {
-        MaudeHandle {
-            backend: self.backend,
-            #[cfg(feature = "lean-unification")]
-            theory_fallback: self.theory_fallback,
-            inner: self.inner.clone(),
-            child: self.child.clone(),
-            turn: self.turn.clone(),
-            caches: self.caches.clone(),
-            fresh_counter: Arc::new(AtomicU64::new(next)),
-            reduce_by_symbol: self.reduce_by_symbol,
-            reduce_by_structure: self.reduce_by_structure,
-            sig: Arc::clone(&self.sig),
-            native_declarations: self.native_declarations.clone(),
-            #[cfg(feature = "lean-unification")]
-            native_rules: Arc::clone(&self.native_rules),
-            #[cfg(feature = "lean-unification")]
-            reference: self.reference,
-        }
-    }
-
     /// The theory signature.  Cheap: a refcount bump on the shared immutable
     /// `Arc<MaudeSig>` — NO IPC-mutex lock and NO deep clone of the signature's
     /// `BTreeSet`s.  Hot proof-search predicates probe `reducible_fun_syms_fast`
@@ -3086,98 +2713,38 @@ impl MaudeHandle {
     }
 
     /// Lock the process for this job. A cancelled waiter leaves without it.
+    ///
+    /// Callers hold the lock for one exchange, and Tamarin's Maude queries
+    /// terminate, so a job that needs the process waits for at most the
+    /// query in flight, even one a speculative branch started. parking_lot's
+    /// eventual fairness keeps a job that queries back to back from starving
+    /// a waiter.
     #[inline]
-    fn lock_inner(&self) -> Result<InnerGuard<'_>, cancellation::Cancelled> {
-        Ok(InnerGuard {
-            guard: Some(self.lock_process()?),
-            handle: self,
-        })
-    }
-
-    #[inline]
-    fn lock_process(
+    fn lock_inner(
         &self,
     ) -> Result<parking_lot::MutexGuard<'_, MaudeProcessInner>, cancellation::Cancelled> {
         // Cached operations frequently take an uncontended lock.
-        if self.turn.reserved.load(Ordering::Relaxed) == 0
-            && let Some(guard) = self.inner.try_lock()
-            // An interrupting job may have reserved the process meanwhile.
-            && self.turn.reserved.load(Ordering::Acquire) == 0
-        {
-            self.turn.note_use();
-            cancellation::check()?;
-            return Ok(guard);
-        }
-        self.lock_process_contended()
+        let guard = match self.inner.try_lock() {
+            Some(guard) => guard,
+            None => self.lock_inner_contended()?,
+        };
+        cancellation::check()?;
+        Ok(guard)
     }
 
     #[cold]
-    fn lock_process_contended(
+    fn lock_inner_contended(
         &self,
     ) -> Result<parking_lot::MutexGuard<'_, MaudeProcessInner>, cancellation::Cancelled> {
         const POLL: std::time::Duration = std::time::Duration::from_secs(1);
-        let turn = &*self.turn;
-        let mut waiter = Waiter { turn, id: 0 };
         loop {
             cancellation::check()?;
-            // A job waiting for a value this one is building can lend it an
-            // earlier rank at any time.
-            let rank = tamarin_utils::parallel::Rank::current();
-            let reserved = turn.reserved.load(Ordering::Acquire);
-            if reserved != 0 && reserved != waiter.id {
-                turn.wait_for_release(reserved);
-                continue;
-            }
             // Wake on unlock, like an ordinary mutex. The timeout bounds
-            // cancellation latency and the wait behind a speculative exchange.
-            let wait = turn
-                .patience(&turn.state.lock(), rank.as_ref())
-                .map_or(POLL, |wait| {
-                    wait.clamp(std::time::Duration::from_millis(1), POLL)
-                });
-            if let Some(guard) = self.inner.try_lock_for(wait) {
-                let reserved = turn.reserved.load(Ordering::Acquire);
-                if reserved != 0 && reserved != waiter.id {
-                    continue;
-                }
-                turn.note_use();
-                cancellation::check()?;
+            // cancellation latency.
+            if let Some(guard) = self.inner.try_lock_for(POLL) {
                 return Ok(guard);
             }
-            waiter.id = self.interrupt_exchange(rank.as_ref(), waiter.id);
         }
-    }
-
-    /// Kill the exchange in flight if a sequential run would reach `rank`
-    /// first and the exchange has had its time, and hold the process for
-    /// this waiter. Returns the waiter's reservation: `held`, or a new one.
-    fn interrupt_exchange(&self, rank: Option<&tamarin_utils::parallel::Rank>, held: u64) -> u64 {
-        let turn = &*self.turn;
-        let mut state = turn.state.lock();
-        if turn.reserved.load(Ordering::Acquire) != held
-            || !turn
-                .patience(&state, rank)
-                .is_some_and(|left| left.is_zero())
-        {
-            return held;
-        }
-        let exchange = state.exchange.as_mut().expect("an exchange is in flight");
-        if tamarin_utils::env_gate!("TAM_DBG_MAUDE_INTERRUPT") {
-            eprintln!("[maude-interrupt] after {:?}", exchange.since.elapsed());
-        }
-        exchange.interrupted = true;
-        let id = if held == 0 {
-            state.waiters += 1;
-            turn.reserved.store(state.waiters, Ordering::Release);
-            state.waiters
-        } else {
-            held
-        };
-        self.child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate();
-        id
     }
 
     /// Run a command whose reply depends on the command alone, or return
@@ -3325,28 +2892,6 @@ impl MaudeHandle {
             // conventions: no reduce-cache insert, no `norm_count` /
             // cache-stat bump.
             if self.reduce_by_structure && crate::norm::nf_via_haskell(&self.sig, t) {
-                // `TAM_RS_VERIFY_REDUCE_NF` oracle: ALSO run the real
-                // Maude round-trip this fast path elides and panic if
-                // Maude's answer differs from `t`.  Dead-cheap when
-                // unset; nothing reaches stdout.
-                if tamarin_utils::env_gate!("TAM_RS_VERIFY_REDUCE_NF") {
-                    let mt = lterm_to_mterm_global(t, &mut ctx);
-                    let mut cmd = b"reduce ".to_vec();
-                    pp_mterm_into(&mt, &mut cmd);
-                    cmd.extend_from_slice(b" .\n");
-                    let reply = self.lock_inner()?.execute(&cmd, ctx.variable_bound())?;
-                    let mt_back = maude_parse::parse_reduce_reply_with_sig(&reply, &self.sig)?;
-                    let mut next = 0;
-                    let maude_result = mterm_to_lnterm(&mt_back, &mut ctx, "z", &mut next);
-                    if maude_result != *t {
-                        panic!(
-                            "TAM_RS_VERIFY_REDUCE_NF: nf_via_haskell certified \
-                             a non-fixpoint as normal form — input {:?} but \
-                             Maude reduced it to {:?}",
-                            t, maude_result,
-                        );
-                    }
-                }
                 self.caches
                     .provenance
                     .record(Asked::Reduce, Origin::SharedRust);
@@ -3399,7 +2944,7 @@ impl MaudeHandle {
             inner.stats.norm_count += 1;
             reply
         };
-        let mt_back = maude_parse::parse_reduce_reply_with_sig(&reply, &self.sig)?;
+        let mt_back = maude_parse::parse_reduce_reply(&reply, &self.sig)?;
         let mut next = 0;
         let result = mterm_to_lnterm(&mt_back, &mut ctx, "z", &mut next);
         self.caches
@@ -3675,9 +3220,9 @@ impl MaudeHandle {
             return Ok(true);
         }
         if self.is_ac_free() {
-            let local = crate::unification::unify_lnterm_no_ac(eqs.to_vec());
+            let local = crate::unification::unify_lnterm_factored(eqs.to_vec());
             tally(Origin::SharedRust);
-            return Ok(local.is_ok());
+            return Ok(local.is_some_and(|(_, residual)| residual.is_empty()));
         }
         let hash = EqsKey::hash_of(eqs, false);
         // Cache locks below are scoped to the single `get` / `insert`
@@ -4974,7 +4519,7 @@ impl MaudeHandle {
         let reply = self.execute_memo(&cmd, ctx.variable_bound(), Asked::Unify, |s| {
             s.unify_count += 1
         })?;
-        let msubsts = maude_parse::parse_unify_reply_with_sig(&reply, &self.sig)?;
+        let msubsts = maude_parse::parse_unify_reply(&reply, &self.sig)?;
         decode_unify_reply(&msubsts, &ctx, factored_m)
     }
 
@@ -5199,7 +4744,7 @@ impl MaudeHandle {
             Term::Lit(lit) => {
                 let sort = match lit {
                     Lit::Var(v) => v.sort,
-                    Lit::Con(n) => crate::maude_types::sort_of_name(n),
+                    Lit::Con(n) => crate::lterm::sort_of_name(n),
                 };
                 return (sort != LSort::Nat).then_some(true);
             }
@@ -5294,30 +4839,43 @@ impl MaudeHandle {
         if let Some(answers) = self.match_front_end(eqs)? {
             return Ok(answers);
         }
-        let mut ctx = ConvCtx::new();
-        // `subjs` ← each `eq.lhs` (HS `t1s = a = subject`);
-        // `pats`  ← each `eq.rhs` (HS `t2s = b = pattern`).
         self.require_maude("matching")?;
-        let mut subjs: Vec<MTerm> = Vec::with_capacity(eqs.len());
+        self.match_query(eqs, false)
+    }
+
+    /// HS `matchCmd` round trip: `match PATTERN <=? SUBJECT` over `eqs`,
+    /// with `pattern_is_lhs` naming the side of each `Equal` that is the
+    /// pattern.  Each equation converts `lhs` then `rhs`, so the variable
+    /// numbering (and the memoized command) does not depend on that choice.
+    /// Each match lists its bindings in variable order, as HS `substToList`
+    /// lists the map `msubstToLSubstVFree` builds.
+    fn match_query(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        pattern_is_lhs: bool,
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+        let mut ctx = ConvCtx::new();
         let mut pats: Vec<MTerm> = Vec::with_capacity(eqs.len());
+        let mut subjs: Vec<MTerm> = Vec::with_capacity(eqs.len());
         for eq in eqs {
-            subjs.push(lterm_to_mterm_global(&eq.lhs, &mut ctx));
-            pats.push(lterm_to_mterm_global(&eq.rhs, &mut ctx));
+            let lhs = lterm_to_mterm_global(&eq.lhs, &mut ctx);
+            let rhs = lterm_to_mterm_global(&eq.rhs, &mut ctx);
+            if pattern_is_lhs {
+                pats.push(lhs);
+                subjs.push(rhs);
+            } else {
+                pats.push(rhs);
+                subjs.push(lhs);
+            }
         }
-        // `match in MSG : list(pats) <=? list(subjs) .`
-        // Mirrors HS `matchCmd` (`Maude/Process.hs`): PATTERN on the
-        // left (vars bind), SUBJECT on the right (its variables stay rigid).
-        // `pp_mterm_list` emits `list( cons(t1, cons(t2, nil)) )` style,
-        // formatting the borrowed slice directly without a `Vec`+`Arc`
-        // round-trip.
         let cmd = pp_match_cmd(&pats, &subjs);
         let reply = self.execute_memo(&cmd, ctx.variable_bound(), Asked::Match, |s| {
             s.match_count += 1
         })?;
-        let msubsts = maude_parse::parse_match_reply_with_sig(&reply, &self.sig)?;
-        let mut out = Vec::with_capacity(msubsts.len());
-        for ms in &msubsts {
-            out.push(msubst_to_lnsubst(ms, &mut ctx)?);
+        let msubsts = maude_parse::parse_match_reply(&reply, &self.sig)?;
+        let mut out = convert_reply(&msubsts, &ctx, BackConv::VFree)?;
+        for bindings in &mut out {
+            order_match_bindings(bindings);
         }
         Ok(out)
     }
@@ -5350,7 +4908,6 @@ impl MaudeHandle {
         pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
         self.check_backend_status()?;
-        use crate::lterm::LVar;
         // Proved-only answers every match through the proved total matcher,
         // which takes the scope of bindable variables directly.
         #[cfg(feature = "lean-unification")]
@@ -5407,55 +4964,24 @@ impl MaudeHandle {
             self.order_native_alternatives(&mut answers);
             return Ok(answers);
         }
-        // Step 1: collect ALL non-pattern free vars from BOTH sides.
-        // The same LVar appearing on both sides must skolemize to the
-        // same Name so the two occurrences match each other.
-        let mut free_vars: std::collections::BTreeSet<LVar> = std::collections::BTreeSet::new();
-        for eq in eqs {
-            collect_free_non_pattern_vars(&eq.lhs, pattern_vars, &mut free_vars);
-            collect_free_non_pattern_vars(&eq.rhs, pattern_vars, &mut free_vars);
-        }
-        let (skolem_map, reverse) =
-            build_skolem_maps(&free_vars, eqs.iter().flat_map(|eq| [&eq.lhs, &eq.rhs]))?;
-        // Step 2: rewrite BOTH sides via the shared skolem_map.
+        // One skolem constant per free variable, shared by both sides.
         let rewritten_eqs: Vec<Equal<LNTerm>> = eqs
             .iter()
             .map(|eq| Equal {
-                lhs: rewrite_skolem(&eq.lhs, &skolem_map),
-                rhs: rewrite_skolem(&eq.rhs, &skolem_map),
+                lhs: rewrite_skolem(&eq.lhs, pattern_vars),
+                rhs: rewrite_skolem(&eq.rhs, pattern_vars),
             })
             .collect();
-
         self.require_maude("rigid-context matching")?;
-        let mut ctx = ConvCtx::new();
-        let mut pats: Vec<MTerm> = Vec::with_capacity(rewritten_eqs.len());
-        let mut subjs: Vec<MTerm> = Vec::with_capacity(rewritten_eqs.len());
-        for eq in &rewritten_eqs {
-            pats.push(lterm_to_mterm_global(&eq.lhs, &mut ctx));
-            subjs.push(lterm_to_mterm_global(&eq.rhs, &mut ctx));
-        }
-        // Maude's `match A <=? B` syntax means: find σ such that B = σ(A).
-        // So A is the PATTERN (left), B is the SUBJECT (right).
-        // Callers of THIS routine pass `Equal { lhs = pattern, rhs =
-        // subject }`, so the command is `match pattern(lhs) <=?
-        // subject(rhs)`.  The plain `match_eqs` uses the OPPOSITE `Equal`
-        // field order (`lhs = subject, rhs = pattern`, faithful to HS's
-        // `Equal a b = Equal subject pattern`); it still emits
-        // `match PATTERN <=? SUBJECT` on the wire, just sourced from the
-        // flipped fields.  So both matchers emit pattern-on-the-left,
-        // which is what Maude requires (vars bind in the left operand).
-        let cmd = pp_match_cmd(&pats, &subjs);
-        let reply = self.execute_memo(&cmd, ctx.variable_bound(), Asked::Match, |s| {
-            s.match_count += 1
-        })?;
-        let msubsts = maude_parse::parse_match_reply_with_sig(&reply, &self.sig)?;
-        let mut out = Vec::with_capacity(msubsts.len());
-        for ms in &msubsts {
-            let lnsubst = msubst_to_lnsubst(ms, &mut ctx)?;
-            // Un-skolemize all bindings so the caller gets LVars back.
-            out.push(unskolemize_subst(lnsubst, &reverse));
-        }
-        Ok(out)
+        Ok(self
+            .match_query(&rewritten_eqs, true)?
+            .into_iter()
+            .map(|sub| {
+                sub.into_iter()
+                    .map(|(lv, lt)| (lv, unskolemize(&lt)))
+                    .collect()
+            })
+            .collect())
     }
 
     #[cfg(feature = "lean-unification")]
@@ -6031,6 +5557,7 @@ impl MaudeHandle {
                 } else {
                     self.caches.provenance.record(Asked::Variants, origin);
                 }
+                let answers = present_as_maude_variants(t, answers);
                 trace_variant_family(t, &answers);
                 return Ok(answers);
             }
@@ -6050,34 +5577,71 @@ impl MaudeHandle {
         let reply = self.execute_memo(&cmd, ctx.variable_bound(), Asked::Variants, |s| {
             s.var_count += 1
         })?;
-        let msubsts = maude_parse::parse_variants_reply_with_sig(&reply, &self.sig)?;
-        let mut out = Vec::with_capacity(msubsts.len());
-        // HS-faithful: each variant's back-conversion uses a fresh ctx
-        // clone.  Mirrors HS `msubstToLSubstVFresh` (Maude/Types.hs)
-        // where each call to `runBackConversion (...) bindings` runs
-        // `evalBindT back bindings` with the same INITIAL bindings —
-        // augmentations to the binding map are per-call.
-        //
-        // Without this, the shared `ctx.inverse` causes
-        // `MaudeLit::FreshVar(N, sort)` to collide between variants —
-        // variant 1's `#1:Msg` and variant 2's `%1:Msg` both parse to
-        // `FreshVar(1, Msg)` (`maude_parse.rs::parse_term` collapses
-        // # and %) and the second lookup returns the first's LVar.
-        //
-        // HS-faithful: variant back-conversion uses hint "x" unconditionally
-        // (Maude/Types.hs), NOT the perform_split-motivated
-        // name-preserve path used by `unify`/`match`.  The variants flow
-        // into `composeVFresh`+`pracVariants` rendering; using "x" here
-        // matches both HS's printed `~k = ~x.5` form AND HS's variant
-        // ordering after the per-variant Ord sort (Ord LVar = idx <> sort
-        // <> name puts `~x.N` AFTER same-idx `~na.N`/`~nb.N`).
-        for ms in &msubsts {
-            let mut variant_ctx = ctx.clone();
-            out.push(msubst_to_lnsubst_unify(ms, &mut variant_ctx)?);
-        }
+        let msubsts = maude_parse::parse_variants_reply(&reply, &self.sig)?;
+        // HS `variantsViaMaude` (Maude/Process.hs) converts each variant
+        // with `msubstToLSubstVFresh`.
+        let out = convert_reply(&msubsts, &ctx, BackConv::VFresh)?;
         trace_variant_family(t, &out);
         Ok(out)
     }
+}
+
+/// Present a family of variants of `t` listed in this process as the Maude
+/// backend presents Maude's reply ([`convert_reply`] with
+/// `BackConv::VFresh`, HS `msubstToLSubstVFresh`).
+///
+/// The in-process routes name their witnesses `x` and number them as the
+/// earlier port of the reply decoder did: from one, above every query
+/// variable called `x`, in order of first occurrence. HS numbers them from
+/// `avoid (M.elems bindings)`, above every query variable, so each witness
+/// is shifted by the same amount, which keeps their order and gaps (a
+/// renaming of fresh variables, so the family is the same). Each member then
+/// drops its renamings (`removeRenamings`).
+#[cfg(feature = "lean-unification")]
+fn present_as_maude_variants(
+    t: &LNTerm,
+    answers: Vec<Vec<(crate::lterm::LVar, LNTerm)>>,
+) -> Vec<Vec<(crate::lterm::LVar, LNTerm)>> {
+    use crate::lterm::HasFrees;
+    let mut query = Vec::new();
+    t.for_each_free(&mut |v| query.push(*v));
+    let earlier = query
+        .iter()
+        .filter(|v| v.name == "x")
+        .map(|v| v.idx)
+        .max()
+        .map_or(1, |highest| highest.saturating_add(1).max(1));
+    let avoid = query
+        .iter()
+        .map(|v| v.idx.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    let is_witness =
+        |v: &crate::lterm::LVar| v.name == "x" && v.idx >= earlier && !query.contains(v);
+    answers
+        .into_iter()
+        .map(|answer| {
+            let renumbered: Vec<(crate::lterm::LVar, LNTerm)> = answer
+                .into_iter()
+                .map(|(v, image)| {
+                    let image = image.map_free(&mut |w| {
+                        if is_witness(&w) {
+                            crate::lterm::LVar {
+                                idx: (w.idx - earlier).saturating_add(avoid),
+                                ..w
+                            }
+                        } else {
+                            w
+                        }
+                    });
+                    (v, image)
+                })
+                .collect();
+            crate::subst_vfresh::LSubstVFresh::from_list(renumbered)
+                .remove_renamings()
+                .to_list()
+        })
+        .collect()
 }
 
 /// `TAM_DBG_UNIFY=1` prints every unification request with its answers as
@@ -6108,10 +5672,7 @@ fn decode_variants(
     msubsts: &[MSubst],
     ctx: &ConvCtx,
 ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
-    msubsts
-        .iter()
-        .map(|ms| msubst_to_lnsubst_unify(ms, &mut ctx.clone()))
-        .collect()
+    convert_reply(msubsts, ctx, BackConv::VFresh)
 }
 
 /// `TAM_DBG_VARIANTS=1` prints every variant family as it is handed to the
@@ -6197,6 +5758,7 @@ fn free_composition(
 
 /// Convert residual witnesses into the caller's scope and compose with the
 /// free substitution obtained by factoring the original equations.
+#[cfg(feature = "lean-unification")]
 fn compose_residual_arms(
     arms: Vec<Vec<(crate::lterm::LVar, LNTerm)>>,
     factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
@@ -6207,33 +5769,6 @@ fn compose_residual_arms(
             crate::subst_vfresh::compose_vfresh(&fresh, factored).to_list()
         })
         .collect()
-}
-
-/// The solver's fresh supply.  HS `Reduction` is
-/// `StateT System (FreshT (DisjT (Reader ProofContext)))` (Reduction.hs)
-/// and `Control.Monad.Fresh` re-exports the FAST `FreshT`
-/// (Control/Monad/Fresh.hs), so the name is ignored and both methods draw
-/// from the one counter (Control/Monad/Fresh/Class.hs).
-impl MonadFresh for &MaudeHandle {
-    fn fresh_ident(&mut self, _name: &str) -> u64 {
-        self.reserve_idxs(1)
-    }
-
-    fn fresh_idents(&mut self, k: u64) -> u64 {
-        self.reserve_idxs(k)
-    }
-}
-
-/// One-letter sort tag for synthesizing skolem constant names.
-fn sort_tag(s: crate::lterm::LSort) -> &'static str {
-    use crate::lterm::LSort;
-    match s {
-        LSort::Msg => "M",
-        LSort::Pub => "P",
-        LSort::Fresh => "F",
-        LSort::Node => "N",
-        LSort::Nat => "T",
-    }
 }
 
 /// Build a conjunction-equation Maude command: `<prefix>lhs =? rhs /\ ... .\n`.
@@ -6274,78 +5809,14 @@ fn decode_unify_reply(
     ctx: &ConvCtx,
     factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
 ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
-    // HS `avoid (M.elems bindings)` (`runBackConversion`,
-    // Term/Maude/Types.hs, via
-    // LTerm.hs `avoid = maybe 0 (succ . snd) . boundsVarIdx`):
-    // the witness fresh-supply floor is the max idx over ALL of the
-    // query's own binding vars — i.e. the vars of `maude_eqs`, which
-    // `lterm_to_mterm_global` has registered in `ctx`'s inverse map.
-    // This is the ONLY input to witness numbering: HS injects NO
-    // system-wide avoid (there is no HS `avoid` parameter on unify), so
-    // neither do we.  Each reply arm is converted below in this SAME
-    // local scope, never reading or advancing `self`'s session counter.
-    let mut input_max = 0u64;
-    for lit in ctx.bindings().values() {
-        if let crate::vterm::Lit::Var(lv) = lit
-            && lv.idx > input_max
-        {
-            input_max = lv.idx;
-        }
-    }
-    let mut out = Vec::with_capacity(msubsts.len());
-    // HS-faithful per-unifier conversion (Term/Maude/Process.hs
-    // + Term/Maude/Types.hs).  HS does:
-    //   map (msubstToLSubstVFresh bindings) <$> parseUnifyReply ...
-    // where each `msubstToLSubstVFresh bindings substMaude` calls
-    //   runBackConversion (traverse translate substMaude) bindings
-    // and `runBackConversion back bindings =
-    //   evalBindT back bindings `evalFreshAvoiding` M.elems bindings`.
-    //
-    // Every unifier conversion gets:
-    //   (a) the SAME initial bind-map `bindings` (the toMaude
-    //       conversion's output) — no carryover of witness/FreshVar
-    //       allocations from one unifier to the next, AND
-    //   (b) a fresh supply seeded LOCALLY at `avoid (M.elems bindings)`
-    //       = `input_max + 1` — the SAME base per unifier, drawn ONLY
-    //       from the query's own vars.  HS reads NO global fresh state
-    //       here and writes NONE back: after `evalFreshAvoiding` the
-    //       supply is discarded, so a `unifyViaMaude` call is
-    //       counter-neutral (the session `MonadFresh` state is
-    //       unchanged across it).
-    //
-    // This per-unifier same-base restart is load-bearing for arm Ord:
-    // on Resp_1 / Init_1 / generate_ltk multi-AC arms
-    // (UM_wPFS::wPFS_responder_key + JKL_TS2_2008), the Mult arm's
-    // witness gets a lower idx than the "everything-equates" arm's
-    // because it traverses fewer distinct FreshVars before the equate
-    // target, so HS sorts Mult before Equates under the SubstVFresh Ord.
-    //
-    // Faithful realisation: convert each arm on its OWN clone of the
-    // shared `ctx`, seeding the witness supply at the same local
-    // `input_max` via `msubst_to_lnsubst_with_avoid`.  The session
-    // counter (`self`) is never passed, never read, never advanced —
-    // matching HS's pure `evalFreshAvoiding` scope.  Sharing `ctx` (or
-    // the counter) across arms would collapse the per-arm idx
-    // differences and mis-order the arms (fallback to VALUE-structure
-    // Ord).
-    for ms in msubsts {
-        let mut per_arm_ctx = ctx.clone();
-        out.push(msubst_to_lnsubst_with_avoid(
-            ms,
-            &mut per_arm_ctx,
-            input_max,
-        )?);
-    }
-    // HS-faithful `removeRenamings` (Maude/Types.hs): HS's
-    // `msubstToLSubstVFresh bindings substMaude` ends with
-    // `removeRenamings $ substFromListVFresh slist` — drops every
-    // entry whose image is just a Var with no role elsewhere in
-    // the substitution (`isRenamedVar` in SubstVFresh.hs).
-    // RS's `msubst_to_lnsubst_with_avoid` returns the raw slist without
-    // that filter, so it is applied here: left in, the trivial rename
-    // entries reach the disjunction's substs as extra node-id bindings
-    // and drive spurious `setNodes` collisions.
-    Ok(compose_residual_arms(out, factored))
+    // `flattenUnif (subst, substs) = map (`composeVFresh` subst) substs`.
+    Ok(convert_reply(msubsts, ctx, BackConv::VFresh)?
+        .into_iter()
+        .map(|arm| {
+            let arm = crate::subst_vfresh::LSubstVFresh::<crate::lterm::Name>::from_list(arm);
+            crate::subst_vfresh::compose_vfresh(&arm, factored).to_list()
+        })
+        .collect())
 }
 
 /// Build a `match in MSG : <pats> <=? <subjs> .\n` command.  Pattern list on the
@@ -6361,10 +5832,11 @@ fn pp_match_cmd(pats: &[MTerm], subjs: &[MTerm]) -> Vec<u8> {
     cmd
 }
 
-/// Build the forward (LVar→skolem `Name`) and reverse (`Name`→LVar) skolem maps
-/// for `vars`, assigning synthetic constants in BTreeSet iteration order via
-/// `skolem_name`, avoiding every original constant and previously allocated
-/// identity. A reserved-looking string alone is not a disjoint namespace.
+/// Freeze `vars` into their skolem constants ([`skolem_name`]) for a caller
+/// that thaws a result with [`thaw`]: the forward (LVar→skolem `Name`) and
+/// reverse (`Name`→LVar) maps. Fails if one of `terms` already holds one of
+/// these constants, which would then thaw too.
+#[cfg(feature = "lean-unification")]
 pub(crate) fn build_skolem_maps<'a>(
     vars: &std::collections::BTreeSet<crate::lterm::LVar>,
     terms: impl IntoIterator<Item = &'a LNTerm>,
@@ -6394,171 +5866,85 @@ pub(crate) fn build_skolem_maps<'a>(
     }
     let mut skolem_map = std::collections::BTreeMap::new();
     let mut reverse = std::collections::BTreeMap::new();
-    let mut counter = 0_u64;
     for lv in vars {
-        let n = loop {
-            let n = skolem_name(counter, lv);
-            counter = counter.checked_add(1).ok_or_else(|| {
-                MaudeError::Other("rigid matching identity capacity exceeded".into())
-            })?;
-            if occupied.insert(n) {
-                break n;
-            }
-        };
+        let n = skolem_name(lv);
+        if !occupied.insert(n) {
+            return Err(MaudeError::Other(
+                "a term already holds the skolem constant of its variable".into(),
+            ));
+        }
         skolem_map.insert(*lv, n);
         reverse.insert(n, *lv);
     }
     Ok((skolem_map, reverse))
 }
 
-/// Un-skolemize the range of each binding in `sub`, mapping synthetic
-/// constants back to their original LVars via `reverse`.  Used by
-/// `match_eqs_skolemize_both`'s result loop.
-fn unskolemize_subst(
-    sub: Vec<(crate::lterm::LVar, LNTerm)>,
-    reverse: &std::collections::BTreeMap<crate::lterm::Name, crate::lterm::LVar>,
-) -> Vec<(crate::lterm::LVar, LNTerm)> {
-    sub.into_iter()
-        .map(|(lv, lt)| (lv, unskolemize(&lt, reverse)))
-        .collect()
-}
-
-/// Build the synthetic skolem-constant `Name` for a free/subject `LVar`
-/// `lv`, using `counter` to keep the id unique across one match call.
-///
-/// The constant must round-trip through Maude with the SAME order-sorted
-/// behaviour HS gives a `SkConst`, whose sort is `lvarSort v`
-/// (`sortOfSkol`, Guarded.hs) — i.e. the variable's *own* sort, which may be
-/// `Msg`.  Maude's `match A <=? B` requires the pattern's declared sort
-/// to be a supersort of the subject's, so encoding a `Msg`-sorted
-/// subject variable as `Pub` (a strict subsort of `Msg`) would let it
-/// match a `Pub` pattern position that HS would reject — an over-match
-/// that can change `--prove` results.
-///
-/// `NameTag` has no `Msg` variant, and adding one would break the many
-/// exhaustive `match`es on it across other crates.  Instead we carry a
-/// `Msg`-sorted skolem as a `NameTag::Pub` `Name` whose id begins with
-/// `maude_types::SKOLEM_MSG_PREFIX`; `maude_types::sort_of_name`
-/// recognises that sentinel and reports `LSort::Msg`, so the emitted
-/// Maude constant is `c(i)` (op `c : Nat -> Msg`) rather than `p(i)`.
-/// For every other sort the matching `NameTag` already yields the right
-/// Maude sort directly.
-fn skolem_name(counter: u64, lv: &crate::lterm::LVar) -> crate::lterm::Name {
-    use crate::lterm::{LSort, Name, NameTag};
-    // Every sort shares the `<prefix><counter>_<name>_<idx>_<sortTag>` id
-    // layout, so distinct LVars stay distinct; only `Msg` swaps the prefix
-    // for the sentinel `sort_of_name` decodes back to `LSortMsg`.
-    let (tag, prefix) = match lv.sort {
-        LSort::Msg => (NameTag::Pub, crate::maude_types::SKOLEM_MSG_PREFIX),
-        LSort::Pub => (NameTag::Pub, "__sk"),
-        LSort::Fresh => (NameTag::Fresh, "__sk"),
-        LSort::Nat => (NameTag::Nat, "__sk"),
-        LSort::Node => (NameTag::Node, "__sk"),
-    };
-    let id = format!(
-        "{}{}_{}_{}_{}",
-        prefix,
-        counter,
-        lv.name,
-        lv.idx,
-        sort_tag(lv.sort)
-    );
-    Name::new(tag, id)
-}
-
-/// Walk an `LNTerm` and replace any `Lit::Con(name)` whose `name` is in
-/// `reverse` with the corresponding original `Lit::Var(lv)`.  Used to
-/// un-skolemize match results from `match_eqs_skolemize_both`. Rebuild AC/C
-/// applications canonically: replacing constants with variables changes ordering.
-pub(crate) fn unskolemize(
+/// Replace each constant of `t` that `reverse` maps with its variable,
+/// rebuilding AC/C applications canonically: replacing constants with
+/// variables changes their order.
+#[cfg(feature = "lean-unification")]
+pub(crate) fn thaw(
     t: &LNTerm,
     reverse: &std::collections::BTreeMap<crate::lterm::Name, crate::lterm::LVar>,
 ) -> LNTerm {
     use crate::vterm::Lit;
-    match t {
-        crate::term::Term::Lit(Lit::Con(n)) => {
-            if let Some(lv) = reverse.get(n) {
-                crate::term::Term::Lit(Lit::Var(*lv))
-            } else {
-                t.clone()
-            }
-        }
-        crate::term::Term::App(sym, args) => {
-            let new_args: Vec<LNTerm> = args.iter().map(|a| unskolemize(a, reverse)).collect();
-            crate::term::f_app(*sym, new_args)
-        }
-        _ => t.clone(),
+    crate::term::map_lits(t, &mut |l| match l {
+        Lit::Con(n) => reverse.get(n).map_or(*l, |lv| Lit::Var(*lv)),
+        _ => *l,
+    })
+}
+
+/// HS `SkConst lv` (Guarded.hs): `lv` frozen into a constant of its own
+/// sort (`sortOfSkol`), ordered after every real name.  See
+/// `NameTag::Skolem`.
+fn skolem_name(lv: &crate::lterm::LVar) -> crate::lterm::Name {
+    use crate::lterm::{Name, NameId, NameTag};
+    Name {
+        tag: NameTag::Skolem {
+            idx: lv.idx,
+            sort: lv.sort,
+        },
+        id: NameId(lv.name),
     }
 }
 
-/// Collect every free `LVar` in `t` whose `(name, idx)` is NOT in
-/// `pattern_vars`, appending into `out`.  `match_eqs_skolemize_both` calls
-/// it once per side.
-fn collect_free_non_pattern_vars(
-    t: &LNTerm,
-    pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-    out: &mut std::collections::BTreeSet<crate::lterm::LVar>,
-) {
+/// HS `unskolemizeBTerm` (Guarded.hs): map skolem constants in `t` back to
+/// their variables.  It is an `fmapTerm`, so AC and C argument lists are
+/// re-sorted under the restored variables.
+fn unskolemize(t: &LNTerm) -> LNTerm {
+    use crate::lterm::{LVar, Name, NameTag};
     use crate::vterm::Lit;
-    match t {
-        crate::term::Term::Lit(Lit::Var(lv)) if !pattern_vars.contains(&(lv.name, lv.idx)) => {
-            out.insert(*lv);
-        }
-        crate::term::Term::App(_, args) => {
-            for a in args.iter() {
-                collect_free_non_pattern_vars(a, pattern_vars, out);
-            }
-        }
-        _ => {}
-    }
+    crate::term::map_lits(t, &mut |l| match *l {
+        Lit::Con(Name {
+            tag: NameTag::Skolem { idx, sort },
+            id,
+        }) => Lit::Var(LVar {
+            name: id.0,
+            sort,
+            idx,
+        }),
+        _ => *l,
+    })
 }
 
-/// Rewrite `t`, replacing each `LVar` bound in `map` with its synthetic
-/// skolem `Con` constant (leaving all other subterms untouched).  Shared
-/// by `match_eqs_skolemize_both`.
+/// Replace each variable outside `pattern_vars` with its skolem constant.
+/// HS `skolemizeTerm` (Guarded.hs) is an `fmapTerm`, so AC and C argument
+/// lists are re-sorted under the new literals.
 fn rewrite_skolem(
     t: &LNTerm,
-    map: &std::collections::BTreeMap<crate::lterm::LVar, crate::lterm::Name>,
+    pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
 ) -> LNTerm {
     use crate::vterm::Lit;
-    match t {
-        crate::term::Term::Lit(Lit::Var(lv)) => {
-            if let Some(n) = map.get(lv) {
-                crate::term::Term::Lit(Lit::Con(*n))
-            } else {
-                t.clone()
-            }
-        }
-        crate::term::Term::App(sym, args) => {
-            let new_args: Vec<LNTerm> = args.iter().map(|a| rewrite_skolem(a, map)).collect();
-            crate::term::Term::App(*sym, new_args.into())
-        }
-        _ => t.clone(),
-    }
+    crate::term::map_lits(t, &mut |l| match l {
+        Lit::Var(lv) if !pattern_vars.contains(&(lv.name, lv.idx)) => Lit::Con(skolem_name(lv)),
+        _ => *l,
+    })
 }
 
 /// Haskell constructs a map in `msubstToLSubstVFree`. Source refinement
 /// traverses it in ascending variable order via `substToList`.
 fn order_match_bindings(bindings: &mut [(crate::lterm::LVar, LNTerm)]) {
     bindings.sort_unstable_by_key(|(variable, _)| *variable);
-}
-
-/// Decode in wire order, then present the directional match in domain order.
-fn msubst_to_lnsubst(
-    ms: &MSubst,
-    ctx: &mut ConvCtx,
-) -> Result<Vec<(crate::lterm::LVar, LNTerm)>, MaudeError> {
-    let mut bindings = msubst_to_lnsubst_with_avoid(ms, ctx, 0)?;
-    order_match_bindings(&mut bindings);
-    Ok(bindings)
-}
-
-/// Decode the witness-bearing variant substitution in wire order.
-fn msubst_to_lnsubst_unify(
-    ms: &MSubst,
-    ctx: &mut ConvCtx,
-) -> Result<Vec<(crate::lterm::LVar, LNTerm)>, MaudeError> {
-    msubst_to_lnsubst_with_avoid(ms, ctx, 0)
 }
 
 // Whether one unification request of the Maude backend reached Maude or its
@@ -6642,57 +6028,56 @@ fn spelling_as_maude(
     ))
 }
 
-/// Convert one Maude reply substitution to `[(LVar, LNTerm)]`, minting
-/// witness idxs in a PURE per-call scope — the faithful port of HS's
-/// `msubstToLSubstVFresh bindings` / `msubstToLSubstVFree bindings`, whose
-/// `runBackConversion (...) bindings =
-///  evalBindT (...) bindings `evalFreshAvoiding` M.elems bindings`
-/// (Term/Maude/Types.hs) seeds the fresh supply at
-/// `avoid (M.elems bindings)` and reads/writes NO global fresh state.
-///
-/// `avoid_max` is the caller's `avoid (M.elems bindings)` value (max idx
-/// over the query's own binding vars); the witness supply starts at
-/// `avoid_max + 1`.  There is deliberately no `MaudeHandle` here: witness
-/// numbering must be counter-neutral so that a `unify`/`match` call leaves
-/// the session `MonadFresh` state unchanged, exactly as HS's pure
-/// `evalFreshAvoiding` scope does.
-fn msubst_to_lnsubst_with_avoid(
-    ms: &MSubst,
-    ctx: &mut ConvCtx,
-    avoid_max: u64,
-) -> Result<Vec<(crate::lterm::LVar, LNTerm)>, MaudeError> {
-    let mut out = Vec::with_capacity(ms.len());
-    // HS `avoid (M.elems bindings) = maybe 0 (succ . snd) . boundsVarIdx`
-    // (LTerm.hs): the local fresh supply starts just above the max
-    // idx among the query's own binding vars.  `avoid_max` already carries
-    // that max (the caller scans ALL of `ctx`'s Var bindings, not just
-    // `x`-named ones), so `avoid_max + 1` is the HS seed; the extra scan
-    // below is a defensive floor for any `x`-named binding.
-    let mut next: u64 = {
-        let mut n = avoid_max.saturating_add(1);
-        for lit in ctx.bindings().values() {
-            if let crate::vterm::Lit::Var(lv) = lit
-                && lv.name == "x"
-                && lv.idx >= n
-            {
-                n = lv.idx.saturating_add(1);
-            }
+/// Which HS back-conversion a reply goes through (Maude/Types.hs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackConv {
+    /// `msubstToLSubstVFresh` (unify, variants): ends with `removeRenamings`.
+    VFresh,
+    /// `msubstToLSubstVFree` (match).
+    VFree,
+}
+
+/// Convert every substitution of a Maude reply, as HS `map
+/// (msubstToLSubstV* bindings)` does.  Each one runs `runBackConversion`
+/// (Maude/Types.hs): from the same initial `bindings` (a clone of `ctx`),
+/// in Maude's returned order, naming witnesses `"x"` and numbering them from
+/// `avoid (M.elems bindings)`.  No global fresh state is read or written.
+fn convert_reply(
+    msubsts: &[MSubst],
+    ctx: &ConvCtx,
+    kind: BackConv,
+) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    use crate::vterm::Lit;
+    // `avoid = maybe 0 (succ . snd) . boundsVarIdx` (LTerm.hs). At the
+    // upper bound of the index space the witness allocator
+    // (`maude_types::import_mlit`) takes indices the bindings leave free.
+    let avoid = ctx
+        .bindings()
+        .values()
+        .filter_map(|l| match l {
+            Lit::Var(lv) => Some(lv.idx.saturating_add(1)),
+            Lit::Con(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(msubsts.len());
+    for ms in msubsts {
+        let mut ctx = ctx.clone();
+        let mut next = avoid;
+        let mut slist = Vec::with_capacity(ms.len());
+        for ((sort, idx), mt) in ms {
+            let lv =
+                crate::maude_types::substitute_lookup_var(&ctx, *sort, *idx).ok_or_else(|| {
+                    MaudeError::Other(format!("no binding for Maude variable x{}:{:?}", idx, sort))
+                })?;
+            slist.push((lv, mterm_to_lnterm(mt, &mut ctx, "x", &mut next)));
         }
-        n
-    };
-    // Fresh witness IDs follow their first occurrence during back-conversion.
-    for ((sort, idx), mt) in ms {
-        let lv = crate::maude_types::substitute_lookup_var(ctx, *sort, *idx).ok_or_else(|| {
-            MaudeError::Other(format!("no binding for Maude variable x{}:{:?}", idx, sort))
-        })?;
-        // HS-faithful: HS's `msubstToLSubstVFresh` (Maude/Types.hs)
-        // UNCONDITIONALLY uses `"x"` as the name hint for Maude-introduced
-        // witnesses inside `eqsConj` substitutions.  The commented-out
-        // alternative branch at Maude/Types.hs (preserve domain
-        // name for `xi → xj` renames) is explicitly marked "seems wrong".
-        let name_hint: &str = "x";
-        let t = mterm_to_lnterm(mt, ctx, name_hint, &mut next);
-        out.push((lv, t));
+        out.push(match kind {
+            BackConv::VFresh => crate::subst_vfresh::LSubstVFresh::from_list(slist)
+                .remove_renamings()
+                .to_list(),
+            BackConv::VFree => slist,
+        });
     }
     Ok(out)
 }

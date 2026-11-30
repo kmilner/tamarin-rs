@@ -4,8 +4,8 @@ use super::RuleTable;
 use crate::builtin::zero_const;
 use crate::function_symbols::{AcSym, FunSym};
 use crate::lean_unification::{initialize, Error, MatchRows, Outcome, LEAN_THREAD};
+use crate::lterm::sort_of_name;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_types::sort_of_name;
 use crate::term::{f_app_ac, Term};
 use crate::vterm::Lit;
 

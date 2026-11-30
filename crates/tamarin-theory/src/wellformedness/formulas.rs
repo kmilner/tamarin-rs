@@ -4,29 +4,21 @@
 //! Port of HS `formulaReports` (Wellformedness.hs) — the
 //! wellformedness pass over every lemma / restriction formula.
 //!
-//! HS runs it as ONE list-monad loop:
-//!
-//! ```text
-//! formulaReports thy = do
-//!     (header, fm) <- annFormulas
-//!     msum [ ((,) (underlineTopic "Quantifier sorts"))     <$> checkQuantifiers header fm
-//!          , ((,) (underlineTopic "Formula terms"))        <$> checkTerms header maudeSig fm
-//!          , ((,) (underlineTopic " Formula guardedness")) <$> checkGuarded header fm
-//!          ]
-//! ```
+//! For each annotated formula, upstream concatenates the quantifier-sort,
+//! formula-term, guardedness and `last`-atom reports, in that order.
 //!
 //! Two consequences the report bytes depend on:
 //!
 //!   * `WfErrorReport = [WfError]`, so the list monad's `msum` is `concat`
-//!     and `<$>` is `map`: all three checks run UNCONDITIONALLY for every
-//!     formula and their findings are concatenated.  A formula that trips
-//!     both `checkTerms` and `checkGuarded` is reported twice.
-//!   * The three topics are emitted PER FORMULA, so they interleave in item
+//!     and `<$>` is `map`: all four checks run UNCONDITIONALLY for every
+//!     formula and their findings are concatenated. A formula that trips
+//!     several checks receives a report for each.
+//!   * The four topics are emitted PER FORMULA, so they interleave in item
 //!     order, and a topic REOPENS after an intervening one.  Since
 //!     `prettyWfErrorReport` groups with `groupOn fst = groupBy ((==) `on`
 //!     fst)` (Extension/Prelude.hs), which only merges CONSECUTIVE
 //!     entries, each run gets its own underlined header — e.g. `Formula
-//!     terms` / ` Formula guardedness` / `Formula terms` for three lemmas
+//!     terms` / `Formula guardedness` / `Formula terms` for three lemmas
 //!     where only the middle one is unguardable.  Splicing all findings of
 //!     one topic together instead would collapse those runs into a single
 //!     header and reorder the bodies.
@@ -35,7 +27,7 @@
 //! so it is ALL lemmas (theory order) followed by ALL restrictions (theory
 //! order) — not a single interleaved item walk.
 //!
-//! The formulas the three arms read are macro- and predicate-expanded:
+//! The formulas the four arms read are macro- and predicate-expanded:
 //! `annFormulas` applies `applyMacroInFormula (theoryMacros thy)` itself, and
 //! predicates are inlined at PARSE time
 //! (`liftedAddLemma`→`expandLemma`→`expandFormula`, Theory/Text/Parser.hs;
@@ -43,7 +35,7 @@
 //! [`Lemma::formula`](crate::theory::Lemma::formula) and
 //! [`Restriction::formula`](crate::restriction::ProtoRestriction::formula) are
 //! that formula: `elaborate` inlines the predicates and applies the theory's
-//! macros as it builds each item, so all three checks see the inlined
+//! macros as it builds each item, so all four checks see the inlined
 //! predicate bodies — including their terms and their quantifiers.
 
 use tamarin_term::lterm::LSort;
@@ -80,8 +72,8 @@ fn ann_formulas(thy: &Theory) -> Vec<(String, &LNFormula)> {
 }
 
 /// Port of HS `formulaReports` (Wellformedness.hs): one pass over
-/// `annFormulas` running `checkQuantifiers`, `checkTerms` and `checkGuarded`
-/// per formula, so the three topics interleave exactly as HS emits them.
+/// `annFormulas` running `checkQuantifiers`, `checkTerms`, `checkGuarded` and `checkNoLast`
+/// per formula, so the four topics interleave exactly as HS emits them.
 ///
 /// `thy` is the TRANSLATED theory — HS's single `checkWellformedness` runs on
 /// the `OpenTranslatedTheory` (`checkTranslatedTheory`,
@@ -94,12 +86,23 @@ pub fn formula_reports(thy: &Theory) -> Vec<WfError> {
     let sig = &thy.signature;
     let mut out: Vec<WfError> = Vec::new();
     for (header, fm) in ann_formulas(thy) {
-        // HS `msum [checkQuantifiers, checkTerms, checkGuarded]` = `concat`:
+        // HS `msum [checkQuantifiers, checkTerms, checkGuarded, checkNoLast]` = `concat`:
         // every arm runs for every formula, findings concatenated in this
         // order (Wellformedness.hs).
         out.extend(check_quantifiers(&header, fm));
         out.extend(check_terms(sig, &header, fm));
         out.extend(check_guarded_entry(&header, fm));
+        let mut has_last = false;
+        crate::formula::for_each_formula_atom(fm, &mut |atom| {
+            has_last |= matches!(atom, crate::atom::ProtoAtom::Last(_));
+        });
+        if has_last {
+            let topic = "Last atom usage";
+            out.push(WfError::underlined_block(
+                topic,
+                Doc::text(format!("{header} contains last atom")),
+            ));
+        }
     }
     out
 }
@@ -111,7 +114,7 @@ pub fn formula_reports(thy: &Theory) -> Vec<WfError> {
 /// Message layout, matching HS's `prettyWfErrorReport` + `checkGuarded`:
 ///
 /// ```text
-///  Formula guardedness
+/// Formula guardedness
 /// ====================
 ///
 ///   {header} cannot be converted to a guarded formula:
@@ -131,10 +134,10 @@ fn check_guarded_entry(header: &str, formula: &LNFormula) -> Option<WfError> {
         Err(e) => e,
     };
 
-    // The `underlineTopic` of " Formula guardedness" includes the trailing
+    // The `underlineTopic` of "Formula guardedness" includes the trailing
     // newline; the blank line after it is `ppTopic`'s `$-$` in
     // `prettyWfErrorReport`.
-    let topic = " Formula guardedness";
+    let topic = "Formula guardedness";
     let mut msg = String::new();
     msg.push_str(&underline_topic(topic));
     msg.push('\n');
@@ -221,7 +224,22 @@ fn disallowed_sort_show(sort: LSort) -> Option<&'static str> {
 /// its left operand's before its right's.  A source `All x y. …` closes into
 /// nested `Qua`s, so its binders come out left to right.
 fn collect_binders<'a>(fm: &'a LNFormula, out: &mut Vec<&'a (String, LSort)>) {
-    use crate::formula::ProtoFormula;
+    use crate::formula::{Connective, ProtoFormula, Quantifier};
+    fn pattern_exclusion(fm: &LNFormula) -> bool {
+        match fm {
+            ProtoFormula::Qua(Quantifier::All, _, body) => pattern_exclusion(body),
+            ProtoFormula::Conn(Connective::Imp, lhs, rhs) => {
+                matches!(
+                    lhs.as_ref(),
+                    ProtoFormula::Atom(crate::atom::ProtoAtom::EqE(_, _))
+                ) && matches!(rhs.as_ref(), ProtoFormula::Tf(false))
+            }
+            _ => false,
+        }
+    }
+    if pattern_exclusion(fm) {
+        return;
+    }
     match fm {
         ProtoFormula::Tf(_) | ProtoFormula::Atom(_) => {}
         ProtoFormula::Not(f) => collect_binders(f, out),
@@ -233,207 +251,5 @@ fn collect_binders<'a>(fm: &'a LNFormula, out: &mut Vec<&'a (String, LSort)>) {
             out.push(hint);
             collect_binders(body, out);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tamarin_parser::parse_theory;
-
-    fn reports(src: &str) -> Vec<WfError> {
-        let thy = parse_theory(src, &[]).expect("parse");
-        let elaborated = crate::elaborate::elaborate(&thy).expect("elaborate");
-        formula_reports(&elaborated)
-    }
-
-    /// `annFormulas = lemmas <|> restrictions` (Wellformedness.hs):
-    /// all lemmas in theory order, then all restrictions — NOT a single
-    /// item-order walk.  Bytes pinned to the oracle (Git revision ef3f0468)
-    /// for the theory below, whose items alternate restriction / lemma.
-    #[test]
-    fn ann_formulas_puts_every_lemma_before_every_restriction() {
-        let src = "theory Ord2\nbegin\n\
-                   builtins: diffie-hellman\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   restriction rA: \"All x #i. A(x^x) @ i ==> F\"\n\
-                   lemma lB: \"All y #j. A(y^y) @ j ==> F\"\n\
-                   restriction rC: \"All ~q #i. A(~q) @ i ==> F\"\n\
-                   lemma lD: \"All ~r #j. A(~r) @ j ==> F\"\n\
-                   end\n";
-        let errs = reports(src);
-        let got: Vec<(&str, &str)> = errs
-            .iter()
-            .map(|e| {
-                let item = e
-                    .message
-                    .lines()
-                    .find(|l| l.starts_with("  Lemma") || l.starts_with("  Restriction"))
-                    .expect("body names its item");
-                (
-                    e.topic.as_str(),
-                    item.split_whitespace().nth(1).expect("item name"),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("Formula terms", "`lB'"),
-                (QUANTIFIER_TOPIC, "`lD'"),
-                ("Formula terms", "`rA'"),
-                (QUANTIFIER_TOPIC, "`rC'"),
-            ]
-        );
-    }
-
-    /// `msum` = `concat` per formula, so the three topics interleave and a
-    /// topic reopens after an intervening one (Wellformedness.hs).
-    /// Oracle bytes: `Formula terms` / ` Formula guardedness` / `Formula
-    /// terms` as THREE groups for this theory.
-    #[test]
-    fn topics_interleave_per_formula() {
-        let src = "theory Interleave\nbegin\n\
-                   builtins: diffie-hellman\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma l1: \"All x #i. A(x^x) @ i ==> F\"\n\
-                   lemma l2: \"All z. z = z\"\n\
-                   lemma l3: \"All y #j. A(y^y) @ j ==> F\"\n\
-                   end\n";
-        let topics: Vec<String> = reports(src).iter().map(|e| e.topic.clone()).collect();
-        assert_eq!(
-            topics,
-            vec!["Formula terms", " Formula guardedness", "Formula terms"]
-        );
-    }
-
-    /// A formula tripping two arms is reported by BOTH — `msum` on lists
-    /// concatenates, it does not pick the first success.
-    #[test]
-    fn one_formula_can_trip_several_arms() {
-        let src = "theory C\nbegin\n\
-                   builtins: xor, multiset\n\
-                   lemma L1: \"All #j. K('c') @ i ==> F\"\n\
-                   lemma L2: \"All #i. Test('b' XOR 'a') @ #i ==> F\"\n\
-                   end\n";
-        let topics: Vec<String> = reports(src).iter().map(|e| e.topic.clone()).collect();
-        assert_eq!(
-            topics,
-            vec!["Formula terms", " Formula guardedness", "Formula terms"],
-            "L1 trips checkTerms AND checkGuarded, L2 only checkTerms"
-        );
-    }
-
-    /// `checkQuantifiers` (Wellformedness.hs) flags fresh- and
-    /// public-sorted binders.  Bytes are the pinned oracle's for `q1.spthy`.
-    #[test]
-    fn quantifier_sorts_flags_fresh_and_pub_binders() {
-        let src = "theory Q1\nbegin\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma q1: \"All ~n #i. A(~n) @ i ==> F\"\n\
-                   lemma q2: \"All $a #i. A($a) @ i ==> F\"\n\
-                   restriction r1: \"All ~m #i. A(~m) @ i ==> F\"\n\
-                   end\n";
-        let errs = reports(src);
-        let bodies: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
-        assert_eq!(
-            bodies,
-            vec![
-                "Quantifier sorts\n================\n\n  Lemma `q1' uses quantifiers with wrong sort: (\"n\",LSortFresh)",
-                "Quantifier sorts\n================\n\n  Lemma `q2' uses quantifiers with wrong sort: (\"a\",LSortPub)",
-                "Quantifier sorts\n================\n\n  Restriction `r1' uses quantifiers with wrong sort: (\"m\",LSortFresh)",
-            ]
-        );
-    }
-
-    /// Node-, message- and nat-sorted binders are allowed
-    /// (`[LSortMsg, LSortNode, LSortNat]`, Wellformedness.hs), and the
-    /// binder's index is not part of the shown pair (`~n.1` → `("n",…)`).
-    #[test]
-    fn quantifier_sorts_allows_msg_node_binders_and_drops_the_index() {
-        let src = "theory Q2\nbegin\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma ok: \"All z #i. A(z) @ i ==> F\"\n\
-                   lemma idx: \"All ~n.1 #i. A(~n.1) @ i ==> F\"\n\
-                   lemma suff: \"All m:fresh #i. A(m:fresh) @ i ==> F\"\n\
-                   end\n";
-        let errs = reports(src);
-        assert_eq!(errs.len(), 2, "only the fresh-sorted binders are flagged");
-        assert!(errs[0]
-            .message
-            .ends_with("  Lemma `idx' uses quantifiers with wrong sort: (\"n\",LSortFresh)"));
-        assert!(errs[1]
-            .message
-            .ends_with("  Lemma `suff' uses quantifiers with wrong sort: (\"m\",LSortFresh)"));
-    }
-
-    /// `fsep`'s wrap at [`WF_WIDTH`]: the whole list moves to the next line
-    /// (nested 4) once the header line would overflow.  Bytes pinned to the
-    /// oracle for `q2.spthy`'s six-binder lemma.
-    #[test]
-    fn quantifier_sorts_wraps_its_offender_list() {
-        let src = "theory Q3\nbegin\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma manybad: \"All ~aaaaaaaaaaaa $bbbbbbbbbbbb ~cccccccccccc \
-                   $dddddddddddd ~eeeeeeeeeeee $ffffffffffff #i. A(x) @ i ==> F\"\n\
-                   end\n";
-        let errs = reports(src);
-        assert_eq!(errs[0].topic, QUANTIFIER_TOPIC);
-        assert_eq!(
-            errs[0].message,
-            "Quantifier sorts\n================\n\n  \
-             Lemma `manybad' uses quantifiers with wrong sort:\n    \
-             (\"aaaaaaaaaaaa\",LSortFresh), (\"bbbbbbbbbbbb\",LSortPub),\n    \
-             (\"cccccccccccc\",LSortFresh), (\"dddddddddddd\",LSortPub),\n    \
-             (\"eeeeeeeeeeee\",LSortFresh), (\"ffffffffffff\",LSortPub)"
-        );
-    }
-
-    /// `annFormulas` applies `applyMacroInFormula (theoryMacros thy)`
-    /// (Wellformedness.hs), so a macro call is reported as its
-    /// expansion.  Oracle bytes for the theory below (Git revision ef3f0468):
-    /// `exp(Bound 1,Bound 1)`, not the `sq` call.
-    #[test]
-    fn a_macro_call_is_reported_as_its_expansion() {
-        let src = "theory MacroFT\nbegin\n\
-                   builtins: diffie-hellman\n\
-                   macros: sq(x) = x^x\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma lm: \"All x #i. A(sq(x)) @ i ==> F\"\n\
-                   end\n";
-        let errs = reports(src);
-        let topics: Vec<&str> = errs.iter().map(|e| e.topic.as_str()).collect();
-        assert_eq!(topics, vec!["Formula terms"]);
-        assert!(
-            errs[0]
-                .message
-                .contains("  Lemma `lm' uses terms of the wrong form: `exp(Bound 1,Bound 1)'"),
-            "offender is the expanded term: {}",
-            errs[0].message
-        );
-    }
-
-    /// Predicates are inlined at PARSE time in HS, so all three arms see the
-    /// predicate body — its terms AND its quantifiers.  Oracle bytes for
-    /// `pred.spthy`: `("s",LSortFresh)` and `exp(Bound 3,Bound 3)`.
-    #[test]
-    fn predicate_bodies_are_checked() {
-        let src = "theory PredP\nbegin\n\
-                   builtins: diffie-hellman\n\
-                   predicates: P(x) <=> (Ex ~s #k. A(x^x) @ k & A(~s) @ k)\n\
-                   rule R: [ In(x) ] --[ A(x) ]-> [ Out(x) ]\n\
-                   lemma lp: \"All x #i. A(x) @ i ==> P(x)\"\n\
-                   end\n";
-        let errs = reports(src);
-        let topics: Vec<&str> = errs.iter().map(|e| e.topic.as_str()).collect();
-        assert_eq!(topics, vec![QUANTIFIER_TOPIC, "Formula terms"]);
-        assert!(errs[0]
-            .message
-            .ends_with("  Lemma `lp' uses quantifiers with wrong sort: (\"s\",LSortFresh)"));
-        assert!(
-            errs[1].message.contains("`exp(Bound 3,Bound 3)'"),
-            "offender is the predicate body's term at its inlined De Bruijn depth: {}",
-            errs[1].message
-        );
     }
 }

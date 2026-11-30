@@ -55,7 +55,7 @@ OUT="${OUT:-/tmp/rs_vs_rs.tsv}"
 RESUME="${RESUME:-}"
 FLAGS_MAP="${FLAGS_MAP:-$ROOT/scripts/file_flags.tsv}"
 ALLOWLIST="${ALLOWLIST-$ROOT/scripts/parity_corpus.txt}"
-export PRE POST TIMEOUT DERIV CORPUS FLAGS_MAP
+export PRE POST TIMEOUT DERIV CORPUS FLAGS_MAP GATE_COMMON_DIR
 
 # Fail loudly on a broken setup instead of producing a vacuous sweep.
 for b in "$PRE" "$POST"; do

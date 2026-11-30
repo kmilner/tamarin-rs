@@ -8,8 +8,8 @@ use crate::lean_unification::{
     initialize, sort_word, subsort, Error, MatchRows, Outcome, Substitutions, Theory, Watch,
     WordSlice, LEAN_THREAD,
 };
+use crate::lterm::sort_of_name;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::term::{f_app, Term};
 use crate::unifier_presentation::ArmView;

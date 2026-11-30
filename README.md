@@ -1,6 +1,6 @@
 # tamarin-prover (Rust port)
 
-A Rust port of the [Tamarin Prover](https://tamarin-prover.github.io/), a tool
+A Rust port of the [Tamarin Prover](https://tamarin-prover.com/), a tool
 for analysing security protocols. It aims to reproduce the Haskell prover's
 output exactly, with faster proof search and lower memory use.
 
@@ -16,11 +16,12 @@ tamarin-prover.
 
 ## Quick start
 
-Build prerequisites: Rust, Node.js (22.12+ or 24+), npm, Git, Bash, and Make.
-The default build uses Maude. The experimental native and proved-only backends run
+Build prerequisites: Rust 1.96 or later, Node.js (22.12+ or 24+), npm, Git, Bash, and Make.
+The default build uses Maude to run the prover. The experimental native and proved-only backends run
 theories without a Maude executable. See the [backend coverage table](https://github.com/kmilner/tamarin-algebra/blob/main/lean/README.md#coverage-and-remaining-work)
 and [Algebra backends](#algebra-backends) below.
-Server-rendered graphs require Graphviz. See the [Tamarin installation instructions](https://tamarin-prover.com/manual/master/book/002_installation.html).
+You will also need Graphviz for server-rendered graphs,
+see the [Tamarin manual installation instructions](https://tamarin-prover.com/manual/master/book/002_installation.html).
 
 
 ```bash
@@ -320,19 +321,18 @@ not proved:
     the user's, which variant narrowing of those four terms never meets.
     The building of intruder rules from variants, its filters
     (`intruder_rules.rs`) and the comparison of rules through the proved
-    matcher are trusted Rust on every backend. On proved-only the
-    minimisation of intruder rules does not reject a pair of rules because
-    their terms cannot unify (a clash of head symbols); the backend's
-    unifier answers that (`AlgebraBackend::may_settle_unification_in_rust`).
+    matcher are trusted Rust on every backend. The minimisation of intruder
+    rules does not reject a pair of rules in Rust because their terms cannot
+    unify (a clash of head symbols); the backend's unifier answers that.
   - The variants of a protocol rule around the backend's answer, on every
-    backend (`abstract_rule_and_variants` in `tools/rule_variants.rs`, as
+    backend (`variants_proto_rule` in `tools/rule_variants.rs`, as
     upstream's `variantsProtoRule`): the choice of the subterms to abstract
     (those under a symbol outside the signature's irreducible ones, and
     every variable), the fresh-redundancy filter that drops a variant
     identifying a fresh premise's term with a term of another premise
     (`isFreshRedundant`), the composition of each variant with the
     abstraction (`composeVFresh`), the normalisation of the result through
-    the backend's normalizer, and `simp_disjunction_with_maude`, which
+    the backend's normalizer, and `EquationStore::simp_disjunction`, which
     factors out what the variants share. The backend answers the variants
     of the abstracted terms and the normal forms.
   - The variants a theory supplies itself, on every backend: a rule's
@@ -462,18 +462,18 @@ Rust and rechecks the result with Haskell:
 ./prove_and_reverify.sh theory.spthy > proof.spthy
 ```
 
-Some theories need a patched Haskell build for proof replay; see
-[compatibility notes](docs/STATUS.md#proof-reverification).
+Use the pinned Haskell build for replay. Tamarin 1.12.0 cannot replay some
+proofs produced by this port. See the [compatibility notes](docs/STATUS.md#proof-reverification).
 
 ## Status and performance
 
-- **Compatibility:** byte-identical batch output on a 432-file parity corpus,
-  with stored-proof replay checked in both directions. See
+- **Compatibility:** parity gates cover the proof and web corpora,
+  with stored-proof replay checked by focused regressions. See
   [coverage and remaining differences](docs/STATUS.md).
 - **Performance:** The eight-theory x86_64 Linux benchmark measured a
-  6.1–141× speedup over Tamarin 1.12.0 (median 35×) at 1, 4, and 16 cores. On one core,
-  Rust used 58–96% less peak memory, with a median reduction of 93%. See
-  [results and methodology](docs/PERFORMANCE.md).
+  3.3–71× speedup (median 17×) over the pinned upstream Tamarin build at 1, 4,
+  and 16 cores. On one core, Rust used 45–94% less peak memory, with a median
+  reduction of 88%. See [results and methodology](docs/PERFORMANCE.md).
 - **Development:** `make check` runs formatting and Clippy; `make test` runs
   the Rust tests. See [TESTING.md](TESTING.md) for parity and browser tests,
   and the [script reference](scripts/README.md) for individual tools.

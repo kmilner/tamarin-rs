@@ -455,7 +455,7 @@ mod tests {
             0,
         );
         assert_eq!(proved.as_ref(), Ok(&reply));
-        let maude = crate::maude_parse::parse_variants_reply_with_sig(
+        let maude = crate::maude_parse::parse_variants_reply(
             b"\nVariant 1\nrewrites: 0\n\
               TOP: list(cons(#1:Msg, cons(tamXCFUfst(#1:Msg), cons(tamXCFUfst(#1:Msg), nil))))\n\
               x0:Msg --> #1:Msg\n\nVariant 2\nrewrites: 2\n\
@@ -496,7 +496,7 @@ mod tests {
             ],
         );
         let reply = maude_variants(&theory, &ranks, &equations, &query, 1 << 20, 0).unwrap();
-        let maude = crate::maude_parse::parse_variants_reply_with_sig(
+        let maude = crate::maude_parse::parse_variants_reply(
             b"\nVariant 1\nrewrites: 1\nTOP: t\nx0:Fresh --> #1:Fresh\nx1:Msg --> #2:Msg\n\
               \nVariant 2\nrewrites: 8\nTOP: t\nx0:Fresh --> %1:Fresh\nx1:Msg --> tamXCFUone\n\
               \nVariant 3\nrewrites: 8\nTOP: t\nx0:Fresh --> %2:Fresh\n\

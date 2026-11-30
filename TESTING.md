@@ -5,6 +5,28 @@ full-corpus byte parity. Commands run from the repository root unless noted;
 the pristine Haskell sources and the examples corpus live in the
 `tamarin-prover/` submodule.
 
+## Start here: the two corpus tests and their caches
+
+After installing the prerequisites below:
+
+```bash
+./setup.sh testing
+cargo build --release -p tamarin-prover
+scripts/test.sh proof   # full proof corpus
+scripts/test.sh web     # 78-theory web corpus
+# Or: scripts/test.sh all
+```
+
+These commands generate missing oracle cache entries and then compare Rust
+against them. Rerun the same commands to reuse the caches; there is no separate
+cache-generation script. Each run saves its log, TSV and exit status in a fresh
+directory under `scripts/results/`. They do not rebuild binaries or clear caches.
+
+The [corpus quick-start](scripts/README.md) explains scope, timeouts, resources,
+results and how the supporting checks differ. The rest of this document is
+the detailed verification policy, not a list of scripts you must run merely
+to generate the two caches.
+
 ## Prerequisites
 
 **Supported host.** The shell harness currently supports GNU/Linux and is
@@ -23,7 +45,7 @@ sudo apt-get install bash build-essential ca-certificates coreutils curl \
     procps python3 sed unzip util-linux zlib1g-dev
 ```
 
-You also need a stable Rust toolchain (including Cargo, rustfmt and Clippy),
+You also need Rust 1.96 or later (including Cargo, rustfmt and Clippy),
 Stack for `./setup.sh testing`, and Maude; Maude 3.5.1 matches CI. Set
 `MAUDE_PATH` if Maude is not installed at a location described below.
 GNU `time` is required only for `scripts/bench.sh` (`sudo apt-get install time`),
@@ -36,8 +58,9 @@ when building or testing the workspace. It rebuilds the frontend when its source
 or build configuration change; the first build needs network access for missing
 Git and npm dependencies.
 
-**The Haskell oracle.** `./setup.sh testing` materialises a patched copy of
-the prover at `tamarin-prover-testing/` (the submodule itself is never
+**The Haskell oracle.** `./setup.sh testing` materialises a copy of
+the pinned prover, applying `patches/series`, at `tamarin-prover-testing/`
+(the submodule itself is never
 modified). That directory is disposable: when its revision differs, setup
 resets it to the current branch's submodule pin while retaining its ignored
 `.stack-work/` compiler cache. Parity scripts auto-discover the binary under
@@ -47,15 +70,14 @@ accepted using the fixed attestation retained under `.stack-work/`; a genuinely
 different binary needs its own adjacent `.tamarin-rs-oracle` attestation or the
 explicit `ALLOW_ORACLE_REV_MISMATCH=1` waiver.
 
-**A current release build.** Every gate refuses an in-tree `target/` binary
+**A current release build.** The proof and load gates refuse an in-tree `target/` binary
 that predates Cargo's recorded inputs (`rs_stale_check`). A deliberately
 external/sealed `RS_PATH` is content-fingerprinted against replacement during
 the run, but its source provenance cannot be inferred from this checkout and
 remains the caller's responsibility. Build before you gate:
 
 ```bash
-cargo build --release                          # the gates' RS side
-cargo build --release --example dump_proof     # separate target; the plain build does NOT cover it
+cargo build --release --bin tamarin-rs
 ```
 
 The binary stamps its own provenance, so you can always check what a gate
@@ -65,35 +87,22 @@ actually measured:
 target/release/tamarin-rs <any-theory> | grep '^Git revision:'
 ```
 
-**`maude`, and `dot` for the web gate's graph pages.** These reach the two
-sides differently, and getting it wrong is a silent vacuous pass rather than
-an error:
+**`maude`, and `dot` for the web gate's graph pages.** The shell gates and
+Rust tests each resolve their dependencies explicitly:
 
-- *Shell scripts* resolve maude for themselves, through the one resolver in
-  `scripts/gate_common.sh`: `$MAUDE_PATH` when set → `maude` on your `PATH` →
-  `/home/linuxbrew/.linuxbrew/bin/maude` → hard fail naming all three steps. A
-  `MAUDE_PATH` that is set but is not an executable file is a hard fail too,
-  never a silent fall-through to something else. The gates
-  (`corpus_file_diff.sh`, `wf_gate.sh`, `pretty_gate.sh`), the three flag
-  sweeps, `rs_ref_check.sh`, `rs_vs_rs_diff.sh`, `web_parity.sh` and
-  `pane_byte_check.sh` all take that route, so an explicit `MAUDE_PATH`, or a
-  `maude` on your own `PATH`, wins over the linuxbrew install instead of being
-  overridden by it. `capture_cli_refs.sh` is the deliberate exception: it walks
-  the Rust test harness's own ladder because its captures must use the maude
-  `cli_e2e.rs` will.
+- *Shell scripts* share the resolver in `scripts/gate_common.sh`:
+  `$MAUDE_PATH` when set → `maude` on `PATH` →
+  `/home/linuxbrew/.linuxbrew/bin/maude`. An unusable explicit override or a
+  failed search is an error. Corpus, load, reference, web and proof-triage
+  commands pass the resolved path through `--with-maude`; its directory is
+  also prepended to `PATH` for subprocesses.
 
-  The resolved binary's own directory is prepended to `PATH`, which is how the
-  children pick it up: the flag sweeps pass `--with-maude` outright, and
-  everything else lets each engine resolve by name — the oracle straight off
-  `PATH`, the port only after trying `/usr/local/bin/maude` and
-  `/usr/bin/maude`, so a host carrying either of those hands the port that one
-  whatever the script resolved (this box has neither).
+  `capture_cli_refs.sh` uses the Rust test harness's resolution order so its
+  captures and `cli_refs.rs` can use the same Maude installation. Set `MAUDE`
+  for the capture script and `MAUDE_PATH` for the tests when overriding it.
 
-  Two things are plain `PATH` lookups: `dot`, which the web servers
-  invoke by name, and the per-lemma triage tools (`diff_proof_raw.sh`,
-  `corpus_raw_diff.sh`, `triage_diff_vs_hs.sh`),
-  which run the provers on whatever they inherit. On hosts where these come
-  from linuxbrew and it is *not* on `PATH` by default:
+  Web servers resolve `dot` through `PATH`. If Graphviz is installed through
+  linuxbrew and that directory is absent from `PATH`, add it before running:
 
   ```bash
   export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
@@ -107,9 +116,9 @@ an error:
   than skipping. A `MAUDE_PATH` that is set but names a missing file is an
   assertion failure. The binary under test resolves its own default
   separately, and reads no environment variable — `default_maude_path`
-  (`tamarin-prover/src/run.rs`) walks the two `/usr` paths and then a bare
-  `maude` for the OS to find on `$PATH`. Setting `MAUDE_PATH` is what makes
-  the two agree:
+  (`crates/tamarin-prover/src/run.rs`) walks the two `/usr` paths and then a bare
+  `maude` for the OS to find on `$PATH`. Put Maude on `PATH` for subprocesses
+  and pass its path to test helpers:
 
   ```bash
   MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace
@@ -124,10 +133,8 @@ an error:
 environment-volatile lines: `Git revision:`, `Compiled at:`,
 `processing time:` and `analyzed:` (the last carries the input path). That is
 `strip_env`, defined once in `scripts/gate_common.sh` and sourced from there
-by `corpus_file_diff.sh`, `wf_gate.sh`, `pretty_gate.sh`, `rs_ref_check.sh`,
-`rs_vs_rs_diff.sh`, `capture_cli_refs.sh` and `triage_diff_vs_hs.sh`;
-`divergence_fixtures/_common.sh` keeps its own copy of the same four-line
-policy. The sweeps blank the same four lines instead of deleting them
+by the proof and load gates, reference checks, divergence fixtures and proof
+comparison tools. The sweeps blank the same four lines instead of deleting them
 (`norm`, also in `gate_common.sh`: a blanked line still pins that the line was
 printed and where, which their no-compare check leans on).
 
@@ -148,7 +155,7 @@ but none of them proves.
 
 Rust's user-facing parser diagnostics intentionally do not reproduce Haskell's
 parsec/GHC exception text. Errors retain semantic failure classifications and
-source spans; legacy Parsec state and GHC call-site metadata have been removed.
+source spans. They carry no Parsec state or GHC call-site metadata.
 `Display` uses the plain-text diagnostic renderer. Batch and web surfaces render
 these classifications (for example unknown applications, wrong arity, reserved
 names, malformed attributes and include errors) with compact byte spans. They borrow
@@ -156,18 +163,22 @@ the root source rather than copying the whole input into each error value. An
 error inside an included file retains that file's path and contents, because
 the root source cannot render its labels correctly.
 
-Unknown names in a `builtins:` block are rejected. This intentionally follows
-the upstream builtin table rather than the port's former accept-and-ignore
-fallback, so a Tamarin submodule update that adds a builtin must update the
-Rust table and its parser tests in the same change.
+Unknown names in a `builtins:` block are rejected according to the upstream
+builtin table. A submodule update that adds a builtin must update the Rust
+table and its parser tests in the same change.
 
 The focused regression suites are:
 
 ```bash
-cargo test -p tamarin-parser --test structured_errors --test lookup_arity_errors
+cargo test -p tamarin-parser --test parser_api
+cargo test -p tamarin-theory --test parse_table
 cargo test -p tamarin-prover parser_diagnostic_ --lib
-cargo test -p tamarin-server --test routes_upload
+cargo test -p tamarin-server --test server_responses
 ```
+
+The parser table checks acceptance against the pinned Haskell parser and checks
+Rust error kinds separately. Refresh the Haskell outcomes with
+`scripts/capture_parse_refs.sh`.
 
 The parity gates still require matching acceptance, exit status, and successful
 `--prove` output. They deliberately do not require byte-identical parser-error
@@ -177,7 +188,7 @@ Haskell's Parsec header plus `unexpected`/`expecting` lines. They retain any
 unrecognized lines, including runtime errors before or after a diagnostic.
 Unrecognized Haskell semantic-message formats remain visible for review rather
 than being silently treated as parser presentation. Focused normalization tests
-run as part of `python3 scripts/test_web_harness.py`.
+run as part of `scripts/test.sh harness`.
 
 ## The verification ladder
 
@@ -195,30 +206,31 @@ fast gates do need the oracle binary present to address it.**
 | `cargo fmt --all --check` | formatting (CI enforces it) | seconds |
 | `cargo clippy --workspace --all-targets -- -D warnings` | lints (CI enforces it) | seconds warm |
 | `MAUDE_PATH=$(command -v maude) cargo test --profile ci --workspace` | Rust unit + integration suites | minutes |
-| `scripts/divergence_fixtures/check.sh` | 55 corner fixtures vs committed oracle captures (CI runs this too) | ~10 s |
-| `scripts/wf_gate.sh` | wellformedness block, 432 files, vs the shared load cache | ~45 s |
-| `scripts/pretty_gate.sh` | `theory … end` echo, 432 files, vs the same load cache | ~45 s |
+| `scripts/divergence_fixtures/check.sh` | every corner row in `fixtures.tsv` vs committed oracle captures (CI runs this too) | ~50 s |
+| `scripts/wf_gate.sh` | wellformedness block, canonical corpus, vs the shared load cache | load-only; depends on cache warmth |
+| `scripts/pretty_gate.sh` | `theory … end` echo, canonical corpus, vs the same load cache | load-only; depends on cache warmth |
 
 **Tier 2 — pre-push, tens of minutes.**
 
 | Command | Checks |
 |---|---|
 | `scripts/rs_ref_check.sh check` | what CI's `rs-parity` job runs: output hashes vs `ci_ref_fast.tsv` |
+| `scripts/test.sh regressions` | CI command scenarios from all upstream sidecars; no Haskell build needed |
 | `FAMILY=1 scripts/pe_sweep.sh` / `module_sweep.sh` / `json_sweep.sh` | flag parity, one representative per divergence class |
 
 **Tier 3 — milestone, hours.**
 
 | Command | Checks |
 |---|---|
-| `scripts/corpus_file_diff.sh` | the ground-truth batch gate: 432-file `--prove` byte parity (~30–60 min cold) |
+| `scripts/corpus_file_diff.sh` | the ground-truth batch gate: full-corpus `--prove` byte parity (cold runtime depends on proof budgets) |
 | `scripts/pe_sweep.sh` / `module_sweep.sh` / `json_sweep.sh` | the same sweeps over their full corpora |
 | `ALLOWLIST=<filelist> scripts/web_parity.sh` | interactive-mode gate: crawl + HTML byte comparison |
 | `scripts/bench.sh` | performance tables (see [results](docs/PERFORMANCE.md)) |
 
 **CI enforces `cargo fmt`, clippy,
-`cargo test --workspace`, the 18-file wellformedness roster,
+`cargo test --workspace`, the 24-file wellformedness roster,
 `scripts/divergence_fixtures/check.sh`, and `rs_ref_check.sh check`.** It runs
-no live Haskell binary. The divergence step compares 55 corner cases with
+no live Haskell binary. The divergence step compares every corner row with
 committed oracle captures (and rejects a submodule bump without a recapture),
 while wellformedness and several unit suites also pin committed oracle output.
 `rs_ref_check.sh` compares this branch's hashes with `ci_ref_fast.tsv`, whose
@@ -238,9 +250,11 @@ purpose, so its own log cannot be fed back as `--certified-by` evidence. Read
 the verdict, not the histogram above it: a DIFF count of 0 is also what a run
 that compared nothing prints, and the verdict is what separates the two.
 
+For example, a passing two-file allowlist reports:
+
 ```
-wf_gate: MATCH=432 DIFF=0 SKIP=0 of 432  ->  .../scripts/results/wf_gate_results.tsv
-wf_gate: verdict=OK files=432
+wf_gate: MATCH=2 DIFF=0 SKIP=0 of 2  ->  .../scripts/results/wf_gate_results.tsv
+wf_gate: verdict=OK files=2
 ```
 
 The trailing `files=<n>` on every comparing gate's verdict line is the number
@@ -263,11 +277,10 @@ What each verdict folds in differs, so do not generalise:
 | `capture_cli_refs.sh` | any row not captured, empty, or failing its `relation` column |
 
 All three corpus gates count their file list up front and fail on
-`ROW-COUNT=rows/N`, so a child killed mid-run no longer leaves its file
-uncompared without a trace, and each hard-exits 2 when the list resolves to
-zero entries. `corpus_file_diff.sh` additionally prints `RC_UNKNOWN=n` — cache
-entries filled before the `.rc` channel existed, which is *not* a failure;
-they backfill on the next fill.
+`ROW-COUNT=rows/N` when any selected file lacks a result, and each hard-exits 2
+when the list resolves to zero entries. `corpus_file_diff.sh` additionally prints `RC_UNKNOWN=n` — cache
+entries without cached exit status, which is *not* a failure; missing status
+is backfilled on the next fill.
 
 The three flag sweeps carry two non-fatal fields beside the verdict:
 `== DONE <sweep> <ts> verdict=OK UNCOMPARED=<n> files=<n> ==`. See
@@ -284,6 +297,7 @@ Rust suite. To run it locally:
 
 ```bash
 cargo build --profile ci --bin tamarin-rs
+node --test scripts/test_cancel_ui.mjs
 npm install --prefix target/gui-browser-test --no-audit --no-fund --no-save playwright@1.63.0
 target/gui-browser-test/node_modules/.bin/playwright install chromium
 node scripts/test_gui.mjs
@@ -305,16 +319,17 @@ MAUDE_PATH="$(command -v maude)" cargo test -p tamarin-theory --test oracle_solv
 ```
 
 The exact test inventory evolves with the workspace; use Cargo's summary as
-the authoritative count. Tests carrying `#[ignore]` are omitted by an
-ordinary run. CI uses `--profile ci`, and it is the profile to
+the authoritative count. Cargo reports `memory_helper` and `oracle_helper`
+as ignored. Their integration tests launch them as child processes with the
+environment and inputs they need. CI uses `--profile ci`, and it is the profile to
 prefer locally: it is release optimisation without fat LTO, which the release
-profile would re-run at every one of the ~44 test-binary links. Each profile
+profile would re-run for each test binary. Each profile
 also gets its own target tree, so alternating between plain `cargo test`
 (dev), `--release` and `--profile ci` builds the suite three times over —
 `target/debug` alone runs to tens of gigabytes. Pick one and stay on it.
 
-`MAUDE_PATH` is what points the binary under test at the same maude the
-harness resolved; see Prerequisites. An unresolvable maude is a panic naming
+`MAUDE_PATH` selects Maude for the Rust test helpers. CLI subprocesses use
+`--with-maude` or the executable search described under Prerequisites. An unresolvable maude is a panic naming
 `TAM_ALLOW_NO_MAUDE=1`, so no maude-gated test can report a vacuous green.
 `tamarin-test-support`'s own `maude_path_is_read_in_one_place` holds that
 line: it walks every `.rs` file under `crates/` and fails when any file
@@ -334,22 +349,26 @@ single-flight parse/elaboration cache, so concurrent audits elaborate each
 theory once without serialising unrelated theories. Add another whole-corpus
 audit to this target rather than creating a separate integration-test binary.
 
-The oracle-backed cases in `oracle_solver` still skip silently when no HS
-binary is reachable — the HS skip is deliberate, only the maude one was
-closed. A green `oracle_solver` is evidence only on a box with both maude and
-the oracle.
+The oracle-backed cases in `oracle_solver` skip when no Haskell binary is
+reachable. Their results establish parity only when both Maude and the oracle
+are available.
 
-`crates/tamarin-server`'s suite additionally pins its committed HTTP captures
-to the submodule: `haskell_captures_match_the_submodule_pin` compares
-`tests/fixtures/haskell-responses/oracle_rev` against `git -C tamarin-prover
-rev-parse HEAD` and fails — with no skip path — when a bump lands without
-re-running `tests/capture_haskell_fixtures.sh`, which re-stamps that file on
-every successful capture. The normal `scripts/bump_submodule.sh` path runs
-that capture automatically after rebuilding the testing oracle. `SKIP_BUILD=1`
-also skips the capture and prints a warning, so that exceptional workflow must
-build the oracle and run the capture explicitly before testing or committing.
+`crates/tamarin-server`'s HTTP differential is one table,
+`tests/fixtures/server_responses.tsv`: each row is a request with its status,
+content type and comparison mode (bytes, load stamp blanked, version banner
+blanked, `contains:`, `redirect`, or a documented `diverge`). Rows below a
+`SERVE` line run in order against one fresh server on both sides.
+`tests/capture_haskell_fixtures.sh` replays the table against the pinned
+oracle and rewrites `tests/fixtures/haskell-responses/`; `server_responses.rs`
+replays it against the port. Adding a server pin is "add a row, re-run the
+capture".
 
-`crates/tamarin-prover`'s `cli_e2e` suite byte-compares flag pins against
+The server's `capture_provenance` test checks both the upstream revision and
+the patch-series digest in `tests/fixtures/haskell-responses/oracle_rev`.
+`scripts/bump_submodule.sh` refreshes the HTTP captures after rebuilding the
+oracle. With `SKIP_BUILD=1`, build the oracle and run the capture script separately.
+
+`crates/tamarin-prover`'s `cli_refs` table byte-compares flag pins against
 committed oracle stdout under `tests/fixtures/cli_refs/`. Both sides read one
 argv table, `cli_refs/cases.tsv`, so adding a pin is "add a row, re-run the
 capture":
@@ -365,27 +384,28 @@ verdict=<...> captured=N/M`. Env: `HS_PATH`, `MAUDE`, `FILE_TIMEOUT` (120 s),
 `ALLOW_ORACLE_REV_MISMATCH`. Those tests hard-fail rather than skip while the
 captures are missing.
 
-`oracle_solver` also holds one expensive corpus probe. The `#[ignore]`
-attribute keeps this probe out of a normal test run. Run it with this command:
+The remaining ignored test is an opt-in corpus probe that can take over an hour.
+To run it on its own:
 
 ```bash
-cargo test --test oracle_solver corpus_proof_skeleton_match_probe --release -- --ignored --nocapture
+cargo test --profile ci -p tamarin-theory --test oracle_solver corpus_proof_skeleton_match_probe -- --ignored --exact --nocapture
 ```
 
-`corpus_proof_skeleton_match_probe` compares the port's proof tree against
-the oracle's proof tree. It compares the two trees in a canonical form. It
-makes one comparison per lemma, over the whole `examples/` tree. This probe
+`corpus_proof_skeleton_match_probe` walks the upstream `examples/` tree and
+compares canonical Rust and Haskell proof trees for eligible lemmas. It skips,
+among others, files with SAPIC processes or external oracle rankings. This probe
 is not the correctness criterion. That criterion is byte-identical `--prove`
 stdout, and the corpus gate below checks it. That gate is stricter than this
 probe on the files it covers, because a proof is part of the stdout it
-compares. Its file list is narrower: it names 431 of the 1042 `.spthy` files
-under `examples/`, so this probe reaches files the gate never opens.
+compares. Its explicit theory list is narrower than the whole upstream
+corpus (and includes a repository-local fixture), so this probe reaches files the gate
+never opens.
 
 **The probe asserts.** It prints its match rate and its list of divergences.
 It then calls `enforce_probe_ledger`. That function fails the test in four
 ways. The first way is coverage below `STRUCTURAL_MIN_COMPARED`, which is 540
-comparisons. The second way is a `STRUCTURAL_MISMATCH_LEDGER` that is still
-`None`. The panic message then prints the paste-ready
+comparisons. The second way is an unset (`None`) `STRUCTURAL_MISMATCH_LEDGER`.
+The panic message then prints the paste-ready
 `const … = Some(&[…]);` for you to commit. The third way is a mismatch that
 the list does not name, which is a regression. The fourth way is a listed
 identity that the run compared and found clean. That entry is stale, and you
@@ -452,22 +472,22 @@ comparison is stronger than canonical proof-tree comparison.
 
 ```bash
 cargo build --release
-RESULTS_TSV=/tmp/gate.tsv scripts/corpus_file_diff.sh    # ALLOWLIST defaults to the 432-file corpus
+RESULTS_TSV=/tmp/gate.tsv scripts/corpus_file_diff.sh    # ALLOWLIST defaults to the full corpus
 ```
 
 Ends in `DONE_CORPUS_FILE_DIFF verdict=OK files=<n>` and exits 0, or names
-what is wrong (`DIFF=n`, `RC_DIFF=n`, `SKIPPED=n`, `ROW-COUNT=n/432`) and
+what is wrong (`DIFF=n`, `RC_DIFF=n`, `SKIPPED=n`, `ROW-COUNT=n/expected`) and
 exits nonzero. There is nothing to tally by hand: the script prints its own
 `=== SUMMARY ===` histogram, and the verdict additionally covers the failure
 modes a histogram cannot show you — files whose bytes were never compared,
 files that produced no row at all, and files whose bytes matched under a
 different exit status (`RC_DIFF`; the oracle's rc is cached as `<key>.rc`
-beside its stdout). The summary's `RC_UNKNOWN=n` counts entries filled before
-that channel existed and is deliberately not a failure.
+beside its stdout). The summary's `RC_UNKNOWN=n` counts entries without a
+cached exit status and is not a failure.
 
-Whole-file `--prove` diff over the canonical 432-file corpus
-(`scripts/parity_corpus.txt` — the submodule's examples plus one repo-local
-Nat+reuse fixture listed by `../..`-relative path). Two strictly sequential phases: Haskell
+Whole-file `--prove` diff over the canonical full corpus
+(`scripts/parity_corpus.txt` — submodule examples, a repo-local Nat+reuse
+fixture and upstream trace regressions). Two strictly sequential phases: Haskell
 output is computed once per file-content hash and cached under
 `scripts/.gate_cache/proof/`; the Rust binary is then diffed against the cache
 — so re-runs after Rust-only changes skip the Haskell side entirely.
@@ -491,13 +511,10 @@ unexplained empty oracle run is not cached.
 `TIMING proof` lines report input-key calculation, cache reads, Rust proving,
 normalization/checking and comparison, plus phase and whole-gate totals.
 
-**Budget for it.** `JOBS=4` is a memory bound, not a leftover: four
-concurrent oracles at `-N4 -M11g` plus four Rust provers is up to ~44 GB of
-GHC heap. It carries the shared `oom_prologue` — `oom_score_adj=1000` plus a
-24 GiB `ulimit -v`, inherited by every child — as do the two fast gates and
-the triage tools that run provers, so a runaway prover dies alone. The ceiling
-is still yours to respect: on a constrained box lower `JOBS` rather than
-raising it.
+**Memory budget.** With `JOBS=4`, the Haskell phase can run four oracles
+at `-N4 -M11g`, with up to 44 GiB of GHC heap between them. The Rust
+comparison phase runs afterwards. Both phases inherit the shared 24 GiB
+per-process virtual-memory limit. Lower `JOBS` on a memory-constrained host.
 
 **Cache keys carry the oracle.** `.gate_cache/proof/` and `.gate_cache/load/`
 entries are named
@@ -518,7 +535,7 @@ its fingerprint is part of the address — and exit 2 without one,
 fixed location under `.stack-work/`: the submodule pin, the ordered
 patch-series SHA-256 and the binary SHA-256. `oracle_rev_check` verifies all
 three, and therefore accepts a byte-identical `HS_PATH` copy without trusting
-an arbitrary unstamped binary. This distinguishes the intended patched oracle
+an arbitrary unstamped binary. This distinguishes the configured oracle
 from a dirty-worktree build whose `Git revision:` happens to have the same base
 commit. When the generated source tree and attested binary are already current,
 setup skips the timestamp-changing relink entirely.
@@ -529,11 +546,11 @@ derivation-check timeout. Format-4 web profiles additionally cover Graphviz,
 the crawler's explicit `PLAN_VERSION`, its URL-key helper's source hash, and
 the loaded shell protocol that stages and invokes a crawl.
 
-Unlike format 3, format 4 does not use the crawler's entire source hash to
-select persistent entries. Bump `PLAN_VERSION` when routes, decoding,
+Format-4 profiles select persistent entries using the explicit crawl-plan
+version and producer identity. Bump `PLAN_VERSION` when routes, decoding,
 redirect/error handling or stateful request ordering change; timing and
 scheduling changes to independent reads do not require a bump. The full
-crawler source hash still detects edits during an active run. Older profiles
+crawler source hash detects edits during an active run. Older profiles
 remain on disk for older checkouts and are not promoted automatically; any
 manual migration must establish that the completed captures remain compatible.
 
@@ -574,14 +591,14 @@ valid Unix filename containing tabs, newlines, or non-UTF-8 bytes cannot alias
 another dependency or corrupt web staging. The parser also reports whether the
 active theory declares lemmas; web crawls use that metadata to permit empty
 lemma discovery only for theories without lemma declarations.
-Run `./setup.sh testing` (or otherwise build `target/release/tamarin-rs`)
-before the shell/Python harness checks; `INPUT_MANIFEST_BIN` may select an
+Build `target/release/tamarin-rs` with `cargo build --release --bin tamarin-rs`
+before the shell/Python harness checks. `INPUT_MANIFEST_BIN` may select an
 equivalent development binary while working on the manifest itself.
 
 ## Fast gates (run on every build)
 
-Both slice the *load-time* output — no `--prove` — so they cost ~45 s over
-the whole 432-file corpus instead of the batch gate's tens of minutes.
+Both slice the *load-time* output — no `--prove` — so they avoid the full
+proof-search cost. Runtime depends on theory-loading cost and cache warmth.
 
 ```bash
 scripts/wf_gate.sh        # the wellformedness WARNING block
@@ -592,14 +609,11 @@ They share one reference cache, `.gate_cache/load/`, and both can fill it:
 
 - `<key>.load.gz` is the oracle's whole stripped load-time stdout. Either
   gate's PHASE 0 writes it — one cheap no-prove oracle load per missing entry,
-  `JOBS`-limited — so a bump no longer costs a 30–60 min batch refill before
-  `wf_gate.sh` can compare anything. `.gate_cache/proof/` is the `--prove` gate's
-  alone.
-- `wf_gate.sh` slices the wf block out of `.load.gz`; `pretty_gate.sh` derives
-  `<key>.theory.gz` from it and skips a key only when *both* artifacts exist.
-  A cache `wf_gate.sh` filled first costs `pretty_gate.sh` no oracle run at
-  all; a cache holding only `.theory.gz` costs it one load per key to add the
-  `.load.gz` — minutes over the corpus, not the batch gate's tens of minutes.
+  limited by `JOBS`. These entries are separate from the `--prove` output in
+  `.gate_cache/proof/`.
+- Both gates slice the cached `.load.gz`. PHASE 0 of `pretty_gate.sh` also
+  caches its theory slice under a versioned filename. A slicer change or a
+  cache filled by `wf_gate.sh` reuses the full load without running the oracle.
 - `NO_HS_FILL=1` skips PHASE 0 in either: right on a warm cache, an all-`SKIP`
   (failing) run on a cold one. Both still require the oracle binary, because
   the cache key is its fingerprint.
@@ -622,26 +636,23 @@ deleted), and `MAUDE_PATH`. Both resolve one Maude through `gate_common.sh`
 (`MAUDE_PATH` → `PATH` → linuxbrew → hard fail) and pass that exact path to
 the oracle and port.
 
-## Corner fixtures (no oracle, no proving)
+## Focused fixtures with captured oracle output
 
 ```bash
-scripts/divergence_fixtures/check.sh          # ~10 s, 55 fixtures
+scripts/divergence_fixtures/check.sh
 ```
 
-Behaviour that no theory under the submodule's `examples/` tree reaches, so
-`wf_gate`/`pretty_gate`/`corpus_file_diff` all stay green across a regression
-in any of it. Only the port runs: the oracle side is captured bytes committed
-under `divergence_fixtures/expected/`, stamped with the pin they came from
-(`expected/oracle_rev`) — `check.sh` refuses to run when that stamp no longer
-matches the submodule pin, so a bump forces a fresh `capture.sh`. The rows
-currently all require a match. The manifest also supports `diverge` rows, which
-must reproduce recorded port bytes while remaining different from the oracle;
-this preserves both sides of a deliberate divergence when one exists.
+The [fixture manifest](scripts/divergence_fixtures/fixtures.tsv) selects the
+input, flags and output to compare for each case. It covers parsing, loading,
+proof search, trace export and diagnostics, including invocations of pinned
+upstream models. The runner compares Rust output with committed Haskell
+captures. It fails if their recorded upstream revision differs from the
+submodule pin.
 
-It is the cheapest real assertion in the tree, and the only oracle-byte
-comparison CI makes: the `test` job's `Divergence fixtures` step builds
-`--profile ci --bin tamarin-rs`, puts `/opt/maude` on `PATH` (the port's own
-probe does not read `MAUDE_PATH`) and runs it, ~5–10 s. `cargo test` does not.
+A row can select the wellformedness block, theory, summary, full stdout,
+trace files, exit status with error kind, or a stable error message.
+`capture.sh` refreshes the full manifest against Haskell. CI runs
+`check.sh` separately from Cargo tests.
 
 ## Flag-parity sweeps
 
@@ -655,7 +666,7 @@ Load-time only (none of them proves), but the only gates that compare
 **stderr** as well as stdout and rc. `FAMILY=1` is the inner-loop subset — one
 representative per divergence class, seconds on a warm cache; dropping it
 gives the milestone corpus. Documented residuals live in
-`scripts/sweep_expected.tsv` and report as `LEDGERED`; see `scripts/README.md`
+`scripts/sweep_expected.tsv` and report as `LEDGERED`; see `scripts/REFERENCE.md`
 for what the ledger can and cannot excuse.
 
 **`UNCOMPARED` is the status to watch.** A ledgered row whose outcome is ERROR,
@@ -675,11 +686,12 @@ An *undocumented* timeout is still a plain ERROR and still fails.
 ## CI reference gate
 
 ```bash
+./setup.sh testing-sources         # fixture sources only; no Haskell build
 scripts/rs_ref_check.sh check       # exactly what CI's rs-parity job runs
 ```
 
 Compares one binary's stripped `--prove` output hashes against
-`scripts/ci_ref_fast.tsv` over the 365-file fast corpus, in both directions:
+`scripts/ci_ref_fast.tsv` over the fast corpus, in both directions:
 a run row with no reference row is a mismatch, and a reference row that never
 ran is `NOTRUN`, so a trimmed `ALLOWLIST` fails instead of silently shrinking
 coverage. The reference is a committed oracle-certified snapshot, not a live
@@ -726,9 +738,8 @@ For "this refactor must not change output" checks, no Haskell needed:
 PRE=/tmp/rs-prepatch POST=/tmp/rs-patched scripts/rs_vs_rs_diff.sh
 ```
 
-Runs two Rust binaries (pre/post) over every example and diffs stripped
-stdout; agreement everywhere means the change is behaviorally inert and
-inherits the baseline's HS-faithfulness by transitivity.
+Runs both Rust binaries over the selected proof corpus and compares stripped
+stdout. A pass establishes matching output for those inputs and flags.
 `scripts/triage_diff_vs_hs.sh` then 3-way-triages any DIFF files against
 Haskell output (moved toward HS or away?). It reads and fills the batch gate's
 `.gate_cache/proof/` at the same fingerprinted key, and runs all three binaries
@@ -750,6 +761,67 @@ reports red until you raise `TIMEOUT` or narrow `ALLOWLIST`. An empty file
 list is `exit 2`, and so is an environment with no resolvable maude — every
 run would fail fast on both sides and be scored `ERROR_BOTH`, which is a
 sweep that compared nothing.
+
+## Upstream regression coverage
+
+The proof corpus is a committed allowlist, not a scan of upstream's examples.
+Its theories include upstream examples and a repository-local fixture.
+Paths are relative to `tamarin-prover/examples`. The upstream pin and
+`patches/series` determine the source revision used by the gates.
+
+The regressions cover saved-proof replay/stopping, manual variants,
+subterm/natural-number handling, partial evaluation and SAPiC binding,
+destructor and state-translation soundness. They are included even when Rust
+does not yet match: a mismatch is work to fix, not grounds for exclusion.
+`file_flags.tsv` retains the upstream default trace-case options, notably
+`--stop-on-trace=sorry --bound=0` for the saved-proof stopping case,
+`--auto-sources` and `--partial-evaluation=summary` where required. The gate
+still supplies its shared 30-second derivation-check timeout and `--prove`.
+
+CI also runs every supported upstream `.spthy.test.json` command scenario:
+
+```bash
+cargo build --release -p tamarin-prover
+scripts/test.sh regressions
+```
+
+This prepares the oracle sources without building Haskell, then automatically
+discovers their sidecars. The supported scenarios include
+negative-input and load-only cases, every `-D` configuration, typed/MSR exports,
+proof replay, round trips and partial evaluation. The runner reuses upstream's
+assertions and checked-in proof baselines: exit status, diagnostics, regex counts,
+fact arities and lemma verdicts are all checked. Newly added sidecars are picked
+up automatically, including cases marked slow. Missing theories or baselines,
+invalid sidecars, empty selections and failed assertions fail the run.
+
+Scenarios using `--diff` or the unported ProVerif and DeepSec exporters are explicitly
+reported as out of scope. Exclusion is per
+command, so a theory's trace cases still run when it also has diff cases.
+Rust's optional short-flag spelling is adapted (`-DNAME` to `-D=NAME`). Three
+parser-error cases check the corresponding codespan diagnostic instead of
+Parsec wording; these adapters reject changed upstream assertions for review.
+No other assertions are relaxed. Results, exclusions, per-case timings, command
+logs and exported theories are saved under `scripts/results/regressions.*`;
+`results.json` contains the complete result. `JOBS` defaults to two; `RS_PATH`
+selects an already-built Rust binary and `RESULTS_ROOT` changes the output parent.
+The command does not read, write or invalidate Haskell caches.
+
+The fast CI corpus includes the merged upstream trace-proof
+regressions, including fixtures without command sidecars. Its certified hashes
+are maintained separately; CI materializes the oracle sources with
+`./setup.sh testing-sources` without compiling Haskell. Negative-input and non-proof scenarios remain in
+their focused suites rather than this successful-proof-output reference.
+In particular, `sp14/GDH.spthy` is rejected for unsupported products;
+the full proof gate compares its output and exit status against Haskell.
+The `err_unsupported_products` fixtures exercise the CLI diagnostic across modes.
+
+Adding entries without changing existing theory inputs or per-file flags
+preserves their Haskell proof-cache keys. Corpus membership is part
+of the whole-run certificate, not the individual cache key: a certificate
+for a smaller list cannot certify an expanded one. Active runs snapshot their list
+at startup and continue with their original scope. A later full run reuses
+their entries and fills only the new ones; an additions-only `ALLOWLIST` can
+also be run separately, but is not a full-corpus certificate.
 
 ## Web-parity gate (interactive mode)
 
@@ -773,6 +845,16 @@ graph and source pages up to the configured proof-node cap. Autoprove and
 other state-changing requests stay sequential. Read-only proof/graph pages
 use `WEB_FETCH_JOBS=2` concurrent requests per server (allowed range 1–16),
 with results recorded in crawl-plan order.
+
+Each selected proof node is fetched through four views: `main/proof` (the
+HTML proof/constraint pane), `interactive-graph-def/proof` (graph definition),
+`json/proof` (JSON graph), and `intdot/proof` (graph-view HTML shell).
+These are different representations of the same state, not repeated samples
+to test determinism. Each view is compared between Haskell and Rust:
+agreement on the proof pane alone does not establish agreement on graph
+generation or serialization. The default 400-node cap therefore permits up
+to 1,600 node-view requests per server in this phase, in addition to the
+initial lemma, source and other page requests.
 
 HTML is compared byte for byte, including tag spelling, attribute order,
 highlighting and whitespace. Only environment fields such as versions,
@@ -853,15 +935,16 @@ crawl truncated at `MAX_NODES`) are always reported and fail only under
 `FAIL_ON_CAPPED=1`. `scripts/websweep_residual.txt` is the milestone crawl
 list; the machine-checked residue lives in the ledger.
 
-`scripts/pane_byte_check.sh` is the byte-exact companion for the
-`main/message` and `main/rules` panes:
+`scripts/pane_byte_check.sh` is an optional, focused diagnostic for the
+`main/message` and `main/rules` panes. The full web gate already checks HTML
+bytes, so this is not an extra milestone requirement:
 
 ```bash
 scripts/pane_byte_check.sh <file-list>          # or ALLOWLIST=<file-list> ...
 ```
 
-The file list is **required** — no argument is `exit 2`, because the old
-default was `websweep_residual.txt`, exactly the set where a DIFF is expected.
+The file list is **required** — no argument is `exit 2`. Unlike the full web
+gate, this diagnostic does not apply the accepted-difference ledger.
 It ends in `DONE_PANE_BYTE_CHECK verdict=<...>` and exits nonzero on DIFF,
 `MISSING_*`, any `SKIP_*` and any `FILE-COUNT`/`ROW-COUNT` shortfall, so a
 missing selected cache profile (all rows `SKIP_NO_CACHE`) is a red run rather
@@ -876,7 +959,7 @@ They also use the parser-backed Rust binary described above. CI runs the same
 command:
 
 ```bash
-python3 scripts/test_web_harness.py
+scripts/test.sh harness
 ```
 
 ## Algebra backends
@@ -1200,49 +1283,31 @@ the Maude run does not and is right.
 
 Work top-down: which lemma → which proof step → which solver call.
 
-**Proof-tree diff** (canonicalised, per lemma):
+**Raw proof diff** (per lemma):
 
 ```bash
-scripts/diff_proof_tree.sh tamarin-prover/examples/Tutorial.spthy Client_auth
-scripts/diff_proof_tree.sh <file> <lemma> "TAM_RS_DBG_APPLY_EQ_STORE=1"   # extra env for the RS run
-target/release/examples/dump_proof <file> <lemma> | python3 scripts/canon_proof_tree.py
+scripts/diff_proof_raw.sh tamarin-prover/examples/Tutorial.spthy Client_auth
+scripts/diff_proof_raw.sh <file> <lemma> "TAM_RS_TRACE_STATE=1"   # extra env for the RS run
 ```
 
-`scripts/corpus_diff_proof_trees.sh` runs the same diff over a small,
-hand-picked regression corpus (PASS/FAIL tally).
+`scripts/corpus_raw_diff.sh` batches per-lemma comparisons. These are diagnostic
+tools; `scripts/test.sh proof` is the full-file parity gate.
 
-**Diagnostic env flags** (all off by default; solving behavior is never
-env-configurable — these only dump, count, verify-and-panic, or force a
-reference path whose output is byte-identical):
+**Diagnostic env flags** (all off by default). Most only dump to stderr or
+force a reference path whose output is byte-identical; the last two bound
+the search and are for experiments, never for a gate:
 
 | Variable | Effect |
 |---|---|
+| `TAM_RS_TRACE_STATE=1` | `[STATE]` line per evaluated proof node and `[PICK]` line per goal selection, var indices suppressed |
 | `TAM_RS_DBG_INTR_DUMP=1` | assembled intruder-rule cache (index, kind, budget/flags, facts) |
-| `TAM_RS_DBG_SOURCES_DUMP=1` | per-source goal + refined case names after `ensure_saturated` |
-| `TAM_DBG_PERFORM_SPLIT=1` | perform_split case lists (RS) |
-| `TAM_RS_DBG_APPLY_EQ_STORE=1` | applyEqStore IN/OUT (RS) |
-| `TAM_RS_DBG_APPLY_EQ_STORE_FILTER=substantive` | limit that dump to calls with equations or substitutions |
-| `TAM_DBG_AES_VARIANTS=1` | apply_eq_store variant before→after counts |
-| `TAM_RS_VERIFY_BOUNDS_CACHE=1` | panic if the bounds_max cache diverges from a full recompute |
-| `TAM_RS_VERIFY_SUBST_SKIP=1` | panic if a marker-skipped `subst_system` pass was not a bit-identical no-op |
-| `TAM_RS_VERIFY_FP=1` | panic if a bloom-skipped fact descent would actually have changed the fact |
-| `TAM_RS_VERIFY_FACT_MAX=1` | panic if a Fact's cached `max_var` diverges from a full walk of its terms |
-| `TAM_RS_VERIFY_CANON_TABLES=1` | panic if a per-store incremental canon table diverges from a full rebuild |
-| `TAM_RS_VERIFY_REDUCE_NF=1` | panic if a normal-form fast path elided a Maude reduce that would have changed the term (maude only: native and proved-only refuse to start with it set) |
-| `TAM_RS_NO_SIMP_NOOP_SKIP=1` | force the full Simplify pass (disable the no-op shortcut; A/B oracle) |
+| `TAM_RS_DBG_SOURCES_DUMP=1` | per-source goal + case names of each saturated (raw) source build |
+| `TAM_DBG_MAUDE_IO=1` / `=full` | every Maude command and reply, truncated to 200 chars / in full |
+| `TAM_DBG_MAUDE_IO_FILTER=<s>` | limit that dump to commands containing `<s>` (e.g. `unify`) |
 | `TAM_RS_NO_SOURCE_CACHE=1` | disable persistent session source-case reuse (recompute for each proof/source context; A/B oracle) |
-| `TAM_RS_DISABLE_BOUNDS_CACHE=1` | force the full `bounds_max` walk (disable the cache; A/B oracle) |
 | `TAM_RS_DISABLE_PARALLEL_EXPAND=1` | expand proof-tree siblings serially instead of per-child in parallel |
 | `TAM_RS_KEEP_SYS=1` | keep every proof node's `System` instead of dropping the ones the search no longer needs |
-| `TAM_RS_SUBST_SKIP_STATS=1` | `subst_system` call/skip counters to stderr |
-| `TAM_RS_FP_STATS=1` | fact-descent bloom-skip counters to stderr |
-| `TAM_RS_SIMP_NOOP_STATS=1` | Simplify no-op shortcut hit/miss counters to stderr |
-| `TAM_RS_CANON_TABLE_STATS=1` | canon-table cache hit/rebuild counters to stderr |
-| `TAM_RS_TRACE_STATE=1` | one `[STATE]` line per evaluated proof node and a `[PICK]` line per goal ranking, variable indices suppressed (compare with a locally instrumented Haskell build) |
 | `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra questions of the constraint solver that it settled in trusted Rust, which only maude and native do, or passed on to the backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, those decided afresh and, of those, the ones refuted) and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) and `[MATCH_WORDS]` (of those requests, the ones whose reply was read from the memo of the matcher's replies by the words of the request, which differ only in the names of their variables and constants from an earlier one, and the ones that called the export) |
-| `TAM_DBG_MAUDE_IO=1` | maude: every command sent to Maude and its reply, cut to 200 characters (`=full` for all of it) |
-| `TAM_DBG_MAUDE_IO_FILTER=<text>` | limit that dump to commands that contain `<text>` (for example `unify`) |
-| `TAM_DBG_MAUDE_INTERRUPT=1` | maude: a line each time a parallel job interrupts a Maude exchange of a later job, with how long that exchange had run |
 | `TAM_DBG_VARIANTS=1` | every variant family as handed to the caller, one member per line, and the route or solver that listed it; compare two backends' dumps to find a family listed differently |
 | `TAM_DBG_UNIFY=1` | every unification request with its answers as handed to the caller, on every backend |
 | `TAM_DBG_NORMAL_FORMS=1` | proved-only: also run `norm::go_nf` on every normal-form question of the solver and print each term on which its verdict differs from the proved normalizer's (`[NORMAL_FORMS] disagree:`); `go_nf`'s verdict is never used |
@@ -1261,12 +1326,9 @@ reference path whose output is byte-identical):
 | `TAM_SATURATION_LIMIT=<n>` | source-saturation step cap; outranks the CLI `-s=` |
 | `TAM_PROVE_DEADLINE_MS=<n>` | per-search wall-clock cap (co-operative) |
 
-The `TAM_RS_VERIFY_*` hooks certify the solver's internal caches and skip
-optimisations: exporting them during a full corpus-gate run re-executes every
-skipped computation and panics on any divergence, turning the byte gate into a
-self-check of the optimisation machinery as well. The `TAM_RS_NO_*` /
-`TAM_RS_DISABLE_*` switches are the A/B complement — they force the
-pre-optimisation reference path, whose output must stay byte-identical.
+The `TAM_RS_NO_*` / `TAM_RS_DISABLE_*` switches are the A/B check on the
+optimisations: they force the pre-optimisation reference path, whose output
+must stay byte-identical.
 
 The table lists every Rust-side diagnostic/solver flag. Test-only dependency
 escape hatches are separate:
@@ -1819,63 +1881,7 @@ new unifications a second pay a few percent of CPU time for it
 
 ## Script index
 
-Per-script detail — env contracts, verdict semantics, cache layout — lives in
-`scripts/README.md`; this is the map.
-
-`scripts/gate_common.sh` is the shared core underneath them: the gates, the
-three flag sweeps (via `sweep_common.sh`) and the cache-touching triage tools
-source it for the OOM prologue, the three strip policies, `flags_for`/`ckey`,
-`hs_fingerprint`, the gate file list, the maude resolver and the
-stale-binary / oracle-revision preflights. A consumer that cannot read it
-exits 2 rather than running with a private fallback.
-
-**Gates**
-
-| Script | Purpose |
-|---|---|
-| `corpus_file_diff.sh` | the ground-truth batch byte gate (cached HS, per-file) |
-| `wf_gate.sh` | wellformedness block, 432 files, off the shared no-prove load cache |
-| `pretty_gate.sh` | `theory … end` echo, 432 files, same cache, fills it too |
-| `divergence_fixtures/check.sh` (+ `capture.sh`, `fixtures.tsv`) | corners the corpus cannot reach; no oracle, no proving — CI's only oracle-byte comparison |
-| `pe_sweep.sh` / `module_sweep.sh` / `json_sweep.sh` (+ `sweep_common.sh`) | flag parity: stdout, stderr and rc |
-| `rs_ref_check.sh` | CI's gate: output hashes vs the oracle-certified `ci_ref_fast.tsv` snapshot |
-| `capture_cli_refs.sh` | captures the oracle stdout `cli_e2e.rs`'s flag pins compare against |
-| `web_parity.sh` (+ `web_crawl.py`, `web_normalize.py`, `web_diff.py`) | interactive-mode gate |
-| `pane_byte_check.sh` | byte-exact pane HTML vs the web cache; file list required |
-| `rs_vs_rs_diff.sh` / `triage_diff_vs_hs.sh` | refactor-inertness sweep + 3-way triage |
-| `backend_gate.py` (+ `test_backend_gate.py`) | proved-only against Maude: verdicts, liveness and time, under per-process caps |
-| `interactive_backend_check.sh` | one interactive session over HTTP on both algebra backends |
-
-**Data files**
-
-| File | Purpose |
-|---|---|
-| `parity_corpus.txt` | canonical 432-file corpus list |
-| `parity_corpus_fast.txt` | 365-file CI subset (every file proving in ≤1.5 s) |
-| `file_flags.tsv` | per-file batch flags |
-| `web_flags.tsv` | separate per-file interactive flags; unsupported entries fail the web gates |
-| `ci_ref_fast.tsv` | committed output-hash reference for `rs_ref_check.sh` |
-| `sweep_expected.tsv` | the flag sweeps' residual ledger (applied mechanically) |
-| `pe_family.txt` / `module_family.txt` / `json_family.txt` | `FAMILY=1` subsets |
-| `websweep_residual.txt` | the web milestone crawl list (residue itself is ledgered below) |
-| `websweep_ledger.tsv` | the web gate's residue ledger (applied mechanically) |
-| `backend_gate/smoke.tsv` / `backend_gate/corpus.tsv` | the backend gate's CI list and its full list, with per-file flags |
-| `backend_gate/pending.tsv` | theories proved-only is known not to finish yet (expected failures the gate honours and reports) |
-| `backend_gate/verdict_exceptions.tsv` | documented verdict differences between the backends |
-| `backend_gate/theories/` | regression theories that live only in the backend gate |
-| `crates/tamarin-prover/tests/fixtures/cli_refs/cases.tsv` | the argv table both `capture_cli_refs.sh` and `cli_e2e.rs` read |
-
-**Triage**
-
-| Script | Purpose |
-|---|---|
-| `diff_proof_raw.sh` | one lemma, raw HS↔RS diff |
-| `corpus_raw_diff.sh` | raw per-lemma diff across the corpus |
-| `compare_parity_tsv.py` | compare two gate TSVs by (file, lemma) |
-| `diff_proof_tree.sh` / `canon_proof_tree.py` / `corpus_diff_proof_trees.sh` | structural proof-tree diffs, pre-byte-parity era; superseded by the byte gates and only worth reaching for when output diverges too grossly to read |
-**Maintenance**
-
-| Script | Purpose |
-|---|---|
-| `bump_submodule.sh` | submodule bump: patch rebase, oracle rebuild, automatic server-fixture refresh, and explicit re-certification checklist (the caches self-invalidate, so none is archived) |
-| `bench.sh` | RS-vs-HS wall-clock + memory tables (`--write` regenerates `docs/PERFORMANCE.md`) |
+The [corpus quick-start](scripts/README.md) is the task-oriented index:
+two headline gates first, then supporting coverage and diagnostics.
+The [implementation reference](scripts/REFERENCE.md) documents individual
+scripts, environment settings, data files and shared cache contracts.

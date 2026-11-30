@@ -68,6 +68,64 @@ impl<'a> IntoIterator for &'a IntrRuleCache {
     }
 }
 
+/// A rule instance with its variant disjunction (`Maybe RuleACConstrs`);
+/// intruder rules carry none.
+pub(crate) type RuleWithConstrs = (
+    crate::rule::RuleACInst,
+    Option<Vec<tamarin_term::subst_vfresh::LNSubstVFresh>>,
+);
+
+/// HS `ClassifiedRules` (System.hs), partitioned once per context.
+#[derive(Debug)]
+pub(crate) struct ClassifiedRules {
+    /// `crProtocol`: the intruder rules that neither construct nor destruct,
+    /// then the protocol rules (`rulesAC = intruder ++ proto`).
+    pub(crate) protocol: Vec<RuleWithConstrs>,
+    /// `crDestruct`: destructor rules and `IEquality`.
+    pub(crate) destruct: Vec<RuleWithConstrs>,
+    /// `crConstruct`: constructor rules and `Coerce`.
+    pub(crate) construct: Vec<RuleWithConstrs>,
+}
+
+impl ClassifiedRules {
+    fn new(rules: &[OpenProtoRule], intruder_rules: &[IntrRuleAC]) -> Self {
+        use crate::constraint::solver::reduction::{
+            canonical_rule_inst, intr_rule_to_rule_ac_inst,
+        };
+        use crate::rule::{is_constr_rule, is_destr_rule};
+        let intr = |keep: fn(&crate::rule::IntrRuleACInfo) -> bool| {
+            intruder_rules
+                .iter()
+                .filter(|ir| keep(&ir.info))
+                .map(|ir| (intr_rule_to_rule_ac_inst(ir.clone()), None))
+                .collect::<Vec<RuleWithConstrs>>()
+        };
+        let mut protocol = intr(|info| !is_constr_rule(info) && !is_destr_rule(info));
+        protocol.extend(rules.iter().map(|o| {
+            // HS `someRuleACInst`: `Just` the disjunction, even an empty one.
+            let constrs = match &o.variants {
+                crate::theory::RuleVariants::Closed { variants, .. } => Some(variants.clone()),
+                _ => None,
+            };
+            (canonical_rule_inst(o), constrs)
+        }));
+        ClassifiedRules {
+            protocol,
+            destruct: intr(is_destr_rule),
+            construct: intr(is_constr_rule),
+        }
+    }
+
+    /// HS `nonSilentRules = filter (not . null . get rActs) . joinAllRules`.
+    pub(crate) fn non_silent(&self) -> impl Iterator<Item = &RuleWithConstrs> {
+        self.protocol
+            .iter()
+            .chain(&self.destruct)
+            .chain(&self.construct)
+            .filter(|(rule, _)| !rule.actions.is_empty())
+    }
+}
+
 /// Read-only, immutable-after-build bundle of a `ProofContext`.
 ///
 /// These fields are computed once at theory-load time and shared unchanged by
@@ -93,6 +151,8 @@ pub struct ProofContextShared {
     /// shared [`IntrRuleCache`] handle, so cloning the bundle shares the
     /// rule list instead of copying it.
     pub intruder_rules: IntrRuleCache,
+    /// `rules` and `intruder_rules` partitioned as HS `ClassifiedRules`.
+    pub(crate) classified_rules: ClassifiedRules,
     /// Action `(tag, arity)` shapes that occur in exactly one protocol or
     /// intruder rule. `solveUniqueActions` consults this on every simplify
     /// iteration, so derive it once with the immutable rule bundle.
@@ -110,10 +170,7 @@ pub struct ProofContextShared {
     pub other_restrictions: Vec<std::sync::Arc<crate::guarded::Guarded>>,
     /// Fact tags whose instances are uniquely identified by their first
     /// argument. Computed once from the theory and immutable thereafter.
-    pub injective_fact_insts: std::collections::BTreeMap<
-        crate::fact::FactTag,
-        Vec<Vec<crate::tools::injective_fact_instances::MonotonicBehaviour>>,
-    >,
+    pub injective_fact_insts: crate::tools::injective_fact_instances::InjectiveFactInsts,
     /// `pcTrueSubterm` — True iff every destructor rule has its
     /// RHS as a proper subterm of its LHS (`all isSubtermRule $
     /// filter isDestrRule $ intruder_rules`).  Mirrors Haskell's
@@ -137,10 +194,6 @@ pub struct ProofContext {
     /// one per task instead of serialising on `maude`'s IPC mutex, and falls
     /// back to `maude` when none is free. `None` means only `maude` exists
     /// and every task shares it.
-    ///
-    /// HS uses a single Maude per ClosedTheory. The pool does not change
-    /// semantics: every lease site seeds its own fresh counter, so which
-    /// process serves a task does not affect the result.
     pub maude_pool: Option<std::sync::Arc<MaudePool>>,
     /// Which expanded proof nodes retain their constraint systems.
     pub(crate) sys_retention: crate::constraint::solver::search::SysRetention,
@@ -193,15 +246,18 @@ pub struct ProofContext {
 #[derive(Default)]
 pub struct ProofContextOptions {
     pub maude_pool: Option<std::sync::Arc<MaudePool>>,
+    /// Expand the original E rules for injectivity analysis, even when the
+    /// executable rules have been unfolded or annotated by auto-sources.
+    pub macros: Vec<tamarin_term::macro_expand::LNMacro>,
     pub restrictions: Vec<crate::guarded::Guarded>,
-    pub forced_injective_facts: Vec<crate::fact::FactTag>,
+    pub forced_injective_facts: std::collections::BTreeSet<crate::fact::FactTag>,
     pub intruder_rules: Option<IntrRuleCache>,
     pub parameters: crate::constraint::solver::sources::IntegerParameters,
     pub sys_retention: crate::constraint::solver::search::SysRetention,
     pub show_saturation_steps: bool,
     /// The caller already annotated loop breakers while closing the theory.
-    /// Standalone contexts leave this false. Variant preparation is completed
-    /// here in either case because raw AC queries are phase-sensitive.
+    /// Standalone contexts leave this false; their unprepared rules get
+    /// their variants here.
     pub loop_breakers_prepared: bool,
 }
 
@@ -284,6 +340,23 @@ impl std::ops::Deref for ProofContext {
     }
 }
 
+impl ProofContextShared {
+    /// Membership in HS `S.map fst $ L.get pcInjectiveFactInsts ctxt`
+    /// (Contradictions.hs, Simplify.hs).
+    pub fn is_injective_tag(&self, tag: &crate::fact::FactTag) -> bool {
+        self.injective_fact_insts.iter().any(|(t, _)| t == tag)
+    }
+}
+
+/// Failure to select a materialised source case. Keep the two bounds errors
+/// distinct: callers such as the web routes report the failed lookup.
+#[derive(Debug)]
+pub enum SourceCaseError {
+    SourceIndex,
+    CaseIndex,
+    Proof(crate::prove::ProveError),
+}
+
 impl ProofContext {
     /// Materialise this context's sources and return independent working
     /// copies. Source forcing belongs here so a caller cannot accidentally
@@ -309,11 +382,13 @@ impl ProofContext {
         &self,
         source: usize,
         case: usize,
-    ) -> Result<Option<crate::constraint::system::System>, crate::prove::ProveError> {
-        Ok(self
-            .ensure_saturated()?
+    ) -> Result<crate::constraint::system::System, SourceCaseError> {
+        self.ensure_saturated()
+            .map_err(SourceCaseError::Proof)?
             .get(source)
-            .and_then(|source| source.case_system_at(case)))
+            .ok_or(SourceCaseError::SourceIndex)?
+            .case_system_at(case)
+            .ok_or(SourceCaseError::CaseIndex)
     }
 }
 
@@ -371,8 +446,16 @@ pub enum CutStrategy {
 }
 
 impl ProofContext {
+    /// Build a standalone context without theory macros. Use `with_options`
+    /// to supply the macro environment when rules retain unexpanded E halves.
     pub fn new(maude: MaudeHandle, rules: Vec<OpenProtoRule>) -> Self {
         Self::with_options(maude, rules, ProofContextOptions::default())
+    }
+
+    /// Number of protocol-class rules, including non-constructor/non-destructor
+    /// intruder rules, after compiled-member deduplication.
+    pub fn protocol_rule_count(&self) -> usize {
+        self.classified_rules.protocol.len()
     }
 
     /// Whether a search with a deadline visits its cases in order: a witness
@@ -396,10 +479,11 @@ impl ProofContext {
         worker
     }
 
-    pub(crate) fn for_dfs_case(&self, lease: Option<&OwnedPooledMaude>, next_counter: u64) -> Self {
+    pub(crate) fn for_dfs_case(&self, lease: Option<&OwnedPooledMaude>) -> Self {
         let mut worker = self.clone();
-        let maude = lease.map_or(&self.maude, |lease| lease.handle());
-        worker.maude = maude.with_fresh_counter_next(next_counter);
+        if let Some(lease) = lease {
+            worker.maude = lease.handle().clone();
+        }
         worker
     }
 
@@ -426,13 +510,24 @@ impl ProofContext {
         }
     }
 
-    pub(crate) fn build_sources(mut self) -> Result<SharedSources, ProveError> {
+    pub(crate) fn build_sources(self) -> Result<SharedSources, ProveError> {
+        self.build_source_sets().map(|(_, refined)| refined)
+    }
+
+    /// Build raw and refined sources in one fresh-variable scope. Auto-source
+    /// generation reads the raw half while its trigger reads the refined half.
+    pub(crate) fn build_source_sets(
+        mut self,
+    ) -> Result<(SharedSources, SharedSources), ProveError> {
+        let raw = self.build_raw_sources()?;
+        let refined =
+            super::sources::refine_with_source_asms(raw.to_vec(), &self.typing_assumptions, &self)?;
+        Ok((raw, Arc::new(refined)))
+    }
+
+    /// Saturate the raw sources (HS `precomputeSources`).
+    pub(crate) fn build_raw_sources(&mut self) -> Result<SharedSources, ProveError> {
         self.sources = ContextSources::Materialized;
-        // Source refinement uses local fresh variables. A cancelled build can
-        // drop its entire working set without touching a proof's counter or cases.
-        self.maude = self
-            .maude
-            .with_fresh_counter_next(self.maude.fresh_counter_peek());
         self.full_sources = Arc::new(
             self.full_sources
                 .iter()
@@ -440,21 +535,16 @@ impl ProofContext {
                 .collect(),
         );
         for src in self.full_sources.iter() {
-            src.set_cases(super::sources::initial_source_cases(&src.goal, &self)?);
+            src.set_cases(super::sources::initial_source_cases(&src.goal, self)?);
         }
         let saturated = super::sources::saturate_sources_with_simp(
             self.full_sources.to_vec(),
             self.parameters.saturation_limit(),
-            &self,
+            self,
         )?;
-        let refined = if self.typing_assumptions.is_empty() {
-            saturated
-        } else {
-            super::sources::refine_with_source_asms(saturated, &self.typing_assumptions, &self)?
-        };
-        self.full_sources = Arc::new(refined);
-        self.dump_sources();
-        Ok(self.full_sources)
+        let raw = Arc::new(saturated);
+        Self::dump_sources(&raw);
+        Ok(raw)
     }
 
     pub(crate) fn use_materialized_sources(&mut self, sources: SharedSources) {
@@ -507,28 +597,15 @@ impl ProofContext {
         maude: &MaudeHandle,
         initial: &[IntrRuleAC],
     ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
-        let mut intruder_rules =
-            crate::intruder_rules::subterm_constructor_rules(false, maude, sig)?;
-        intruder_rules.extend(crate::intruder_rules::special_intruder_rules(false));
-        // For multiset: adds `_union` destructor (`KD(x++y) → KD(x)`,
-        // subterm=True, budget=0) and `_union` constructor.  Without these,
-        // the precomputed `KU(t)` source-cases miss the chain-extension
-        // path through union-decomposition, causing `hasImpossibleChain`
-        // to fire on legitimate chains from `KD(t1++t2)` to `KD(t1)`.
-        // Root cause of the `minimal_multiset::Reachable`/`issue519` cluster.
+        let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(maude, sig)?;
+        intruder_rules.extend(crate::intruder_rules::special_intruder_rules());
+        // Union construction and decomposition supply multiset KU sources
+        // and KD chain extensions (`multisetIntruderRules`, IntruderRules.hs).
         if sig.enable_mset {
             intruder_rules.extend(crate::intruder_rules::multiset_intruder_rules());
         }
-        // XOR intruder rules — port of HS `xorIntruderRules`
-        // (IntruderRules.hs) wired in `addMessageDeduction
-        // RuleVariants` (TheoryLoader.hs).  Two destructor rules
-        // for XOR cancellation (KD(x⊕y) ∧ KU(y⊕z) → KD(x⊕z) and
-        // KD(x⊕y) ∧ KU(y) → KD(x)), one constructor (KU(x⊕y) from
-        // KU(x), KU(y)), plus the `zero` constructor.  Without
-        // these every XOR-using theory is unsound: the canonical
-        // adversary attack `(x⊕y) ⊕ y = x` is unreachable, so
-        // `xor.spthy::Secret` and all `recentalive_tag`-style lemmas
-        // wrongly verify.  Mirrors HS's enableXor branch.
+        // `xorIntruderRules` (IntruderRules.hs) supplies two cancellation
+        // destructors, the XOR constructor and the zero constructor.
         if sig.enable_xor {
             intruder_rules.extend(crate::intruder_rules::xor_intruder_rules());
         }
@@ -544,12 +621,10 @@ impl ProofContext {
         // AC first, then NoEq; appended after `rules0` and before the
         // DH/BP cached variants.
         intruder_rules.extend(crate::intruder_rules::destruction_rules_ac(
-            false,
             maude,
             &sig.ac_user_fun_syms(),
         )?);
         intruder_rules.extend(crate::intruder_rules::destruction_rules_no_eq(
-            false,
             maude,
             &sig.no_eq_fun_syms(),
         )?);
@@ -580,7 +655,7 @@ impl ProofContext {
         // and making us mechanism-identical to HS.  The runtime
         // generator (`dh_intruder_rules`) is retained as the regenerator
         // (callable when one wants to refresh the cache from local
-        // Maude); a bridge test in `tests/intruder_variants_render.rs` flags any
+        // Maude); the `variants` row of the prover's cli_refs table flags any
         // divergence.
         //
         // Ordering matches HS exactly: DH BEFORE BP, both AFTER
@@ -660,12 +735,12 @@ impl ProofContext {
     /// Debug dump of this context's precomputed sources — one line per
     /// source, with its goal and its materialised case names — gated by
     /// `TAM_RS_DBG_SOURCES_DUMP`.
-    fn dump_sources(&self) {
+    fn dump_sources(sources: &[Source]) {
         if !tamarin_utils::env_gate!("TAM_RS_DBG_SOURCES_DUMP") {
             return;
         }
         use crate::constraint::constraints::Goal;
-        for (i, src) in self.full_sources.iter().enumerate() {
+        for (i, src) in sources.iter().enumerate() {
             let goal = match &src.goal {
                 Goal::Action(_, fa) => format!("Action {}", crate::pretty_system::pretty_fact(fa)),
                 Goal::Premise(_, fa) => {
@@ -745,6 +820,7 @@ impl ProofContext {
     ) -> Result<Self, crate::tools::rule_variants::VariantsError> {
         let ProofContextOptions {
             maude_pool,
+            macros,
             restrictions,
             forced_injective_facts,
             intruder_rules: intr_override,
@@ -776,32 +852,43 @@ impl ProofContext {
             )),
         };
         Self::dump_intruder_rules(&intruder_rules);
-        // Detect injective fact instances ahead of time — mirrors
-        // Haskell's `pcInjectiveFactInsts` precomputation.
-        let proto_rules: Vec<crate::rule::ProtoRuleE> =
-            rules.iter().map(|r| r.rule.clone()).collect();
-        let proto_rule_refs: Vec<&crate::rule::ProtoRuleE> = proto_rules.iter().collect();
-        let mut injective_fact_insts =
-            crate::tools::injective_fact_instances::simple_injective_fact_instances(
-                &proto_rule_refs,
+        // HS closeRuleCache analyzes macro-expanded cprRuleE, including
+        // after auto-sources has replaced executable bodies by AC members.
+        let injective_fact_insts =
+            crate::tools::injective_fact_instances::injective_fact_instances_for_rules(
+                &rules,
+                &macros,
                 &sig.reducible_fun_syms_fast,
+                &forced_injective_facts,
             );
-        // HS `closeRuleCache` (CloseRule.hs): union the FORCED injective
-        // fact tags BEFORE source precomputation reads `injective_fact_insts`.
-        if !forced_injective_facts.is_empty() {
-            injective_fact_insts =
-                crate::tools::injective_fact_instances::union_forced_injective_fact_instances(
-                    injective_fact_insts,
-                    &forced_injective_facts,
-                );
+        // Explicit AC families are executable rules, not display-only metadata.
+        // Keep injectivity based on the original expanded E rules, but build
+        // all solver indices and loop breakers from the supplied members.
+        let has_explicit_variants = rules.iter().any(|rule| !rule.rule_ac.is_empty());
+        if has_explicit_variants {
+            rules = rules
+                .into_iter()
+                .flat_map(|mut rule| {
+                    rule.expand_variant_macros(&macros);
+                    if rule.rule_ac.is_empty() {
+                        vec![rule]
+                    } else {
+                        crate::theory::closed_rules_ac(&rule)
+                            .iter()
+                            .map(|ac| crate::tools::rule_variants::closed_rule_as_open(&rule, ac))
+                            .collect()
+                    }
+                })
+                .collect();
         }
-        let injective_fact_insts = injective_fact_insts.into_iter().collect();
-        if !loop_breakers_prepared {
-            annotate_loop_breakers(&mut rules.iter_mut().collect::<Vec<_>>(), &maude);
+        if !loop_breakers_prepared || has_explicit_variants {
+            annotate_loop_breakers(&mut rules.iter_mut().collect::<Vec<_>>(), &maude)?;
         }
         for rule in &mut rules {
             crate::tools::rule_variants::prepare_open_rule_variant(rule, &maude)?;
         }
+        // Identical closed members must not create duplicate source cases.
+        let rules = tamarin_utils::prelude_ext::nub(rules);
         // `pcTrueSubterm` — all destructor rules are subterm rules.
         let pc_true_subterm = intruder_rules
             .iter()
@@ -814,9 +901,7 @@ impl ProofContext {
                 .flat_map(|rule| &rule.rule.actions)
                 .chain(intruder_rules.iter().flat_map(|rule| &rule.actions))
             {
-                *counts
-                    .entry((action.tag, action.terms.len()))
-                    .or_insert(0usize) += 1;
+                *counts.entry((action.tag, action.arity())).or_insert(0usize) += 1;
             }
             counts
                 .into_iter()
@@ -848,6 +933,7 @@ impl ProofContext {
             shared: std::sync::Arc::new(ProofContextShared {
                 #[cfg(test)]
                 worker_gate: std::sync::Mutex::new(None),
+                classified_rules: ClassifiedRules::new(&rules, &intruder_rules),
                 rules,
                 intruder_rules,
                 unique_action_shapes,
@@ -881,11 +967,11 @@ impl ProofContext {
 /// The rules are taken by `&mut` reference each, so a caller holding them
 /// inside a theory can borrow them where they live: only `loop_breakers` is
 /// written, and a `Vec<OpenProtoRule>` copy would deep-clone every rule's
-/// `variant_substs` and `abstracted_rule` just to copy that one field back.
+/// variants just to copy that one field back.
 pub(crate) fn annotate_loop_breakers(
     rules: &mut [&mut OpenProtoRule],
     maude: &tamarin_term::maude_proc::MaudeHandle,
-) {
+) -> Result<(), tamarin_term::maude_proc::MaudeError> {
     use crate::rule::PremIdx;
 
     // HS keys the relation nodes by the WHOLE closed theory item under its
@@ -902,9 +988,7 @@ pub(crate) fn annotate_loop_breakers(
     // identity — HS compares the pre-annotation items, where every
     // `pracLoopBreakers` is still `[]`.
     let same_item = |a: &OpenProtoRule, b: &OpenProtoRule| -> bool {
-        a.rule == b.rule
-            && a.variant_substs == b.variant_substs
-            && a.abstracted_rule == b.abstracted_rule
+        a.rule == b.rule && a.variants == b.variants
     };
     let mut keys: Vec<usize> = Vec::with_capacity(rules.len());
     for i in 0..rules.len() {
@@ -912,38 +996,20 @@ pub(crate) fn annotate_loop_breakers(
         keys.push(k);
     }
 
-    // HS `premSolvingRelAC` builds the dataflow relation over `instances`:
-    //   `instances ru fa = [ apply (subst `freshToFreeAvoiding` fa) fa
-    //                       | subst <- eVariants ru ]`   (LoopBreakers.hs)
-    // where `eVariants ru` is the rule's AC-VARIANT disjunction
-    // (`variantsProtoRule`).  For a rule whose conclusion carries a
-    // reducible/DH-laden term (e.g. GDH RecvOthers concludes
-    // `!AO(.., 'g'^y^~esk)`), a variant substitution expands that term to a
-    // syntactic-AC form (`z.1 = 'g'^(~esk*y)`) that Maude's plain `unify`
-    // can solve against another rule's premise (`!AO(.., 'g'^y)`).  Unifying
-    // the RAW E-rule facts instead — as RS did — sends the local `unifyRaw`
-    // (and Maude) `exp(exp('g',y),esk) =? exp('g',y')`, a NESTED-exp
-    // narrowing problem the AC unifier rejects, so the dataflow edge (and
-    // hence the loop-breaker cycle) is never found.
-    //
-    // `populate_rule_variants` (run.rs) already computed and stored each
-    // rule's variant disjunction (keyed by the *abstracted* rule's fresh
-    // z-vars) on every `OpenProtoRule` BEFORE `annotate_loop_breakers`
-    // runs, so reuse `o.variant_substs`/`o.abstracted_rule` rather than
-    // recomputing via the narrowing-only `variant_substs_for_rule` (which
-    // misses DH `exp`/`mult` variant expansion).  When variants are empty
-    // (no reducible sub-terms, or this is the precompute call before
-    // population) `instances` yields the bare fact, preserving prior
-    // behaviour.
-    let variant_substs: Vec<&Vec<tamarin_term::subst_vfresh::LNSubstVFresh>> =
-        rules.iter().map(|o| &o.variant_substs).collect();
+    // `premSolvingRelAC` (LoopBreakers.hs) unifies AC-variant instances of
+    // facts. The cached abstracted bodies and variant substitutions include
+    // reducible-term normalization, including flattened DH exponents. An empty
+    // variant list yields the bare fact.
+    let variants: Vec<&crate::theory::RuleVariants> = rules.iter().map(|o| &o.variants).collect();
 
     // `instances ru fa`: apply each variant subst (as a free subst via
     // `freshToFreeAvoiding`) to `fa`.  Empty variant list ⇒ `[fa]`.
     let instances = |rule_idx: usize, fa: &crate::fact::LNFact| -> Vec<crate::fact::LNFact> {
-        use tamarin_term::lterm::HasFrees;
-        let substs = variant_substs[rule_idx];
-        if substs.is_empty() || substs.iter().all(|s| s.is_empty()) {
+        let substs = match variants[rule_idx] {
+            crate::theory::RuleVariants::Closed { variants, .. } => variants.as_slice(),
+            _ => return vec![fa.clone()],
+        };
+        if !substs.is_empty() && substs.iter().all(|s| s.is_empty()) {
             return vec![fa.clone()];
         }
         substs
@@ -954,21 +1020,11 @@ pub(crate) fn annotate_loop_breakers(
                 // then apply.  We seed the witness counter above the max idx
                 // appearing in `fa` (the avoid set), matching HS's
                 // `evalFreshAvoiding (frees fa)`.
-                let mut avoid_max: u64 = 0;
-                fa.for_each_free(&mut |v| {
-                    if v.idx + 1 > avoid_max {
-                        avoid_max = v.idx + 1;
-                    }
-                });
-                let mut next = avoid_max;
-                let free = s.fresh_to_free(|_| {
-                    let i = next;
-                    next += 1;
-                    i
-                });
+                let mut fresh = tamarin_term::lterm::avoid(fa);
+                let free = s.fresh_to_free_avoiding(|n| fresh.fresh_idents(n));
                 // freshToFree rename + apply — frees change; recompute the bloom.
                 let terms: Vec<tamarin_term::lterm::LNTerm> = fa
-                    .terms
+                    .terms()
                     .iter()
                     .map(|t| tamarin_term::subst::apply_vterm(&free, t.clone()))
                     .collect();
@@ -998,28 +1054,28 @@ pub(crate) fn annotate_loop_breakers(
     // ruFrom because that's the outermost loop.
     // HS enumerates premises/conclusions of the AC rule, i.e. the
     // *abstracted* rule (whose reducible-headed sub-terms are replaced by
-    // the fresh z-vars the variant substs are keyed on).  Use
-    // `abstracted_rule` when present, falling back to the raw E-rule.
-    let ac_rules: Vec<&crate::rule::ProtoRuleE> = rules
+    // the fresh z-vars the variant substs are keyed on).
+    let ac_rules: Vec<&crate::rule::ProtoRuleE> = rules.iter().map(|o| o.ac_body()).collect();
+    // Memoize variant instances only after a compatible fact tag is found.
+    // Upstream #978 rejects incompatible tags before instantiation; retaining
+    // the memoized lists also avoids repeating substitutions for later edges.
+    let prem_insts_by_rule: Vec<Vec<std::cell::OnceCell<Vec<crate::fact::LNFact>>>> = ac_rules
         .iter()
-        .map(|o| o.abstracted_rule.as_ref().unwrap_or(&o.rule))
-        .collect();
-    // `instances` is a pure function of `(rule_idx, fact)`, so each rule's
-    // premise and conclusion instance lists are built once here rather than
-    // once per `(ru_from, ru_to, premise)` triple of the loop below.
-    let prem_insts_by_rule: Vec<Vec<Vec<crate::fact::LNFact>>> = ac_rules
-        .iter()
-        .enumerate()
-        .map(|(i, ru)| {
-            ru.enumerate_premises()
-                .map(|(_, fa)| instances(i, fa))
+        .map(|ru| {
+            ru.premises
+                .iter()
+                .map(|_| std::cell::OnceCell::new())
                 .collect()
         })
         .collect();
-    let conc_insts_by_rule: Vec<Vec<Vec<crate::fact::LNFact>>> = ac_rules
+    let conc_insts_by_rule: Vec<Vec<std::cell::OnceCell<Vec<crate::fact::LNFact>>>> = ac_rules
         .iter()
-        .enumerate()
-        .map(|(i, ru)| ru.conclusions.iter().map(|fa| instances(i, fa)).collect())
+        .map(|ru| {
+            ru.conclusions
+                .iter()
+                .map(|_| std::cell::OnceCell::new())
+                .collect()
+        })
         .collect();
 
     let mut relation: Vec<((usize, PremIdx), (usize, PremIdx))> = Vec::new();
@@ -1053,29 +1109,37 @@ pub(crate) fn annotate_loop_breakers(
                 //
                 // HS `dataflowRelAC` (LoopBreakers.hs):
                 //   guard $ or $ do
+                //     concFa0 <- snd <$> eConcs ruFrom
+                //     guard (factTag concFa0 == factTag premFa0)
                 //     premFa <- instances ruTo premFa0
-                //     concFa <- instances ruFrom =<< (snd <$> eConcs ruFrom)
+                //     concFa <- instances ruFrom concFa0
                 //     let concFaFresh = rename concFa `evalFresh` avoid premFa
                 //     return $ unifiableLNFacts concFaFresh premFa
                 // i.e. iterate the VARIANT INSTANCES of both the premise and
                 // each conclusion, rename the conclusion away from the
                 // premise's frees, and check Maude AC-unifiability.
-                let prem_insts = &prem_insts_by_rule[i_to][to_prem_idx.0];
-                let conc_unifies = ru_from_ac.conclusions.iter().enumerate().any(|(ci, c0)| {
+                // HS runs the unifier purely, so a failed backend aborts
+                // the pass instead of dropping the edge.
+                let mut conc_unifies = false;
+                'concs: for (ci, c0) in ru_from_ac.conclusions.iter().enumerate() {
                     if c0.tag != prem_fa.tag {
-                        return false;
+                        continue;
                     }
-                    conc_insts_by_rule[i_from][ci].iter().any(|conc| {
-                        prem_insts.iter().any(|prem| {
+                    let prem_insts = prem_insts_by_rule[i_to][to_prem_idx.0]
+                        .get_or_init(|| instances(i_to, prem_fa));
+                    let conc_insts =
+                        conc_insts_by_rule[i_from][ci].get_or_init(|| instances(i_from, c0));
+                    for conc in conc_insts {
+                        for prem in prem_insts {
                             let mut fresh = tamarin_term::lterm::avoid(prem);
                             let conc_fresh = tamarin_term::lterm::rename(conc.clone(), &mut fresh);
-                            maude.absorb(
-                                crate::rule::unifiable_ln_facts(maude, &conc_fresh, prem),
-                                || false,
-                            )
-                        })
-                    })
-                });
+                            if crate::rule::unifiable_ln_facts(maude, &conc_fresh, prem)? {
+                                conc_unifies = true;
+                                break 'concs;
+                            }
+                        }
+                    }
+                }
                 if !conc_unifies {
                     continue;
                 }
@@ -1098,6 +1162,7 @@ pub(crate) fn annotate_loop_breakers(
             .map(|(_, p)| *p)
             .collect();
     }
+    Ok(())
 }
 
 /// Run [`annotate_loop_breakers`] over a theory's rules, in place and in
@@ -1113,7 +1178,7 @@ pub(crate) fn annotate_loop_breakers(
 pub fn annotate_theory_loop_breakers(
     theory: &mut crate::theory::Theory,
     maude: &tamarin_term::maude_proc::MaudeHandle,
-) {
+) -> Result<(), tamarin_term::maude_proc::MaudeError> {
     use crate::theory::TheoryItem;
     let mut rules: Vec<&mut OpenProtoRule> = theory
         .items
@@ -1123,7 +1188,7 @@ pub fn annotate_theory_loop_breakers(
             _ => None,
         })
         .collect();
-    annotate_loop_breakers(&mut rules, maude);
+    annotate_loop_breakers(&mut rules, maude)
 }
 
 #[cfg(test)]
@@ -1134,7 +1199,7 @@ mod tests {
     /// A small Maude-free rule list: the special intruder rules
     /// (`coerce`, `pub`, `fresh`, `isend`, `irecv`).
     fn sample_rules() -> Vec<IntrRuleAC> {
-        let rules = crate::intruder_rules::special_intruder_rules(false);
+        let rules = crate::intruder_rules::special_intruder_rules();
         assert!(rules.len() > 1, "sample needs several rules to compare");
         rules
     }

@@ -64,8 +64,8 @@ use crate::function_symbols::FunSym;
 use crate::lean_unification::{
     initialize, sort_word, Error, MatchRows, Substitutions, Theory, Watch, WordSlice, LEAN_THREAD,
 };
+use crate::lterm::sort_of_name;
 use crate::lterm::{LNTerm, LVar};
-use crate::maude_types::sort_of_name;
 use crate::rewriting::Equal;
 use crate::term::Term;
 use crate::vterm::Lit;

@@ -16,10 +16,7 @@ use super::*;
 //
 // HS uses a single Maude per ClosedTheory (Term/Maude/Process.hs); this
 // pool is a Rust-specific implementation improvement — it doesn't
-// change semantics, only removes a serialisation point.  Per-call
-// fresh-counter scope (`with_fresh_counter_from`) already guarantees
-// HS-faithful witness allocation regardless of which pool member
-// handles a given task.
+// change semantics, only removes a serialisation point.
 // ---------------------------------------------------------------------------
 
 /// Mutable state of a `MaudePool`, guarded by a single `Mutex`.
@@ -81,10 +78,7 @@ impl PoolState {
 ///
 /// Released handles are reused LIFO (see `PoolState::free`), so under light
 /// contention the same warm member serves repeatedly and the lazy members
-/// stay unspawned.  Pool members are interchangeable: identical `sig`, and
-/// each draw site seeds its own fresh-counter (`with_fresh_counter_next` /
-/// `with_fresh_counter_from`), so which member — and how many — handle a
-/// task is output-invariant.
+/// stay unspawned. Pool members use the same signature.
 ///
 /// Internally a `Mutex<PoolState>` LIFO works fine — the pool is small
 /// (≤ num_cpus) and `acquire` is rare on the hot path (it happens once per

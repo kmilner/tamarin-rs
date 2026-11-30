@@ -12,7 +12,7 @@ use percent_encoding::percent_decode_str;
 
 /// A theory-internal path, mirroring Haskell `TheoryPath`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TheoryPath {
+pub enum TheoryPath {
     Help,
     Rules,
     Message,
@@ -41,6 +41,38 @@ pub(crate) enum TheoryPath {
 pub enum SourceKind {
     Refined,
     Raw,
+}
+
+/// Yesod's `PathMultiPiece TheoryPath`. Axum's `Path` decodes the entire
+/// wildcard at once, so use the matched route to locate it in the raw URI.
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for TheoryPath {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        use axum::extract::{MatchedPath, OriginalUri};
+        use axum::http::StatusCode;
+        let route = MatchedPath::from_request_parts(parts, state)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let prefix = route
+            .as_str()
+            .strip_suffix("/{*path}")
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        // MatchedPath includes the mount prefix when this router is nested.
+        let path = parts
+            .extensions
+            .get::<OriginalUri>()
+            .map_or(&parts.uri, |uri| &uri.0)
+            .path();
+        let (start, _) = path
+            .match_indices('/')
+            .nth(prefix.matches('/').count())
+            .ok_or(StatusCode::NOT_FOUND)?;
+        parse(&path[start + 1..]).ok_or(StatusCode::NOT_FOUND)
+    }
 }
 
 impl TheoryPath {
@@ -88,15 +120,39 @@ impl TheoryPath {
     }
 }
 
-/// Canonical URL path-segment escaping shared by the theory/graph/proof
-/// handlers: keep `[A-Za-z0-9_.-]`, percent-encode everything else.
+/// Yesod `getUrlRender` of a theory route: `/thy/trace/<idx>/<route>`
+/// followed by `path`'s segments (`renderTheoryPath`, Web/Types.hs), each
+/// escaped by [`url_path_escape`]. `route` holds the route's own pieces
+/// (e.g. `main`, `autoprove/idfs/0/False`), which need no escaping.
+pub(crate) fn theory_url(idx: usize, route: &str, path: &TheoryPath) -> String {
+    let mut url = format!("/thy/trace/{idx}/{route}");
+    for seg in path.render() {
+        url.push('/');
+        url.push_str(&url_path_escape(&seg));
+    }
+    url
+}
+
+/// One path piece as Yesod renders it: `joinPath` (yesod-core) adds a dash to
+/// a piece made only of dashes, then http-types `encodePathSegment`
+/// percent-encodes every UTF-8 byte outside `[A-Za-z0-9-_.~:@&=+$,]`.
 pub(crate) fn url_path_escape(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            c if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' => c.to_string(),
-            c => format!("%{:02X}", c as u32),
-        })
-        .collect()
+    let dashed;
+    let s = if s.bytes().all(|b| b == b'-') {
+        dashed = format!("-{s}");
+        dashed.as_str()
+    } else {
+        s
+    };
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~:@&=+$,".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Match Haskell's `prefixWithUnderscore`.  Empty + `_*` strings get
@@ -109,20 +165,6 @@ pub(crate) fn prefix_with_underscore(s: &str) -> String {
     } else {
         s.to_string()
     }
-}
-
-/// Encode a proof/method sub-path as leading-slash-joined URL segments,
-/// applying [`prefix_with_underscore`] then [`url_path_escape`] to each
-/// (mirrors Yesod `getUrlRender`'s per-segment encoding).  Empty input
-/// yields the empty string, so callers can append the result directly
-/// after `.../proof/<lemma>` or `.../method/<lemma>/<idx>`.
-pub(crate) fn encode_sub_path(sub: &[String]) -> String {
-    let mut s = String::new();
-    for seg in sub {
-        s.push('/');
-        s.push_str(&url_path_escape(&prefix_with_underscore(seg)));
-    }
-    s
 }
 
 /// Inverse of [`prefix_with_underscore`].
@@ -228,8 +270,8 @@ fn parse_segs(segs: &[String]) -> Option<TheoryPath> {
 
 /// Haskell `parseCases`'s `safeRead = listToMaybe . map fst . reads`
 /// (`src/Web/Types.hs`) at `ReadS Int`: the two case indices are SIGNED, so
-/// a negative one parses and reaches the handler, where it names no case
-/// exactly as index 0 does (see `handlers::theory::source_case_system`).
+/// a negative one parses and reaches the handler, which reproduces Haskell's
+/// bounds error (see `handlers::theory::source_case_system`).
 ///
 /// `reads` runs `Text.Read.Lex` over the segment and keeps whatever it did not
 /// consume, so the accepted forms are wider than a decimal parse:
@@ -339,33 +381,52 @@ fn is_fractional_suffix(rest: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// HS `parseTheoryPath`: leading and trailing slashes are ignored; a
+    /// proof or method path keeps its sub-path verbatim, so `proof/<lemma>` is
+    /// the root (no sub-path) and `proof/<lemma>/_` the inner empty case; and
+    /// `parseCases`' `safeRead` reads `Int`, so case indices are signed.
     #[test]
-    fn help_and_rules() {
-        assert_eq!(parse("help"), Some(TheoryPath::Help));
-        assert_eq!(parse("/help/"), Some(TheoryPath::Help));
-        assert_eq!(parse("rules"), Some(TheoryPath::Rules));
+    fn theory_paths_parse_like_parse_theory_path() {
+        let proof = |lemma: &str, sub: &[&str]| TheoryPath::Proof {
+            lemma: lemma.into(),
+            sub: sub.iter().map(|s| s.to_string()).collect(),
+        };
+        let method = |lemma: &str, idx, sub: &[&str]| TheoryPath::Method {
+            lemma: lemma.into(),
+            idx,
+            sub: sub.iter().map(|s| s.to_string()).collect(),
+        };
+        let source = |kind, src_idx, case_idx| TheoryPath::Source {
+            kind,
+            src_idx,
+            case_idx,
+        };
+        for (segment, want) in [
+            ("help", Some(TheoryPath::Help)),
+            ("/help/", Some(TheoryPath::Help)),
+            ("rules", Some(TheoryPath::Rules)),
+            ("lemma/Alice", Some(TheoryPath::Lemma("Alice".into()))),
+            ("proof/Alice", Some(proof("Alice", &[]))),
+            ("proof/Alice/_", Some(proof("Alice", &[""]))),
+            (
+                "proof/Alice/case_1/0",
+                Some(proof("Alice", &["case_1", "0"])),
+            ),
+            ("method/Alice/1", Some(method("Alice", 1, &[]))),
+            ("method/Alice/1/_", Some(method("Alice", 1, &[""]))),
+            ("method/Alice/3/0", Some(method("Alice", 3, &["0"]))),
+            ("cases/raw/-1/1", Some(source(SourceKind::Raw, -1, 1))),
+            (
+                "cases/refined/007/-0",
+                Some(source(SourceKind::Refined, 7, 0)),
+            ),
+            ("cases/raw/-/1", None),
+            ("cases/raw/1", None),
+        ] {
+            assert_eq!(parse(segment), want, "{segment:?}");
+        }
     }
-    #[test]
-    fn lemma_basic() {
-        assert_eq!(
-            parse("lemma/Alice"),
-            Some(TheoryPath::Lemma("Alice".into()))
-        );
-    }
-    #[test]
-    fn proof_path() {
-        let p = parse("proof/Alice/case_1/0").unwrap();
-        assert!(
-            matches!(p, TheoryPath::Proof { lemma, sub } if lemma == "Alice" && sub == vec!["case_1", "0"])
-        );
-    }
-    #[test]
-    fn method_path() {
-        let p = parse("method/Alice/3/0").unwrap();
-        assert!(
-            matches!(p, TheoryPath::Method { lemma, idx, sub } if lemma == "Alice" && idx == 3 && sub == vec!["0"])
-        );
-    }
+
     /// [`TheoryPath::render`] runs every segment through
     /// [`prefix_with_underscore`].  An empty case name therefore appears in
     /// the URL as `_`.  A case name that starts with `_` gets one more `_`.
@@ -400,29 +461,23 @@ mod tests {
             assert_eq!(parse(&url), Some(p.clone()), "{p:?} rendered as {url}");
         }
     }
-    /// `parseCases`'s `safeRead` reads `Int`, so the case indices are signed:
-    /// `cases/raw/-1/1` parses (and then names no case in the handler, exactly
-    /// as `cases/raw/0/1` does).
+    /// Pinned against the oracle's `next/<unknown>/lemma/<x>` echo, which
+    /// re-renders the parsed path through `getUrlRender`.
     #[test]
-    fn case_indices_are_signed() {
-        assert_eq!(
-            parse("cases/raw/-1/1"),
-            Some(TheoryPath::Source {
-                kind: SourceKind::Raw,
-                src_idx: -1,
-                case_idx: 1,
-            })
-        );
-        assert_eq!(
-            parse("cases/refined/007/-0"),
-            Some(TheoryPath::Source {
-                kind: SourceKind::Refined,
-                src_idx: 7,
-                case_idx: 0,
-            })
-        );
-        assert_eq!(parse("cases/raw/-/1"), None);
-        assert_eq!(parse("cases/raw/1"), None);
+    fn url_escaping_matches_yesod() {
+        for (name, url) in [
+            ("a~b:c@d&e=f+g$h,i", "a~b:c@d&e=f+g$h,i"),
+            ("a\u{e9}b", "a%C3%A9b"),
+            ("a b!'*();", "a%20b%21%27%2A%28%29%3B"),
+            ("-", "--"),
+            ("--", "---"),
+            ("_x", "__x"),
+        ] {
+            assert_eq!(
+                theory_url(1, "main", &TheoryPath::Lemma(name.into())),
+                format!("/thy/trace/1/main/lemma/{url}"),
+            );
+        }
     }
 
     /// Every form of [`safe_read_int`]'s doc comment, each pinned against the
@@ -478,45 +533,5 @@ mod tests {
         assert_eq!(read(&deep), Some(-1));
         // One `)` short: still unbalanced, still no parse.
         assert_eq!(read(&deep[..deep.len() - 1]), None);
-    }
-    // Haskell `parseProof (y:ys) = Just (TheoryProof y ys)`: no trailing
-    // strip — `proof/<lemma>` is the root (sub=[]), `proof/<lemma>/_`
-    // is the inner sub-path with single empty case (sub=[""]).
-    #[test]
-    fn proof_root_vs_inner_empty_case() {
-        let root = parse("proof/Alice").unwrap();
-        assert!(
-            matches!(&root, TheoryPath::Proof { lemma, sub } if lemma == "Alice" && sub.is_empty()),
-            "got {:?}",
-            root
-        );
-        let inner = parse("proof/Alice/_").unwrap();
-        assert!(
-            matches!(&inner, TheoryPath::Proof { lemma, sub } if lemma == "Alice" && sub == &[""]),
-            "got {:?}",
-            inner
-        );
-    }
-    // Method path: `method/<lemma>/<N>` applies method N at lemma root
-    // (sub=[]); `method/<lemma>/<N>/_` applies at the inner empty-case
-    // sub-path (sub=[""]).  Without this distinction the click on a
-    // post-simplify sub-case's method list would resolve to the
-    // wrong proof node.
-    #[test]
-    fn method_root_vs_inner_empty_case() {
-        let root = parse("method/Alice/1").unwrap();
-        assert!(
-            matches!(&root, TheoryPath::Method { lemma, idx, sub }
-            if lemma == "Alice" && *idx == 1 && sub.is_empty()),
-            "got {:?}",
-            root
-        );
-        let inner = parse("method/Alice/1/_").unwrap();
-        assert!(
-            matches!(&inner, TheoryPath::Method { lemma, idx, sub }
-            if lemma == "Alice" && *idx == 1 && sub == &[""]),
-            "got {:?}",
-            inner
-        );
     }
 }

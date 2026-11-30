@@ -20,8 +20,7 @@ fn run(backend: &str) -> (String, String) {
         .arg("--maude-processes=2")
         .env("TAM_MAUDE_CACHE_STATS", "1")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
-        .env_remove("TAM_RS_VARIANT_CHECK_WORK")
-        .env_remove("TAM_RS_VERIFY_REDUCE_NF");
+        .env_remove("TAM_RS_VARIANT_CHECK_WORK");
     let output = command.output().expect("run prover");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -231,7 +230,6 @@ fn assert_fixture_parity(fixture: &str, expected: &[&str], parity: Parity) {
             .arg("--processors=2")
             .arg("--maude-processes=2")
             .arg(common::fixture(fixture))
-            .env_remove("TAM_RS_VERIFY_REDUCE_NF")
             .output()
             .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -401,7 +399,6 @@ fn run_model_with(
         .arg(example)
         .env("TAM_DBG_MAUDE_IO", "1")
         .env_remove("TAM_DBG_MAUDE_IO_FILTER")
-        .env_remove("TAM_RS_VERIFY_REDUCE_NF")
         .output()
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -619,47 +616,38 @@ fn received_base_towers_preserve_group_dh_rule_variants_without_maude() {
     assert_parity(Parity::Output, &actual, &reference, example);
 }
 
+/// `sp14/GDH.spthy` multiplies outside exponents in its rules, which the
+/// port rejects before proof search, as upstream does since it rejects
+/// products outside exponents in every rule fact. Both backends reject it
+/// with the same output.
 #[test]
-fn shared_exponents_preserve_group_dh_rules_and_sources_without_maude() {
+fn group_dh_with_products_outside_exponents_is_rejected_alike() {
     if !common::maude_available() {
         return;
     }
-    let example = "sp14/GDH.spthy";
-    for (args, expected, parity) in [
-        (&[][..], "rule (modulo E) RecvOthers", Parity::Output),
-        (
-            &["--precompute-only"][..],
-            "Refined sources: 11 cases",
-            Parity::Output,
-        ),
-        (
-            &["-D=executable2", "--prove=key_reachable_2", "--bound=12"][..],
-            "key_reachable_2 (exists-trace): analysis incomplete (87 steps)",
-            Parity::Output,
-        ),
-    ] {
-        let (reference, _) = run_corpus(example, "maude", args);
-        let (native, _) = run_corpus(example, "proved-only", args);
-        assert!(reference.contains(expected), "{reference}");
-        assert_parity(parity, &native, &reference, example);
-    }
-}
-
-#[test]
-fn group_dh_two_party_reachability_finds_the_reference_trace_without_maude() {
-    if !common::maude_available() {
-        return;
-    }
-    let args = ["-D=executable2", "--prove=key_reachable_2", "--bound=20"];
-    let example = "sp14/GDH.spthy";
-    let (reference, _) = run_corpus(example, "maude", &args);
-    let (native, calls) = run_corpus(example, "proved-only", &args);
-    assert!(!calls.contains("[maude>]"));
-    for output in [&reference, &native] {
-        assert!(output.contains("key_reachable_2 (exists-trace): verified (20 steps)"));
-        assert!(output.contains("SOLVED // trace found"));
-    }
-    assert_parity(Parity::Output, &native, &reference, example);
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tamarin-prover/examples/sp14/GDH.spthy");
+    let run = |backend: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
+            .arg(format!("--algebra-backend={backend}"))
+            .arg(if backend == "proved-only" {
+                "--with-maude=/nonexistent".to_string()
+            } else {
+                common::maude_arg().unwrap()
+            })
+            .args(["--processors=1", "--maude-processes=1"])
+            .arg(&example)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains("Unsupported multiplication outside exponents"),
+            "{stdout}"
+        );
+        stdout
+    };
+    assert_eq!(run("proved-only"), run("maude"));
 }
 
 #[test]
@@ -717,7 +705,7 @@ fn yubikey_multiset_preserves_sources_and_all_six_proofs_without_maude() {
         &[
             "transitivity (all-traces): verified (2 steps)",
             "Login_reachable (exists-trace): verified (9 steps)",
-            "slightly_weaker_invariant (all-traces): verified (419 steps)",
+            "slightly_weaker_invariant (all-traces): verified (146 steps)",
             "no_replay (all-traces): verified (8 steps)",
             "injective_correspondance (all-traces): verified (11 steps)",
             "Login_invalidates_smaller_counters (all-traces): verified (1 steps)",
@@ -1007,7 +995,7 @@ fn counter_preserves_all_four_proof_trees_without_maude() {
     assert_corpus_proof(
         "features/multiset/counter.spthy",
         &[
-            "counters_linear_order (all-traces): verified (31 steps)",
+            "counters_linear_order (all-traces): verified (26 steps)",
             "counter_start (all-traces): verified (7 steps)",
             "counter_increases (all-traces): verified (5 steps)",
             "lesser_senc_secret (all-traces): verified (18 steps)",
@@ -1083,8 +1071,7 @@ fn prove_fixture(backend: &str, fixture: &str, extra: &[&str]) -> (String, Strin
         .arg(common::fixture(fixture))
         .env_remove("TAM_MAUDE_CACHE_STATS")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
-        .env_remove("TAM_RS_VARIANT_CHECK_WORK")
-        .env_remove("TAM_RS_VERIFY_REDUCE_NF");
+        .env_remove("TAM_RS_VARIANT_CHECK_WORK");
     let output = command.output().expect("run prover");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -1240,7 +1227,6 @@ fn ac_idempotence_variants_prove_what_maude_proves() {
             ])
             .arg(common::fixture("native_ac_idempotence.spthy"))
             .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
-            .env_remove("TAM_RS_VERIFY_REDUCE_NF")
             .output()
             .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();

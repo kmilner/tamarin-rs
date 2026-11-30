@@ -31,11 +31,10 @@
 
 use std::collections::BTreeSet;
 
-use tamarin_term::function_symbols::{nat_one_sym, AcSym, FunSym};
+use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::{frees, frees_list, sort_of_name, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::pretty::pretty_nterm;
-use tamarin_term::term::Term;
+use tamarin_term::term::{is_nat_one, Term};
 use tamarin_term::vterm::Lit;
 
 use crate::elaborate::{collect_names, collect_process_names};
@@ -44,11 +43,10 @@ use crate::pretty_hpj::{self as hpj, Doc};
 use crate::rule::{proto_rule_e_frees, ProtoRuleE};
 use crate::sapic::{Process, ProcessCombinator};
 use crate::theory::{Theory, TheoryItem};
-use crate::tools::rule_variants::open_rule_has_no_variants;
 
 use super::{
-    quote, show_rule_case_name, thy_proto_rules, underline_topic, WfError, WfReport,
-    WF_LINE_LENGTH, WF_RIBBON,
+    pretty_var_list, quote, show_rule_case_name, thy_proto_rules, underline_topic, WfError,
+    WfReport,
 };
 
 // =============================================================================
@@ -141,12 +139,6 @@ pub fn unbound_report(thy: &Theory) -> Vec<WfError> {
 // Nat sorts
 // =============================================================================
 
-/// HS `viewTerm2`'s `NatOne` (Term/Term/Raw.hs): the
-/// nullary application of `natOneSym`, which the source spells `%1`.
-fn is_nat_one(t: &LNTerm) -> bool {
-    matches!(t, Term::App(FunSym::NoEq(s), ts) if ts.is_empty() && *s == nat_one_sym())
-}
-
 /// HS `isNatVar` (LTerm.hs): a term that is a nat-sorted VARIABLE.
 /// A nat literal such as `%'a'` is a `Con` name and so is not one.
 fn is_nat_var(t: &LNTerm) -> bool {
@@ -203,7 +195,7 @@ fn rule_terms(ru: &ProtoRuleE) -> impl Iterator<Item = &LNTerm> {
         .iter()
         .chain(&ru.actions)
         .chain(&ru.conclusions)
-        .flat_map(|f| f.terms.iter())
+        .flat_map(|f| f.terms().iter())
 }
 
 /// Port of HS `natWellSortedReport` (Wellformedness.hs) over its rule
@@ -229,7 +221,8 @@ pub fn nat_well_sorted_report(thy: &Theory) -> Vec<WfError> {
             ]);
             out.push(WfError::new(
                 "Nat Sorts",
-                body.nest(2).render_with(WF_LINE_LENGTH, WF_RIBBON),
+                body.nest(2)
+                    .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON),
             ));
         }
     };
@@ -317,7 +310,7 @@ fn rule_names(ru: &ProtoRuleE) -> Vec<Name> {
         for_each_formula_term(phi, &mut |t| collect_names(t, &mut out));
     }
     for fa in ru.premises.iter().chain(&ru.conclusions).chain(&ru.actions) {
-        for t in fa.terms.iter() {
+        for t in fa.terms().iter() {
             collect_names(t, &mut out);
         }
     }
@@ -342,8 +335,9 @@ fn rule_names(ru: &ProtoRuleE) -> Vec<Name> {
 /// (LTerm.hs) is [`Name`]'s `Display`, and the `nest 2`
 /// `prettyWfErrorReport` applies to every body of a topic group
 /// (Wellformedness.hs) is baked in, because the break decisions
-/// depend on the body's absolute column.  [`grouped_topic_block`] joins the
-/// rendered bodies under the one `underlineTopic` header.
+/// depend on the body's absolute column.
+/// [`crate::pretty_theory::render_wf_error_report`] joins the rendered
+/// bodies under the one `underlineTopic` header.
 pub fn fresh_names_report(thy: &Theory) -> WfReport {
     let topic = "Fresh public constants";
     let mut report = Vec::new();
@@ -370,7 +364,7 @@ pub fn fresh_names_report(thy: &Theory) -> WfReport {
             topic,
             hpj::fsep(cells)
                 .nest(2)
-                .render_with(WF_LINE_LENGTH, WF_RIBBON),
+                .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON),
         ));
     }
     report
@@ -467,7 +461,7 @@ fn public_names_report_from_pairs(pairs: Vec<(String, String)>) -> WfReport {
     s.push_str(
         &hpj::numbered_prime(items)
             .nest(2)
-            .render_with(WF_LINE_LENGTH, WF_RIBBON),
+            .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON),
     );
     s.push('\n');
     vec![WfError::new(topic, s)]
@@ -503,16 +497,6 @@ pub fn public_names_report(thy: &Theory) -> Vec<WfError> {
 // Variable sort/capitalization clashes (within a single rule)
 // =============================================================================
 
-/// HS `prettyVarList = fsep . punctuate comma . map prettyLVar`
-/// (TheoryObject.hs), whose `prettyLVar = text . show`
-/// (LTerm.hs) makes each cell a leaf.
-fn pretty_var_list(vars: &[LVar]) -> Doc {
-    hpj::fsep(hpj::punctuate(
-        Doc::char(','),
-        vars.iter().map(|v| Doc::text(v.to_string())).collect(),
-    ))
-}
-
 /// Port of HS `sortsClashCheck` (Wellformedness.hs): the variables
 /// that agree modulo case and index but differ as `LVar`s clash.  Bare
 /// identifiers carry sort `msg`, so `~ltk` (fresh) and `ltk` (msg) are a
@@ -544,7 +528,7 @@ fn sorts_clash_check(info: String, vars: &[LVar]) -> Vec<WfError> {
             hpj::numbered_prime(clashes.iter().map(|grp| pretty_var_list(grp)).collect()).nest(2),
         )
         .nest(2)
-        .render_with(WF_LINE_LENGTH, WF_RIBBON);
+        .render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
     vec![WfError::new(
         "Variable with mismatching sorts or capitalization",
         body,
@@ -571,51 +555,26 @@ pub fn rule_sorts_report(thy: &Theory) -> WfReport {
 // Rule variants
 // =============================================================================
 
-/// Port of HS `ruleVariantsReport` (Wellformedness.hs): HS's
-/// `variantsCheck` (Wellformedness.hs) over every rule item, with a
-/// live Maude behind the variant recomputation.
-///
-/// Only the `guard (null recomputedVariants)` arm (Wellformedness.hs)
-/// is ported.  The other arm, "Variants", compares a `variants (modulo AC)`
-/// block written out in the rule body against the recomputed set; no corpus
-/// file writes such a block, and the internal rule's `rule_ac` half would have
-/// to be re-abstracted to compare it.
-///
-/// `maude` is `None` on the web load path, which produces no such block.
-/// [`open_rule_has_no_variants`] answers from the verdict
-/// `populate_rule_variants` recorded on each rule, so the check issues no
-/// Maude query of its own; the driver keys the no-variant rule drop off the
-/// same predicate (HS `closeProtoRule`, lib/theory/src/Rule.hs).
-pub fn rule_variants_report(thy: &Theory, maude: Option<&MaudeHandle>) -> WfReport {
-    let Some(maude) = maude else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for opr in thy.rules() {
-        if !open_rule_has_no_variants(maude, opr) {
-            continue;
-        }
-        // HS `text "Rule " <> prettyRuleName ruE <> text " has no variants."
-        // $--$ text "Most likely, ..." <> text "For exaple, ..."`
-        // (Wellformedness.hs).  Every piece is a `text`, which
-        // HughesPJ never breaks, so the paragraph is one long line and the
-        // `$--$` blank line carries the group's `nest 2` indent.  "For exaple"
-        // is spelled that way in the HS source.
-        let topic = "Rule has no variants";
-        let body = format!(
-            "  Rule {} has no variants.\n  \n  Most likely, this means that \
-             the rule's use of fresh variables is contradictory. For exaple, \
-             a rule with the premises In(~x) and Fr(~x) has no variants \
-             because ~x cannot be sent before it is generated.",
-            show_rule_case_name(&opr.rule),
-        );
-        let mut msg = underline_topic(topic);
-        msg.push('\n');
-        msg.push_str(&body);
-        msg.push('\n');
-        out.push(WfError::new(topic, msg));
-    }
-    out
+pub(super) fn no_variants_report(rule: &ProtoRuleE) -> WfError {
+    // HS `text "Rule " <> prettyRuleName ruE <> text " has no variants."
+    // $--$ text "Most likely, ..." <> text "For exaple, ..."`
+    // (Wellformedness.hs).  Every piece is a `text`, which
+    // HughesPJ never breaks, so the paragraph is one long line and the
+    // `$--$` blank line carries the group's `nest 2` indent.  "For exaple"
+    // is spelled that way in the HS source.
+    let topic = "Rule has no variants";
+    let body = format!(
+        "  Rule {} has no variants.\n  \n  Most likely, this means that \
+         the rule's use of fresh variables is contradictory. For exaple, \
+         a rule with the premises In(~x) and Fr(~x) has no variants \
+         because ~x cannot be sent before it is generated.",
+        show_rule_case_name(rule),
+    );
+    let mut msg = underline_topic(topic);
+    msg.push('\n');
+    msg.push_str(&body);
+    msg.push('\n');
+    WfError::new(topic, msg)
 }
 
 #[cfg(test)]

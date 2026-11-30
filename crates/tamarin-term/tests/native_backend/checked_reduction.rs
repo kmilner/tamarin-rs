@@ -179,8 +179,7 @@ fn full_table_checks_macro_expansion_at_the_term_boundary() {
         AlgebraBackend::ProvedOnly,
         Default::default(),
     )
-    .unwrap()
-    .with_fresh_counter_next(10);
+    .unwrap();
     assert_eq!(handle.reduce(&expanded).unwrap(), pub_term("projected"));
     let x = variable("argument");
     let rows = handle.variants(&fst(x.clone())).unwrap();

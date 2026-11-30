@@ -32,10 +32,10 @@ index ffe4b7b6..9f2b80fc 100644
    alive (all-traces): verified (364 steps)
    recentalive_tag (all-traces): falsified - found trace (11 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
-index 96c8d90f..973f528b 100644
+index cd368e73..e9864edc 100644
 --- a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
 +++ b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
-@@ -4527,14 +4527,25 @@ next
+@@ -4498,14 +4498,25 @@ next
    qed
  qed
  
@@ -57,30 +57,30 @@ index 96c8d90f..973f528b 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -4546,7 +4557,10 @@ summary of summaries:
+@@ -4517,7 +4528,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy
  
    output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy.tmp
--  processing time: 19.17s
+-  processing time: 26.92s
 +  processing time: 40.78s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
-   eCK_key_secrecy (all-traces): verified (809 steps)
+   eCK_key_secrecy (all-traces): verified (806 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
-index 94829b4f..76f6727a 100644
+index 85d8905c..a0071a30 100644
 --- a/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
 +++ b/case-studies-regression/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
-@@ -4482,14 +4482,25 @@ next
+@@ -4453,14 +4453,25 @@ next
    qed
  qed
  
@@ -102,25 +102,25 @@ index 94829b4f..76f6727a 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -4501,7 +4512,10 @@ summary of summaries:
+@@ -4472,7 +4483,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy
  
    output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy.tmp
--  processing time: 16.21s
+-  processing time: 21.75s
 +  processing time: 30.06s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
-   eCK_key_secrecy (all-traces): verified (797 steps)
+   eCK_key_secrecy (all-traces): verified (794 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy b/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
 index 92e34135..3128ce91 100644
 --- a/case-studies-regression/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
@@ -368,10 +368,10 @@ index 635c1b63..28b8e5ff 100644
    session_key_establish (exists-trace): verified (17 steps)
    Session_Key_Secrecy (all-traces): falsified - found trace (25 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy b/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
-index b9dc9771..1337560e 100644
+index c9a09f62..6a2ef000 100644
 --- a/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
 +++ b/case-studies-regression/csf26-ac/fast/UM_three_pass_analyzed.spthy
-@@ -21302,14 +21302,25 @@ next
+@@ -21347,14 +21347,25 @@ next
    qed
  qed
  
@@ -393,25 +393,25 @@ index b9dc9771..1337560e 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
--Compiled at: 2026-08-18 09:13:37.448390675 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -21321,7 +21332,10 @@ summary of summaries:
+@@ -21366,7 +21377,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/UM_three_pass.spthy
  
    output:          examples/csf26-ac/fast/UM_three_pass.spthy.tmp
--  processing time: 64.38s
+-  processing time: 40.83s
 +  processing time: 85.70s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    key_agreement_reachable (exists-trace): verified (14 steps)
-   CK_secure_UM3 (all-traces): verified (1772 steps)
+   CK_secure_UM3 (all-traces): verified (1768 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy b/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
 index d4fee74c..ba91b373 100644
 --- a/case-studies-regression/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
@@ -503,10 +503,10 @@ index 1c073fbf..1c8aa0f8 100644
    key_agreement_reachable (exists-trace): verified (14 steps)
    CK_secure_UM3 (all-traces): verified (497 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy b/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
-index 8e02d9ae..58b242c1 100644
+index 54aedb59..c90579d9 100644
 --- a/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
 +++ b/case-studies-regression/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
-@@ -1506,14 +1506,25 @@ guarded formula characterizing all counter-examples:
+@@ -687,14 +687,25 @@ guarded formula characterizing all counter-examples:
  */
  by simplify
  
@@ -528,18 +528,18 @@ index 8e02d9ae..58b242c1 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: 5df53af2911dfd01204a9142e8237672e5d05dae (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-09-25 19:18:42.692960904 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -1525,7 +1536,10 @@ summary of summaries:
+@@ -706,7 +717,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/Yubikey_multiset.spthy
  
    output:          examples/csf26-ac/fast/Yubikey_multiset.spthy.tmp
--  processing time: 4.88s
+-  processing time: 18.39s
 +  processing time: 7.10s
 +  
 +  WARNING: 1 wellformedness check failed!
@@ -627,10 +627,10 @@ index 0d8ae1ef..264a9e98 100644
    WARNING: 1 wellformedness check failed!
             The analysis results might be wrong!
 diff --git a/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy b/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
-index 5ca7bcbf..2dc362e7 100644
+index 55f703ac..56bff117 100644
 --- a/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
 +++ b/case-studies-regression/csf26-ac/fast/counter_analyzed.spthy
-@@ -262,14 +262,25 @@ next
+@@ -247,14 +247,25 @@ next
    qed
  qed
  
@@ -652,24 +652,24 @@ index 5ca7bcbf..2dc362e7 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: 5df53af2911dfd01204a9142e8237672e5d05dae (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-09-25 19:18:42.692960904 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -281,7 +292,10 @@ summary of summaries:
+@@ -266,7 +277,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/counter.spthy
  
    output:          examples/csf26-ac/fast/counter.spthy.tmp
--  processing time: 0.09s
+-  processing time: 0.62s
 +  processing time: 0.27s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
-   counters_linear_order (all-traces): verified (31 steps)
+   counters_linear_order (all-traces): verified (26 steps)
    counter_start (all-traces): verified (7 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
 index 9d4f0d51..751c7ac1 100644
@@ -738,10 +738,10 @@ index 17f582e1..8bf95e14 100644
    RHS :  tag_start (all-traces): verified (30 steps)
    LHS :  tag_start (all-traces): verified (30 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-index dc0a0555..511d189b 100644
+index 84d7ec6c..01f6aa4e 100644
 --- a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
 +++ b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-@@ -3578,14 +3578,25 @@ next
+@@ -3526,14 +3526,25 @@ next
    qed
  qed
  
@@ -763,18 +763,18 @@ index dc0a0555..511d189b 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: d2ccaf31b4ff8aecbb7de84895b9825b299c1b13 (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-10-07 20:46:17.79718658 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -3597,7 +3608,10 @@ summary of summaries:
+@@ -3545,7 +3556,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
  
    output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
--  processing time: 2.89s
+-  processing time: 6.82s
 +  processing time: 6.18s
 +  
 +  WARNING: 1 wellformedness check failed!
@@ -951,10 +951,10 @@ index 46c6e109..9f2b80fc 100644
    alive (all-traces): verified (364 steps)
    recentalive_tag (all-traces): falsified - found trace (11 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
-index 5719ba63..973f528b 100644
+index cd368e73..e9864edc 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching_analyzed.spthy
-@@ -4527,14 +4527,25 @@ next
+@@ -4498,14 +4498,25 @@ next
    qed
  qed
  
@@ -976,30 +976,30 @@ index 5719ba63..973f528b 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -4546,7 +4557,10 @@ summary of summaries:
+@@ -4517,7 +4528,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy
  
    output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_keyreg_partially_matching.spthy.tmp
--  processing time: 18.73s
+-  processing time: 26.92s
 +  processing time: 40.78s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
-   eCK_key_secrecy (all-traces): verified (809 steps)
+   eCK_key_secrecy (all-traces): verified (806 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
-index e24ba1e9..76f6727a 100644
+index 85d8905c..a0071a30 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching_analyzed.spthy
-@@ -4482,14 +4482,25 @@ next
+@@ -4453,14 +4453,25 @@ next
    qed
  qed
  
@@ -1021,25 +1021,25 @@ index e24ba1e9..76f6727a 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -4501,7 +4512,10 @@ summary of summaries:
+@@ -4472,7 +4483,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy
  
    output:          examples/csf26-ac/fast/DHKEA_NAXOS_C_eCK_PFS_partially_matching.spthy.tmp
--  processing time: 16.06s
+-  processing time: 21.75s
 +  processing time: 30.06s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    execution_match_same_key_NAXOS (exists-trace): verified (13 steps)
-   eCK_key_secrecy (all-traces): verified (797 steps)
+   eCK_key_secrecy (all-traces): verified (794 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
 index a81c8f94..3128ce91 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/Joux_EphkRev_analyzed.spthy
@@ -1287,10 +1287,10 @@ index afce86f5..28b8e5ff 100644
    session_key_establish (exists-trace): verified (17 steps)
    Session_Key_Secrecy (all-traces): falsified - found trace (25 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
-index b9dc9771..1337560e 100644
+index c9a09f62..6a2ef000 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_analyzed.spthy
-@@ -21302,14 +21302,25 @@ next
+@@ -21347,14 +21347,25 @@ next
    qed
  qed
  
@@ -1312,25 +1312,25 @@ index b9dc9771..1337560e 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 767a8a730bfb2462364e6079a0834478c79db7b8, branch: issue-914
--Compiled at: 2026-08-18 09:13:37.448390675 UTC
+-Git revision: c827ceb2418a7d5390dac6671f01a07f7f0ac087 (with uncommited changes), branch: HEAD
+-Compiled at: 2026-09-15 17:34:25.020280498 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -21321,7 +21332,10 @@ summary of summaries:
+@@ -21366,7 +21377,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/UM_three_pass.spthy
  
    output:          examples/csf26-ac/fast/UM_three_pass.spthy.tmp
--  processing time: 64.38s
+-  processing time: 40.83s
 +  processing time: 85.70s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
    key_agreement_reachable (exists-trace): verified (14 steps)
-   CK_secure_UM3 (all-traces): verified (1772 steps)
+   CK_secure_UM3 (all-traces): verified (1768 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
 index d4fee74c..ba91b373 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/UM_three_pass_combined_analyzed.spthy
@@ -1422,10 +1422,10 @@ index 1c073fbf..1c8aa0f8 100644
    key_agreement_reachable (exists-trace): verified (14 steps)
    CK_secure_UM3 (all-traces): verified (497 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
-index 48e9dc2f..58b242c1 100644
+index 160b3e6c..c90579d9 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/Yubikey_multiset_analyzed.spthy
-@@ -1506,14 +1506,25 @@ guarded formula characterizing all counter-examples:
+@@ -687,14 +687,25 @@ guarded formula characterizing all counter-examples:
  */
  by simplify
  
@@ -1447,18 +1447,18 @@ index 48e9dc2f..58b242c1 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: 5df53af2911dfd01204a9142e8237672e5d05dae (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-09-25 19:18:42.692960904 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -1525,7 +1536,10 @@ summary of summaries:
+@@ -706,7 +717,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/Yubikey_multiset.spthy
  
    output:          examples/csf26-ac/fast/Yubikey_multiset.spthy.tmp
--  processing time: 4.98s
+-  processing time: 16.62s
 +  processing time: 7.10s
 +  
 +  WARNING: 1 wellformedness check failed!
@@ -1546,10 +1546,10 @@ index c45de4db..264a9e98 100644
    WARNING: 1 wellformedness check failed!
             The analysis results might be wrong!
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
-index 762fe137..2dc362e7 100644
+index de4a8690..56bff117 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/counter_analyzed.spthy
-@@ -262,14 +262,25 @@ next
+@@ -247,14 +247,25 @@ next
    qed
  qed
  
@@ -1571,24 +1571,24 @@ index 762fe137..2dc362e7 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: 5df53af2911dfd01204a9142e8237672e5d05dae (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-09-25 19:18:42.692960904 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -281,7 +292,10 @@ summary of summaries:
+@@ -266,7 +277,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/counter.spthy
  
    output:          examples/csf26-ac/fast/counter.spthy.tmp
--  processing time: 0.11s
+-  processing time: 0.44s
 +  processing time: 0.27s
 +  
 +  WARNING: 1 wellformedness check failed!
 +           The analysis results might be wrong!
    
-   counters_linear_order (all-traces): verified (31 steps)
+   counters_linear_order (all-traces): verified (26 steps)
    counter_start (all-traces): verified (7 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/KCL07-UK2_analyzed-diff.spthy
 index 034f67ac..751c7ac1 100644
@@ -1657,10 +1657,10 @@ index d3162a78..8bf95e14 100644
    RHS :  tag_start (all-traces): verified (30 steps)
    LHS :  tag_start (all-traces): verified (30 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-index 1926cdd1..511d189b 100644
+index ac975363..01f6aa4e 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-@@ -3578,14 +3578,25 @@ next
+@@ -3526,14 +3526,25 @@ next
    qed
  qed
  
@@ -1682,18 +1682,18 @@ index 1926cdd1..511d189b 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: 41bc81379b23681e7057314a5cf66a25c45e1986, branch: canonicalise-subst
--Compiled at: 2026-07-27 16:11:34.947223 UTC
+-Git revision: d2ccaf31b4ff8aecbb7de84895b9825b299c1b13 (with uncommited changes), branch: msr-proof-correctness
+-Compiled at: 2026-10-07 20:46:17.79718658 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -3597,7 +3608,10 @@ summary of summaries:
+@@ -3545,7 +3556,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
  
    output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
--  processing time: 2.71s
+-  processing time: 7.19s
 +  processing time: 6.18s
 +  
 +  WARNING: 1 wellformedness check failed!
@@ -2602,10 +2602,10 @@ index fa42bef3..b41208ee 100644
    where
      equation = do
 diff --git a/lib/theory/src/Theory/Tools/Wellformedness.hs b/lib/theory/src/Theory/Tools/Wellformedness.hs
-index c12787db..42bf1098 100644
+index 7b696f24..c50f9ad5 100644
 --- a/lib/theory/src/Theory/Tools/Wellformedness.hs
 +++ b/lib/theory/src/Theory/Tools/Wellformedness.hs
-@@ -79,7 +79,7 @@ import           Control.Category
+@@ -80,7 +80,7 @@ import           Control.Category
  import           Data.Char
  import           Data.Generics.Uniplate.Data (universeBi)
  import           Data.Label
@@ -2613,16 +2613,8 @@ index c12787db..42bf1098 100644
 +import           Data.List                   (delete, intersperse,(\\), intercalate, isPrefixOf)
  import           Data.Maybe
  -- import           Data.Monoid                 (mappend, mempty)
- import qualified Data.Set                    as S
-@@ -87,6 +87,7 @@ import qualified Data.Set                    as S
- import Data.Functor (($>))
- 
- import           Control.Monad.Bind
-+import           Control.Monad.Reader        (runReader)
- 
- import           Extension.Prelude
- import           Term.LTerm
-@@ -102,7 +103,8 @@ import           TheoryObject                (diffThyOptions, prettyVarList, the
+ import qualified Data.Map.Strict             as M
+@@ -106,7 +106,8 @@ import           TheoryObject                (diffThyOptions, prettyVarList, the
  import           Utils.Misc
  import           Term.Macro
  
@@ -2632,7 +2624,7 @@ index c12787db..42bf1098 100644
  
  
  ------------------------------------------------------------------------------
-@@ -1196,27 +1198,15 @@ checkIfLemmasInDiffTheory thy
+@@ -1309,27 +1310,15 @@ checkIfLemmasInDiffTheory thy
  -- Theory
  ------------------------------------------------------------------------------
  
@@ -2664,7 +2656,7 @@ index c12787db..42bf1098 100644
    where
      sig = _sigMaudeInfo . _diffThySignature
  
-@@ -1245,6 +1235,41 @@ checkDiffEquationsSubtermConvergence thy
+@@ -1358,6 +1347,41 @@ checkDiffEquationsSubtermConvergence thy
            $-$ vcat (map prettyCtxtStRule nonSubtermEquations) $-$ text " \n For more information, please refer to the manual : https://tamarin-prover.com/manual/master/book/010_modeling-issues.html "
  
  
@@ -2706,7 +2698,7 @@ index c12787db..42bf1098 100644
  -- | Returns a list of errors, if there are any.
  checkWellformednessDiff :: OpenDiffTheory -> SignatureWithMaude
                      -> WfErrorReport
-@@ -1263,7 +1288,8 @@ checkWellformednessDiff thy sig = -- trace ("checkWellformednessDiff: " ++ show
+@@ -1376,7 +1400,8 @@ checkWellformednessDiff thy sig = -- trace ("checkWellformednessDiff: " ++ show
      , lemmaAttributeReportDiff
      , multRestrictedReportDiff
      , natWellSortedReportDiff
@@ -2716,7 +2708,7 @@ index c12787db..42bf1098 100644
  
  -- | Returns a list of errors, if there are any. `incompleteMSR`, if true, indicates
  -- that the MSRs are incomplete (e.g., when we export to ProVerif) and that
-@@ -1283,5 +1309,6 @@ checkWellformedness incompleteMSRs thy sig = concatMap ($ thy) (
+@@ -1396,5 +1421,6 @@ checkWellformedness incompleteMSRs thy sig = concatMap ($ thy) (
      , natWellSortedReport
      ]
      ++ -- additional checks

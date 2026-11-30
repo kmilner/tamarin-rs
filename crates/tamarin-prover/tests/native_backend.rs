@@ -49,8 +49,7 @@ impl Fixture {
             .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_FUEL")
-            .env_remove("TAM_DBG_VARIANTS")
-            .env_remove("TAM_RS_VERIFY_REDUCE_NF");
+            .env_remove("TAM_DBG_VARIANTS");
         cmd
     }
 
@@ -520,22 +519,6 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     );
 }
 
-#[cfg(feature = "lean-unification")]
-#[test]
-fn conflicting_oracle_switch_fails_before_any_tool_probe() {
-    let fixture = Fixture::new(SIMPLE);
-    let output = fixture
-        .command()
-        .env("TAM_RS_VERIFY_REDUCE_NF", "1")
-        .arg(fixture.dir.join("input.spthy"))
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("incompatible with TAM_RS_VERIFY_REDUCE_NF"));
-    assert!(!fixture.dir.join("called").exists());
-}
-
 /// The installation self-test compares against a Maude installation, so
 /// proved-only refuses it before probing anything. Interactive mode is
 /// supported: `crates/tamarin-server/tests/routes_native_backend.rs` and
@@ -989,9 +972,7 @@ fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symb
     let (native, proved) = (rules(&native), rules(&proved));
     assert_eq!(native.len(), 3);
     for (n, p) in native.iter().zip(&proved).take(2) {
-        assert!(p.abstracted_rule.is_none() && p.variant_substs.is_empty());
-        assert_eq!(n.abstracted_rule, p.abstracted_rule);
-        assert_eq!(n.variant_substs, p.variant_substs);
+        assert_eq!(n.variants, p.variants);
     }
 }
 
