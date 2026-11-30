@@ -1364,6 +1364,10 @@ struct Reference {
     /// An error of the equation store's split on proved-only.
     #[cfg(test)]
     split_fault: Option<SplitFault>,
+    /// An error of the listing of native's family of unifiers on
+    /// proved-only.
+    #[cfg(test)]
+    proposer_fault: Option<ProposerFault>,
 }
 
 /// Where [`Reference::split_fault`] makes the equation store's split on
@@ -1375,6 +1379,16 @@ pub(crate) enum SplitFault {
     Residual(crate::lean_unification::Error),
     /// The unify check of the split's compositions.
     Check(crate::lean_unification::Error),
+}
+
+/// Where [`Reference::proposer_fault`] makes the listing of native's family
+/// of unifiers for the unify check on proved-only fail, and with which error
+/// of the Lean exports.
+#[cfg(all(test, feature = "lean-unification"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ProposerFault {
+    /// The first export [`MaudeHandle::native_unifiers`] asks fails.
+    Export(crate::lean_unification::Error),
 }
 
 #[cfg(feature = "lean-unification")]
@@ -1400,6 +1414,8 @@ impl Default for Reference {
             tamper_unifiers: None,
             #[cfg(test)]
             split_fault: None,
+            #[cfg(test)]
+            proposer_fault: None,
         }
     }
 }
@@ -2450,6 +2466,13 @@ impl MaudeHandle {
     #[cfg(all(test, feature = "lean-unification"))]
     pub(crate) fn set_split_fault(&mut self, fault: Option<SplitFault>) {
         self.reference.split_fault = fault;
+    }
+
+    /// Make the listing of native's family of unifiers on proved-only fail
+    /// at `fault`.
+    #[cfg(all(test, feature = "lean-unification"))]
+    pub(crate) fn set_proposer_fault(&mut self, fault: Option<ProposerFault>) {
+        self.reference.proposer_fault = fault;
     }
 
     /// Check proposed families with the work bound `work` (zero for none),
@@ -4143,6 +4166,10 @@ impl MaudeHandle {
         }
         let mut ctx = ConvCtx::new();
         let sides = conj_eqs_mterms(&residual, &mut ctx);
+        #[cfg(test)]
+        if let Some(ProposerFault::Export(error)) = self.reference.proposer_fault {
+            return declined(error);
+        }
         let reply = crate::lean_unification::maude_unify(
             theory,
             self.maude_ranks(),
