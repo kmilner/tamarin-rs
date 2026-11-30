@@ -1060,13 +1060,18 @@ their texts have the SHA-256 digests the binary records
 (`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256` in `intruder_variants.rs`). A
 run uses a file on that certificate when the compiler's digest of the
 embedded text (a constant, `IntruderVariantsFile::embedded_text_is_certified`)
-is the recorded one and the theory's signature reads the file as the file's
+is the recorded one, the theory's signature reads the file as the file's
 own signature does (`intruder_rules_route`, a comparison of the two
-readings). It certifies at run time, once per process, only when the
+readings), and the linked tamarin-algebra is exactly the pinned revision
+(`AlgebraBuild::is_pinned`; the test certifies what that revision's export
+gives). It certifies at run time, once per process, only when the
 theory's signature reads the file differently (a theory that declares its
 own `mult`, or its own `em` with bilinear pairing, reads `c_mult` or the
-`em` rules differently, and that reading is refused) or when the embedded
-text is not the certified one. With `TAM_DBG_VARIANTS=1` or
+`em` rules differently, and that reading is refused), when the embedded
+text is not the certified one, or when the library is another build
+(`-dirty`, `+toolchain:`, `+lake:`, another commit; a path patch to a
+tamarin-algebra tree that is not the pinned commit, or has local changes,
+is one). With `TAM_DBG_VARIANTS=1` or
 `TAM_MAUDE_CACHE_STATS=1` a run says on stderr which it did
 (`[INTRUDER_RULES] … taken on the build's certificate` or `… certified at
 run time`), and with `TAM_DBG_VARIANTS=1` a run-time certification prints
@@ -1088,13 +1093,14 @@ Tests in `crates/tamarin-prover/tests/native_backend.rs` pin this:
 `proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols`,
 `the_precomputed_intruder_rules_are_certified_by_the_proved_variants`,
 `proved_only_takes_the_precomputed_rules_on_the_builds_certificate` (a
-Diffie-Hellman and a bilinear-pairing theory take the certificate and print
-what native prints; a theory with its own `mult` or `em` is certified at run
-time and refused) and `a_tampered_precomputed_intruder_rule_is_refused` (a
+Diffie-Hellman and a bilinear-pairing theory take the certificate, or with
+another build of the library certify at run time, and print what native
+prints; a theory with its own `mult` or `em` is certified at run time and
+refused) and `a_tampered_precomputed_intruder_rule_is_refused` (a
 changed rule and a missing rule). The `tamarin-theory` unit tests
 `the_embedded_files_are_the_ones_the_build_certifies` and
 `only_the_certified_reading_takes_the_build_certificate` pin the digests and
-the route, and `the_digests_are_those_of_sha_256` the `const fn` SHA-256
+the route (by reading and by the library's identity), and `the_digests_are_those_of_sha_256` the `const fn` SHA-256
 (`intruder_variants_sha256.rs`; the workspace has no hash crate).
 
 ### Interactive mode on proved-only

@@ -1045,16 +1045,22 @@ fn the_precomputed_intruder_rules_are_certified_by_the_proved_variants() {
 }
 
 /// Proved-only takes the precomputed rules on the build's certificate where
-/// the theory's signature reads the files as their own signatures do, and
-/// says so on stderr under `TAM_DBG_VARIANTS`; standard output is native's.
-/// A theory with a symbol `mult` of its own (Diffie-Hellman) or `em` of its
+/// the theory's signature reads the files as their own signatures do and the
+/// binary links the pinned revision of tamarin-algebra, and says so on
+/// stderr under `TAM_DBG_VARIANTS`; standard output is native's. A binary
+/// that links another build of the library (a path patch to a dirty tree,
+/// say) certifies the files at run time instead, and prints the same. A
+/// theory with a symbol `mult` of its own (Diffie-Hellman) or `em` of its
 /// own (bilinear pairing) reads `c_mult` or the `em` rules differently: that
 /// reading is certified at run time and refused, as before.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn proved_only_takes_the_precomputed_rules_on_the_builds_certificate() {
+    use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision};
     const BUILD: &str = "taken on the build's certificate";
     const RUN_TIME: &str = "certified at run time";
+    const UNPINNED: &str = "certified at run time (the linked tamarin-algebra is not the pinned";
+    let pinned = algebra_build().is_some_and(|build| build.is_pinned(pinned_algebra_revision()));
     let theory = |builtin: &str, functions: &str| {
         Fixture::new(&format!(
             "theory Route\nbegin\n\nbuiltins: {builtin}\n{functions}\nrule A:\n  [ Fr( ~k ) ] --> \
@@ -1095,9 +1101,15 @@ fn proved_only_takes_the_precomputed_rules_on_the_builds_certificate() {
         let (code, proved_only, error, stderr) = run(&fixture, "proved-only");
         assert_eq!(code, Some(0), "{builtin}: {proved_only}\n{error}");
         for file in files {
-            assert_eq!(routes(&stderr, file), (1, 0), "{builtin}: {stderr}");
+            let expected = if pinned { (1, 0) } else { (0, 1) };
+            assert_eq!(routes(&stderr, file), expected, "{builtin}: {stderr}");
         }
-        assert!(!stderr.contains("certified in"), "{builtin}: {stderr}");
+        assert_eq!(
+            stderr.contains("certified in"),
+            !pinned,
+            "{builtin}: {stderr}"
+        );
+        assert_eq!(stderr.contains(UNPINNED), !pinned, "{builtin}: {stderr}");
         assert!(
             proved_only.contains("reachable (exists-trace): verified"),
             "{proved_only}"

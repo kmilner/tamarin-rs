@@ -214,10 +214,16 @@ impl AlgebraBuild {
         format!("tamarin-algebra {} ({pin}), {proofs}", self.source)
     }
 
+    /// Whether the source is exactly the pinned revision `pinned`:
+    /// `git:<pinned>`, with no `-dirty`, `+toolchain:` or `+lake:` suffix.
+    pub fn is_pinned(&self, pinned: Option<&str>) -> bool {
+        pinned.is_some() && self.source.strip_prefix("git:") == pinned
+    }
+
     /// Whether a user must be told even under `--quiet`: the proofs were
     /// not checked, or the source is not the pinned revision.
     pub fn is_unusual(&self, pinned: Option<&str>) -> bool {
-        !self.proofs_checked || self.source.strip_prefix("git:") != pinned
+        !self.proofs_checked || !self.is_pinned(pinned)
     }
 }
 
@@ -255,6 +261,21 @@ mod tests {
              (the pinned revision), proofs checked"
         );
         assert!(!pinned.is_unusual(Some(pin)));
+        assert!(pinned.is_pinned(Some(pin)));
+        assert!(!pinned.is_pinned(None));
+        // Only the exact identity is the pinned revision, whether or not
+        // its proofs were checked.
+        assert!(build("git:d76ec45188e28a8d4daef40565e9134ce3d0a60b", false).is_pinned(Some(pin)));
+        for other in [
+            "git:d76ec45188e28a8d4daef40565e9134ce3d0a60b-dirty",
+            "git:d76ec45188e28a8d4daef40565e9134ce3d0a60b+toolchain:leanprover--lean4---v4.37.0",
+            "git:d76ec45188e28a8d4daef40565e9134ce3d0a60b+lake:/usr/bin/lake",
+            "git:0000000000000000000000000000000000000000",
+            "sha256:00ff",
+            "unknown",
+        ] {
+            assert!(!build(other, true).is_pinned(Some(pin)), "{other}");
+        }
         let dirty = build("git:d76ec45188e28a8d4daef40565e9134ce3d0a60b-dirty", false);
         assert_eq!(
             dirty.describe(Some(pin)),

@@ -41,6 +41,7 @@
 //! production; the divergence is confined to the regenerator.
 
 use tamarin_parser as p;
+use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision, AlgebraBuild};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::maude_sig::MaudeSig;
 
@@ -482,7 +483,10 @@ mod sha256;
 /// [`certify_intruder_variant_rules`] on the embedded text read with the
 /// file's own signature, and checks that the text has this digest. Change it
 /// only together with the file, once that test passes on the new text
-/// (`sha256sum` prints it).
+/// (`sha256sum` prints it). The certificate is that test's run with the
+/// revision of tamarin-algebra the manifest pins, so a run takes it only
+/// with that revision linked ([`intruder_rules_route_with`]); a change of
+/// the pin is certified by the test passing on the new revision.
 pub const CERTIFIED_DH_SHA256: [u8; 32] =
     sha256::from_hex("8537fb35eef8383f180deee373c7f33c9b872039ab3bdfeeffe3dd155bbfbec5");
 
@@ -751,35 +755,61 @@ static CERTIFIED: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Vec::new())
 /// How proved-only came to use a reading of a precomputed file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntruderRulesRoute {
-    /// The embedded text is the one the build's certificate is for, and the
-    /// theory's signature reads it as the file's own signature does: the
-    /// rules are the ones the certification test certified.
+    /// The linked Lean library is the pinned revision, the embedded text is
+    /// the one the build's certificate is for, and the theory's signature
+    /// reads it as the file's own signature does: the rules are the ones the
+    /// certification test certified, with the library it ran on.
     BuildCertificate,
     /// [`certify_intruder_variant_rules`] ran in this process.
     RunTime,
 }
 
-/// The route proved-only takes for the reading `rules` of `file`: the
-/// build's certificate where the embedded text is the certified one and
-/// `rules` is the reading of it with the file's own signature, else
-/// certification at run time.
+/// The route proved-only takes for the reading `rules` of `file` with the
+/// Lean library this binary links ([`intruder_rules_route_with`]).
 pub fn intruder_rules_route(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
 ) -> IntruderRulesRoute {
-    if file.embedded_text_is_certified() && rules == file.fixed_reading() {
+    intruder_rules_route_with(file, rules, algebra_build())
+}
+
+/// The route proved-only takes for the reading `rules` of `file` with the
+/// Lean library `library` linked: the build's certificate where `library`
+/// is exactly the revision the manifest pins ([`AlgebraBuild::is_pinned`]:
+/// not `-dirty`, without a `+toolchain:` or `+lake:` suffix), the embedded
+/// text is the certified one, and `rules` is the reading of it with the
+/// file's own signature; else certification at run time.
+///
+/// The certification test runs on the pinned revision, so the certificate
+/// says what that revision's proved export gives. Another build of the
+/// library may give other variants, and its run certifies the file again.
+pub fn intruder_rules_route_with(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+    library: Option<AlgebraBuild>,
+) -> IntruderRulesRoute {
+    if is_pinned_library(library)
+        && file.embedded_text_is_certified()
+        && rules == file.fixed_reading()
+    {
         IntruderRulesRoute::BuildCertificate
     } else {
         IntruderRulesRoute::RunTime
     }
 }
 
+/// `library` is exactly the revision of tamarin-algebra the manifest pins.
+fn is_pinned_library(library: Option<AlgebraBuild>) -> bool {
+    library.is_some_and(|library| library.is_pinned(pinned_algebra_revision()))
+}
+
 /// The precomputed rules `rules` of `file` may be used on `backend`: always
 /// on Maude and native, which read them as upstream Tamarin does, and on
-/// proved-only once they are certified. Where the embedded text is the one
-/// the build's certificate is for and the theory's signature reads it as the
-/// file's own signature does, the rules are the ones the certification test
-/// certified, and are used without a check
+/// proved-only once they are certified. Where the linked Lean library is the
+/// pinned revision, the embedded text is the one the build's certificate is
+/// for and the theory's signature reads it as the file's own signature does,
+/// the rules are the ones the certification test certified, and are used
+/// without a check
 /// ([`IntruderRulesRoute::BuildCertificate`]); any other reading is checked
 /// by [`certify_intruder_variant_rules`]. Either runs once per process for
 /// each file and reading of it.
@@ -806,11 +836,13 @@ pub(crate) fn require_certified(
     let started = std::time::Instant::now();
     let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS")
         || tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS");
-    if intruder_rules_route(file, rules) == IntruderRulesRoute::BuildCertificate {
+    let library = algebra_build();
+    if intruder_rules_route_with(file, rules, library) == IntruderRulesRoute::BuildCertificate {
         if trace {
             eprintln!(
                 "[INTRUDER_RULES] {}: taken on the build's certificate (embedded text sha256 {}, \
-                 read as its own signature reads it; checked in {} us)",
+                 read as its own signature reads it, tamarin-algebra the pinned revision; \
+                 checked in {} us)",
                 file.path(),
                 sha256::to_hex(&file.embedded_digest()),
                 started.elapsed().as_micros()
@@ -820,14 +852,16 @@ pub(crate) fn require_certified(
         return Ok(());
     }
     if trace {
+        let why = if !is_pinned_library(library) {
+            "the linked tamarin-algebra is not the pinned revision"
+        } else if !file.embedded_text_is_certified() {
+            "the embedded text is not the one the build's certificate is for"
+        } else {
+            "the theory's signature reads the file differently"
+        };
         eprintln!(
-            "[INTRUDER_RULES] {}: certified at run time ({})",
-            file.path(),
-            if file.embedded_text_is_certified() {
-                "the theory's signature reads the file differently"
-            } else {
-                "the embedded text is not the one the build's certificate is for"
-            }
+            "[INTRUDER_RULES] {}: certified at run time ({why})",
+            file.path()
         );
     }
     let verdict = match certify(file, rules) {

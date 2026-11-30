@@ -293,13 +293,16 @@ not proved:
     texts have the SHA-256 digests the binary records
     (`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256` in
     `intruder_variants.rs`). A run takes a file on that certificate when
-    the compiler's digest of the embedded text is the recorded one and
-    the theory's signature reads the file as the file's own signature
-    does; it certifies the file at run time, once per process (about
-    0.4 s for Diffie-Hellman, 0.7 s more for bilinear pairing), only when
-    the theory's signature reads it differently (a theory that declares a
-    symbol `mult`, or `em` with bilinear pairing, of its own: that reading
-    is refused) or the embedded text is not the certified one.
+    the compiler's digest of the embedded text is the recorded one, the
+    theory's signature reads the file as the file's own signature does,
+    and the linked tamarin-algebra is exactly the pinned revision the test
+    ran on (`--version` says `(the pinned revision)`); it certifies the
+    file at run time, once per process (about 0.4 s for Diffie-Hellman,
+    0.7 s more for bilinear pairing), only when the theory's signature
+    reads it differently (a theory that declares a symbol `mult`, or `em`
+    with bilinear pairing, of its own: that reading is refused), the
+    embedded text is not the certified one, or the library is another
+    build (`-dirty`, `+toolchain:`, `+lake:`, another commit).
     `TAM_DBG_VARIANTS=1` or `TAM_MAUDE_CACHE_STATS=1` says on stderr which
     it did. The certificate is the proved export's run in that test, not
     data a proof checked: the variants are proved by the export's theorem

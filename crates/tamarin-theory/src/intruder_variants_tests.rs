@@ -370,27 +370,70 @@ fn the_embedded_files_are_the_ones_the_build_certifies() {
 }
 
 /// A reading of the file is taken on the build's certificate only where it
-/// is the reading with the file's own signature: a theory with a symbol
-/// `mult` of its own reads `c_mult` differently, and an edited text has
-/// another digest.
+/// is the reading with the file's own signature and the linked Lean library
+/// is exactly the pinned revision: a theory with a symbol `mult` of its own
+/// reads `c_mult` differently, an edited text has another digest, and a
+/// dirty, rebuilt or other revision of the library is not the one the
+/// certification test ran on.
 #[test]
 fn only_the_certified_reading_takes_the_build_certificate() {
     use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
+    let pin = pinned_algebra_revision().expect("the manifest pins tamarin-algebra");
+    let library = |source: String| {
+        Some(AlgebraBuild {
+            source: source.leak(),
+            proofs_checked: true,
+        })
+    };
+    let pinned = library(format!("git:{pin}"));
+    let route = |file, rules: &[IntrRuleAC]| intruder_rules_route_with(file, rules, pinned);
     for file in [IntruderVariantsFile::Dh, IntruderVariantsFile::Bp] {
         assert_eq!(
-            intruder_rules_route(file, file.fixed_reading()),
+            route(file, file.fixed_reading()),
             IntruderRulesRoute::BuildCertificate
+        );
+        // Any other identity of the library certifies at run time.
+        for other in [
+            format!("git:{pin}-dirty"),
+            format!("git:{pin}+toolchain:leanprover--lean4---v4.37.0"),
+            format!("git:{pin}+lake:/usr/local/bin/lake"),
+            format!("git:{}", "0".repeat(40)),
+            "sha256:00ff".to_owned(),
+            "unknown".to_owned(),
+        ] {
+            assert_eq!(
+                intruder_rules_route_with(file, file.fixed_reading(), library(other.clone())),
+                IntruderRulesRoute::RunTime,
+                "{other}"
+            );
+        }
+        assert_eq!(
+            intruder_rules_route_with(file, file.fixed_reading(), None),
+            IntruderRulesRoute::RunTime
+        );
+        // This binary takes the certificate only if it links the pinned
+        // revision: a build without the Lean library, or with a path patch
+        // to a dirty tree, certifies at run time.
+        let linked = tamarin_term::algebra_backend::algebra_build();
+        assert_eq!(
+            intruder_rules_route(file, file.fixed_reading()),
+            if linked.is_some_and(|linked| linked.source == format!("git:{pin}")) {
+                IntruderRulesRoute::BuildCertificate
+            } else {
+                IntruderRulesRoute::RunTime
+            },
+            "{linked:?}"
         );
     }
     // A theory's signature with DH and BP builtins reads both files as their
     // own signatures do.
     let joint = dh_maude_sig().merge(bp_maude_sig()).refresh();
     assert_eq!(
-        intruder_rules_route(IntruderVariantsFile::Dh, &mk_dh_intruder_variants(&joint)),
+        route(IntruderVariantsFile::Dh, &mk_dh_intruder_variants(&joint)),
         IntruderRulesRoute::BuildCertificate
     );
     assert_eq!(
-        intruder_rules_route(IntruderVariantsFile::Bp, &mk_bp_intruder_variants(&joint)),
+        route(IntruderVariantsFile::Bp, &mk_bp_intruder_variants(&joint)),
         IntruderRulesRoute::BuildCertificate
     );
     let mut own_mult = dh_maude_sig();
@@ -404,7 +447,7 @@ fn only_the_certified_reading_takes_the_build_certificate() {
     let read = mk_dh_intruder_variants(&own_mult);
     assert_ne!(read.as_slice(), IntruderVariantsFile::Dh.fixed_reading());
     assert_eq!(
-        intruder_rules_route(IntruderVariantsFile::Dh, &read),
+        route(IntruderVariantsFile::Dh, &read),
         IntruderRulesRoute::RunTime
     );
     let edited = DH_INTRUDER_VARIANTS_SPTHY.replacen("x.1", "x.2", 1);
