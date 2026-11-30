@@ -1318,9 +1318,8 @@ the search and are for experiments, never for a gate:
 | `TAM_RS_VARIANT_CHECK_WORK=<n>` | native and proved-only: work bound of the variant certificate checker (default 65536, `0` for none); see "Variant check budget" |
 | `TAM_RS_VARIANT_CHECK_SEARCH=<n>` | native and proved-only: search steps one call of the variant certificate checker or of the folding search may take (default 67108864, `0` for none); see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_WORK=<n>` | native and proved-only: work bound of one interruptible Lean search, in questions asked (default 16777216, `0` for none); see "Search budget" |
-| `TAM_RS_MAUDE_VARIANTS_WORK=<n>` | native and proved-only: work bound of one call of the contract export of Maude's variant listings and (native) of one call of the generator, in questions asked (default 16777216, `0` for none); past it the export gives up and the backend's own route answers, and past it in the generator native's own route answers |
-| `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` | native and proved-only: fuel of one call of the contract export of Maude's variant listings and (native) of one call of the generator, a bound on its narrowing layers and on the depth of its recursions (default 1024, `0` for 2^20); past it the export gives up and the backend's own route answers, and past it in the generator native's own route answers; see "Variant check budget" |
-| `TAM_DBG_MAUDE_VARIANTS_COMPARE=1` | native and proved-only: for every listing the contract export answers, also run the generator and print whether the two listings agree (the generator's listing is only compared, never used) |
+| `TAM_RS_MAUDE_VARIANTS_WORK=<n>` | native and proved-only: work bound of one call of the contract export of Maude's variant listings, in questions asked (default 16777216, `0` for none); past it the export gives up and the backend's own route answers |
+| `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` | native and proved-only: fuel of one call of the contract export of Maude's variant listings, a bound on its narrowing layers and on the depth of its recursions (default 1024, `0` for 2^20); past it the export gives up and the backend's own route answers; see "Variant check budget" |
 | `TAM_RS_NATIVE_VARIANTS_WORK=<n>` | native and proved-only: work bound of the backend's own variant search on a table the certifier did not accept, in narrowing sites (default 65536, `0` for none); past it the run fails with "variant computation did not finish"; see "Variant check budget" |
 | `TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` | native and proved-only: print to stderr every interruptible Lean call that asked at least `n` questions |
 | `TAM_SATURATION_LIMIT=<n>` | source-saturation step cap; outranks the CLI `-s=` |
@@ -1348,13 +1347,11 @@ its theorem on a canonical table. Native uses it as it is; proved-only uses
 it as it is on a table the certifier accepted and submits it to the
 checker on any other. Every other family is used only after the Lean
 certificate checker (`tamarin_lean_theory_variant_check`) has accepted it,
-whoever proposed it: on native the generator of Maude's listings, and on
-both backends a specialised Rust solver, the folding search or the bounded
-narrowing search of the Lean library (`tamarin_checked_variants`, which
-answers kind-level queries and queries on a table the certifier did not
-accept). There is no switch that skips the check. Where the checker refuses
-the export's family (proved-only) or the generator's (native), the
-backend's own route answers; a family of that route that the checker
+whoever proposed it: a specialised Rust solver, the folding search or the
+bounded narrowing search of the Lean library (`tamarin_checked_variants`,
+which answers kind-level queries and queries on a table the certifier did
+not accept). There is no switch that skips the check. Where the checker
+refuses the export's family (proved-only), the backend's own route answers; a family of that route that the checker
 rejects or does not decide fails the session with "variants not
 certified".
 
@@ -1449,18 +1446,14 @@ variant property, where each question takes longer than the one before; its
 fuel (`TAM_RS_MAUDE_VARIANTS_FUEL`, default 1024) does, since it bounds the
 number of narrowing layers, one per variant `s(...(f(y)))` of `f(x)` on
 `f(s(x)) = s(f(x))`, and the depth of every recursion of the search. The
-export's give-up says why it gave up: when its search ran out, the
-generator behind it, which would run the same search under the same bounds
-to the same end, is not asked, and the backend's own route answers at once.
+export's give-up says why it gave up, and the backend's own route answers.
 Measured on `f(s(x)) = s(f(x))` (`native_infinite_variants.spthy`, release
 build, November 2026): the export gives up after 17 s (534000 questions; 2 s
 at fuel 512, 122 s at 2048), the backend's own search fails 12 s later, and
 the run ends after 29 s. In the same month fuel 48 kept every listing of
 idbased/BP_IBS_2, sp14/group_joux, sp14/TAK1 and sp14/Joux and their output;
 at 32 the first two had listings that gave up, at 16 sp14/TAK1 too, and at 8
-sp14/Joux. After any other give-up of the export (a check failed, the
-equations are not AC-coherent) native asks the generator and proved-only
-does not.
+sp14/Joux.
 
 When a session fails with either error, the run prints on stderr, before
 the error, the Subterm Convergence and AC Coherence warnings of the theory
@@ -1529,8 +1522,8 @@ the answers built from them, the frontier of the component search and the
 partition fallback). Nothing proves that every long loop asks: a call that
 is slow somewhere else still returns only when it is done. The other
 interruptible exports have bounds of their own: the variant checker and the
-folding search (see "Variant check budget"), the export and the generator of
-Maude's listings (`TAM_RS_MAUDE_VARIANTS_WORK`), and the unify check
+folding search (see "Variant check budget"), the contract export of Maude's
+listings (`TAM_RS_MAUDE_VARIANTS_WORK`), and the unify check
 (see "What Rust does with a unifier"). Matching (`theory_match`,
 `theory_match_exists`), table certification and the other proposers are not
 interruptible. The tests are `interruption::*` in
@@ -1754,9 +1747,9 @@ backend sends to Maude as `get variants`, goes first to
 `tamarin_lean_theory_maude_variants`, the contract export of the generator of Maude's listings
 (`Tamarin.TheoryMaudeVariants`). Rust sends the session's rewrite table, word
 for word as the certificate checker gets it, the command's term as the
-observations (a fact's arguments, one root each, written as the generator's
-request writes them, with the command's identifiers for its variables and
-names, so that the export orders them as Maude does), Maude's ranks, the
+observations (a fact's arguments, one root each, with the command's
+identifiers for its variables and names, so that the export orders them as
+Maude does), Maude's ranks, the
 fuel, and the module's equations in the order the module text writes them
 (`lean_unification::module_equations`). It reads the family into the form of
 a parsed Maude reply and decodes it with the Maude backend's own code
@@ -1786,52 +1779,36 @@ checker refuses it, proved-only's own route answers, and fails the run if
 the checker refuses its family too ("The equations may not be convergent or
 AC-coherent", `unsupported_theory_fails_without_publishing_proofs_or_output_files`).
 
-The export's give-up `#[3, r]` says why. On proved-only, wherever the
-export gives up or does not take the request, proved-only's own route
-answers (each family only once the checker accepted it), and the unproved
-generator below is never asked; in `TAM_MAUDE_CACHE_STATS=1` the export's
-families the checker refused count under `maude_variants_refused=`, the
-requests the export did not take under `maude_variants_declined=`, and
-`maude_variants=` and `maude_variants_gave_up=` stay zero.
-
-On native, where the export's search ran out (`TAM_RS_MAUDE_VARIANTS_FUEL`,
-default 1024 layers, or `TAM_RS_MAUDE_VARIANTS_WORK`, default 2^24
-questions, `0` for no bound), native's own route answers at once: the
-generator would run the same search under the same bounds. Where it gave
-up for another reason (the module's AC equations are not AC-coherent; an
-observation has a kind-level product of an operator at the top of a left
-side; the module's equations are not the table's rules; a check of its
-search or family fails), the query goes to `tamarin_lean_maude_variants`,
-the generator itself, a Lean proposer that lists what Maude lists
-(`Tamarin.MaudeVariantsSearch`), on the command's term (a fact's arguments
-as one row), the same equations, ranks and bounds, and its reply is read the
-same way. That family is used only once `tamarin_theory_variant_check`
-accepted it. Where the generator gives up, the checker refuses its family,
-or a term is outside the theory, native's own route answers, as on
-proved-only, and the session goes on; the verdicts are kept for the session
-by the command's bytes.
+The export's give-up `#[3, r]` says why: its search ran out
+(`TAM_RS_MAUDE_VARIANTS_FUEL`, default 1024 layers, or
+`TAM_RS_MAUDE_VARIANTS_WORK`, default 2^24 questions, `0` for no bound), the
+module's AC equations are not AC-coherent, an observation has a kind-level
+product of an operator at the top of a left side, the module's equations are
+not the table's rules, or a check of its search or family failed. On native
+and proved-only alike, wherever the export gives up or does not take the
+request, the backend's own route answers (each family only once the checker
+accepted it), the session goes on, and the verdict is kept for the session
+by the command's bytes. Native asked the unproved generator behind the
+export, `tamarin_maude_variants`, after a give-up until November 2026; over
+the corpus it answered 15 requests, all of `native_ac_marker_trace`, and it
+was retired.
 
 In `TAM_MAUDE_CACHE_STATS=1`, `maude_variants_proved=` and
 `maude_variants_proved_gave_up=` count the requests the export answered and
 gave up on, and `maude_variants_proved_gave_up_exhausted=`, `_incoherent=`,
 `_rules=`, `_check=` and `_other=` the give-ups by reason;
-`maude_variants=`, `maude_variants_gave_up=`, `maude_variants_refused=` and
-`maude_variants_declined=` the four outcomes of the generator on the others;
-`maude_listing=` in `[VARIANT_ROUTES]` counts the generator's families
-taken. `TAM_DBG_VARIANTS=1` prints each listing with the time each call
-took, and `TAM_DBG_MAUDE_VARIANTS_COMPARE=1` also runs the generator on every
-request the export answers and prints whether the two listings agree.
+`maude_variants_refused=` counts the export's families proved-only's checker
+refused and `maude_variants_declined=` the requests the export did not take.
+`TAM_DBG_VARIANTS=1` prints each listing with the time each call took.
 
 In the corpus runs of November 2026 (449 theories that finish within
 300 s), the export answered 10269 requests on proved-only and gave up on 17,
 all of them those of `native_ac_marker_trace`, whose equation is not
-AC-coherent; on native the checker took the generator's family on 15 of
-those and refused it on two, where Maude's listing misses a variant, and
-proved-only printed what native prints there. On sp14/Joux, sp14/TAK1,
-sp14/group_joux, idbased/BP_IBS_2, csf26-ac/fast/KCL07,
-csf26-ac/fast/chaum_offline_anonymity, features/xor/CH07 and the fixtures
-`native_ac_coherent_extension` and `native_ac_idempotence` the export
-answered every request and its listings agreed with the generator's. On the
+AC-coherent, where both backends' own routes answered and print the same.
+On sp14/Joux, sp14/TAK1, sp14/group_joux, idbased/BP_IBS_2,
+csf26-ac/fast/KCL07, csf26-ac/fast/chaum_offline_anonymity,
+features/xor/CH07 and the fixtures `native_ac_coherent_extension` and
+`native_ac_idempotence` the export answered every request. On the
 18 theories whose table the certifier does not accept, the checker accepted
 every family of the export (`maude_variants_refused=0`). The export costs
 time where a specialised solver and the checker are faster: on sp14/Joux
@@ -1842,12 +1819,12 @@ of the export (csf26-ac/fast/Joux 5.9 s against 4.4 s, single runs).
 
 | test | what it holds the code to |
 | --- | --- |
-| `maude_listing::*` in `crates/tamarin-term/src/maude_proc_tests.rs` | the export's listing is taken without the checker and kept for the session, and is the generator's; with the export off, a generator's listing is taken once the checker accepts it; out of work (bound 1) the export's give-up is answered by native's own route without asking the generator, and the generator's own give-up and a refusal (a member dropped) by native's own route too, without failing the session, and each is kept for it |
-| `maude_variants::tests` in `crates/tamarin-term/src/lean_unification/whole/maude_variants.rs` | the generator's and the export's replies parse to the substitutions of a captured Maude reply; out of fuel or work the export gives up and says its search ran out; a term outside the theory is not sent; a cancelled request stops the export within 2 s |
-| `maude_listing::proved_only_*` in `crates/tamarin-term/src/maude_proc_tests.rs` | proved-only takes the export's listing without the checker, the listing native takes, and keeps it for the session; on an uncertified table it takes it once the checker accepts it, and where the checker refuses it (a member dropped) its own route answers; where the export gives up (bound 1) or is not asked, proved-only's own route answers through the checker and no generator is asked |
+| `maude_listing::*` in `crates/tamarin-term/src/maude_proc_tests.rs` | the export's listing is taken without the checker and kept for the session; out of work (bound 1) the export's give-up is answered by native's own route, without failing the session, and is kept for it |
+| `maude_variants::tests` in `crates/tamarin-term/src/lean_unification/whole/maude_variants.rs` | the export's replies parse to the substitutions of a captured Maude reply; out of fuel or work the export gives up and says its search ran out; a term outside the theory is not sent; a cancelled request stops the export within 2 s |
+| `maude_listing::proved_only_*` in `crates/tamarin-term/src/maude_proc_tests.rs` | proved-only takes the export's listing without the checker, the listing native takes, and keeps it for the session; on an uncertified table it takes it once the checker accepts it, and where the checker refuses it (a member dropped) its own route answers; where the export gives up (bound 1) or is not asked, proved-only's own route answers through the checker |
 | `native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_many_variants` in `crates/tamarin-prover/tests/lean_unification.rs` | `sp14/TAK1`, whose rule variants native and proved-only used to list in another order, prints on each what the Maude backend prints; the export answers every variants request and the checker runs on none |
-| `native_and_proved_only_fall_back_where_the_contract_export_gives_up` in `crates/tamarin-prover/tests/native_backend.rs` | on `native_ac_marker_trace` the export gives up as not AC-coherent; on native the generator's family is taken or refused, on proved-only no generator is asked and its own route answers; native prints what proved-only prints |
-| `Tests/MaudeVariantsExport.lean` and `Tests/TheoryMaudeVariants.lean` in the algebra repository | captured Maude replies, give-ups with their reasons (out of fuel, not AC-coherent, not the table's rules), malformed requests and interruption |
+| `native_and_proved_only_fall_back_where_the_contract_export_gives_up` in `crates/tamarin-prover/tests/native_backend.rs` | on `native_ac_marker_trace` the export gives up as not AC-coherent on every request; native's and proved-only's own routes answer and native prints what proved-only prints |
+| `Tests/TheoryMaudeVariants.lean` in the algebra repository | captured Maude replies (pairing, exclusive or, Diffie-Hellman over two layers), give-ups with their reasons (out of fuel, not AC-coherent, not the table's rules), malformed requests and interruption |
 
 `crates/tamarin-term/src/lean_unification/whole/wire_tests.rs` holds the
 tests, on the queries of `examples/audit_fuzz.rs` for every signature that

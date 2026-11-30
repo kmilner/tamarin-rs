@@ -248,11 +248,8 @@ fn ac_marker_variant_preserves_the_reachable_trace() {
 
 /// The marker theory's `merge(red, red) = red` is not AC-coherent, so the
 /// contract export of Maude's listings gives up on every request, and says
-/// why. On native the generator of Maude's listings is asked instead: the
-/// checker accepts its family on most requests and refuses it on two, which
-/// native's own route answers. Proved-only asks no generator: its own route
-/// answers every request, and its output is what it was before it asked the
-/// export. Native prints what proved-only prints.
+/// why. On native and proved-only alike the backend's own route then answers
+/// every request, and native prints what proved-only prints.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
@@ -288,14 +285,24 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
             .map(|(_, count)| count.parse::<u64>().unwrap())
             .sum::<u64>()
     };
+    let only_gave_up = |stderr: &str| {
+        let gave_up = count(stderr, "maude_variants_proved_gave_up");
+        assert!(gave_up > 0, "{stderr}");
+        assert_eq!(
+            count(stderr, "maude_variants_proved_gave_up_incoherent"),
+            gave_up,
+            "{stderr}"
+        );
+        for key in [
+            "maude_variants_proved",
+            "maude_variants_refused",
+            "maude_variants_declined",
+        ] {
+            assert_eq!(count(stderr, key), 0, "{key}: {stderr}");
+        }
+    };
     let (native, stderr) = prove("native");
-    assert_eq!(count(&stderr, "maude_variants_proved"), 0, "{stderr}");
-    assert!(
-        count(&stderr, "maude_variants_proved_gave_up") > 0,
-        "{stderr}"
-    );
-    assert!(count(&stderr, "maude_variants") > 0, "{stderr}");
-    assert!(count(&stderr, "maude_variants_refused") > 0, "{stderr}");
+    only_gave_up(&stderr);
     assert!(
         native
             .iter()
@@ -303,22 +310,7 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
         "{native:?}"
     );
     let (proved_only, stderr) = prove("proved-only");
-    let gave_up = count(&stderr, "maude_variants_proved_gave_up");
-    assert!(gave_up > 0, "{stderr}");
-    assert_eq!(
-        count(&stderr, "maude_variants_proved_gave_up_incoherent"),
-        gave_up,
-        "{stderr}"
-    );
-    for key in [
-        "maude_variants_proved",
-        "maude_variants",
-        "maude_variants_gave_up",
-        "maude_variants_refused",
-        "maude_variants_declined",
-    ] {
-        assert_eq!(count(&stderr, key), 0, "{key}: {stderr}");
-    }
+    only_gave_up(&stderr);
     assert_eq!(native, proved_only);
 }
 
@@ -770,8 +762,7 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// and points at the equations, without using an incomplete family or
 /// asking Maude. On both backends the contract export of Maude's listings
 /// gives up first, when its fuel (here a small one, and no bound on its
-/// questions) runs out of layers, and says so; the generator, which would run
-/// the same search to the same end, is not asked. The Subterm Convergence warning
+/// questions) runs out of layers, and says so. The Subterm Convergence warning
 /// that the error points at is printed on stderr before it, and nothing
 /// reaches stdout.
 #[cfg(feature = "lean-unification")]
@@ -805,13 +796,9 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
         }
         let all = String::from_utf8_lossy(&output.stderr);
         // The contract export of Maude's listings gives up when its fuel
-        // runs out, and the generator is not asked.
+        // runs out.
         assert!(
-            all.contains("[variants] proved Maude listing: GaveUp(Some(Exhausted))"),
-            "{backend}: {all}"
-        );
-        assert!(
-            !all.contains("[variants] Maude's listing"),
+            all.contains("[variants] proved Maude listing: GaveUp(Exhausted)"),
             "{backend}: {all}"
         );
         let warning = all

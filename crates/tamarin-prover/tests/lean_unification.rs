@@ -529,8 +529,6 @@ fn native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_ma
         assert!(count("maude_variants_proved") > 0, "{backend}: {stderr}");
         for key in [
             "maude_variants_proved_gave_up",
-            "maude_variants",
-            "maude_variants_gave_up",
             "maude_variants_refused",
             "maude_variants_declined",
         ] {
