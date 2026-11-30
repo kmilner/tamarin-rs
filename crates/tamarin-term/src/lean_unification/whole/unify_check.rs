@@ -58,7 +58,7 @@
 //! witnesses and the printed names, never which instances a member has, so
 //! an accepted proposal is, read as the prover reads it, a complete set of
 //! unifiers of the request.
-use super::total::{reply_words, rows_of, UnifyReplies};
+use super::total::{family_has_member, reply_words, rows_of, Unifiers, UnifyReplies};
 use super::Packet;
 use crate::function_symbols::FunSym;
 use crate::lean_unification::{
@@ -71,7 +71,7 @@ use crate::term::Term;
 use crate::vterm::Lit;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
-use tamarin_algebra_sys::tamarin_lean_theory_unify_check;
+use tamarin_algebra_sys::{tamarin_lean_theory_unify_check, tamarin_lean_theory_unify_checked};
 
 /// The most rows of a family that are proposed to the check. The export
 /// reads the rows by a recursion as deep as their number: 21504 rows (a
@@ -96,6 +96,17 @@ pub(crate) enum UnifyCheck {
     Malformed,
     /// The export gave up. Its statement allows it; it never does.
     GaveUp,
+}
+
+/// The verdict of the check's reply row `row`.
+fn verdict_of(row: Option<Option<&[u64]>>) -> Result<UnifyCheck, Error> {
+    Ok(match row {
+        Some(Some([1])) => UnifyCheck::Accepted,
+        Some(Some(&[2, reason, member])) => UnifyCheck::Refused { reason, member },
+        Some(Some([0])) => UnifyCheck::Malformed,
+        Some(Some([3])) => UnifyCheck::GaveUp,
+        _ => return Err(Error::InvalidStatus(255)),
+    })
 }
 
 /// A family of unifiers written as the rows of the check for one request.
@@ -403,13 +414,7 @@ impl Proposal {
         // only order the search.
         let key = match replies {
             Some(memo) => {
-                let mut words = self.packet.request_words()?.into_vec();
-                words.push(self.rows.len() as u64);
-                for row in &self.rows {
-                    words.push(row.len() as u64);
-                    words.extend(row);
-                }
-                let words = words.into_boxed_slice();
+                let words = self.check_words(self.packet.request_words()?);
                 if let Some(verdict) = memo.check(&words) {
                     return Ok((verdict, true));
                 }
@@ -444,17 +449,108 @@ impl Proposal {
             watch.finish()?;
             reply_words(&MatchRows::new(raw)?)
         })?;
-        let verdict = match rows_of(&words).next() {
-            Some(Some([1])) => UnifyCheck::Accepted,
-            Some(Some(&[2, reason, member])) => UnifyCheck::Refused { reason, member },
-            Some(Some([0])) => UnifyCheck::Malformed,
-            Some(Some([3])) => UnifyCheck::GaveUp,
-            _ => return Err(Error::InvalidStatus(255)),
-        };
+        let verdict = verdict_of(rows_of(&words).next())?;
         if let Some((memo, words)) = key {
             memo.store_check(words, verdict);
         }
         Ok((verdict, false))
+    }
+
+    /// The key of the verdict on these rows in [`UnifyReplies`]: the words
+    /// of the request, `request`, then the rows, each behind its length.
+    fn check_words(&self, request: Box<[u64]>) -> Box<[u64]> {
+        let mut words = request.into_vec();
+        words.push(self.rows.len() as u64);
+        for row in &self.rows {
+            words.push(row.len() as u64);
+            words.extend(row);
+        }
+        words.into_boxed_slice()
+    }
+
+    /// The total unifier's family for the request of the proposal, as
+    /// [`super::total::unify`] lists it, with the check's verdict on the
+    /// proposal from the same run of the unifier, and whether the family
+    /// came from `replies`.
+    ///
+    /// The export `tamarin_theory_unify_checked` replies the reply of
+    /// `tamarin_theory_unify_check` on the rows, with hints of its own, and
+    /// then the reply of `tamarin_theory_unify` (`theoryUnifyChecked_eq`).
+    /// The check's reply is one row, so the first row is the verdict and the
+    /// rows after it are the family.
+    ///
+    /// Where `replies` holds the family, it is read from there and the
+    /// verdict is `None`: the caller checks only if it has to
+    /// ([`Self::check`]). Where it holds the verdict and not the family, the
+    /// family is asked of the total unifier alone. The export stops like
+    /// that of [`Self::check`], with `work` its bound.
+    pub(crate) fn unify_checked(
+        &self,
+        replies: Option<&UnifyReplies>,
+        work: u64,
+    ) -> Result<(Unifiers, Option<UnifyCheck>, bool), Error> {
+        let request = self.packet.request_words()?;
+        let mut key = None;
+        if let Some(memo) = replies {
+            if let Some(reply) = memo.family(&request) {
+                return Ok((Unifiers::of_reply(self.packet.clone(), reply)?, None, true));
+            }
+            let words = self.check_words(request.clone());
+            if let Some(verdict) = memo.check(&words) {
+                let (family, reused) =
+                    super::total::unify_packet(self.packet.clone(), replies, work)?;
+                return Ok((family, Some(verdict), reused));
+            }
+            key = Some((memo, words));
+        }
+        let theory = self.packet.theory()?;
+        initialize()?;
+        let rows = self.packet.rows();
+        let family: Vec<_> = self.rows.iter().map(|r| WordSlice::new(r)).collect();
+        let mut watch = Watch::new("unifier check", work);
+        let words = LEAN_THREAD.with(|_| {
+            // SAFETY: the shim copies every slice, which outlives the call,
+            // and writes the watch, which outlives it too. MatchRows owns the
+            // single output reference and releases it on every exit.
+            let raw = unsafe {
+                tamarin_lean_theory_unify_checked(
+                    theory.flags(),
+                    WordSlice::new(theory.free()),
+                    theory.ac(),
+                    rows.as_ptr(),
+                    rows.len(),
+                    WordSlice::new(&self.packet.equations),
+                    family.as_ptr(),
+                    family.len(),
+                    watch.raw(),
+                )
+            };
+            // A stopped call returned no reply.
+            watch.finish()?;
+            reply_words(&MatchRows::new(raw)?)
+        })?;
+        drop(rows);
+        // The verdict row, behind its length, then the family's rows.
+        let (&size, rest) = words.split_first().ok_or(Error::InvalidStatus(255))?;
+        let (row, reply) = usize::try_from(size)
+            .ok()
+            .and_then(|n| rest.split_at_checked(n))
+            .ok_or(Error::InvalidStatus(255))?;
+        let verdict = verdict_of(Some(Some(row)))?;
+        let reply: Arc<[u64]> = reply.into();
+        // Only the reply of a call that finished is kept, with its status row.
+        if family_has_member(&reply).is_none() {
+            return Err(Error::InvalidStatus(255));
+        }
+        if let Some((memo, words)) = key {
+            memo.store_family(request, reply.clone());
+            memo.store_check(words, verdict);
+        }
+        Ok((
+            Unifiers::of_reply(self.packet.clone(), reply)?,
+            Some(verdict),
+            false,
+        ))
     }
 
     /// The rows written for the check.

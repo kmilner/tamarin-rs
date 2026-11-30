@@ -160,6 +160,20 @@ pub struct UnifySplit {
     pub unifiers: Vec<Vec<(crate::lterm::LVar, LNTerm)>>,
 }
 
+/// What the store's free unifier proposes for a request on proved-only
+/// ([`MaudeHandle::free_split`]): its unifier, the equations it leaves, and
+/// where it leaves some, the family native lists for them with that family's
+/// compositions with the free unifier.
+#[cfg(feature = "lean-unification")]
+struct FreeSplit {
+    free: crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
+    residual: Vec<Equal<LNTerm>>,
+    native: Option<(
+        crate::lean_unification::Substitutions,
+        crate::lean_unification::Substitutions,
+    )>,
+}
+
 /// True if `t` contains any function symbol whose head matches one in
 /// `reducible`.  Used as a fast-path predicate for `reduce`: if the
 /// term contains no reducible symbols at all, `reduce` is the
@@ -402,7 +416,9 @@ impl Drop for Timed<'_> {
 /// stands (`equal`) or once the unify check accepted it (`checked`), and
 /// those the store took as the proved family whole (`whole`), all afresh,
 /// and those answered from the memo of these answers (`memo`), with the time
-/// spent on the proved family, on the split and in the memo. Of `whole`,
+/// spent on the proved family (with the unify check of native's
+/// compositions where it runs with the unifier), on the split and in the
+/// memo. Of `whole`,
 /// `failed` are those whose split failed with an error after the proved
 /// family was in hand.
 #[derive(Default)]
@@ -3718,24 +3734,49 @@ impl MaudeHandle {
     }
 
     /// [`Self::certified_unify_split`] on a miss of its memo.
+    ///
+    /// The split is proposed first ([`Self::free_split`]). Where native lists
+    /// unifiers for the equations the free unifier leaves, the proved family
+    /// comes with the unify check's verdict on their compositions from one
+    /// run of the total unifier ([`Self::proved_family_checking`]), so a
+    /// split whose compositions are not that family member for member is
+    /// checked without running the unifier again.
     #[cfg(feature = "lean-unification")]
     fn fresh_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
         let stats = &self.caches.stats.store_split;
         let add = |n: &AtomicU64, since: std::time::Instant| {
             n.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
         };
+        let started = std::time::Instant::now();
+        let proposed = proposing(|| self.free_split(eqs));
+        add(&stats.nanos_split, started);
+        if let Err(MaudeError::Cancelled) = proposed {
+            return Err(MaudeError::Cancelled);
+        }
         // The proved unifier's own family: where native's family differs
         // from it, the split's compositions are that family (it is how
-        // native composes), and they go to the unify check below instead.
+        // native composes), and they go to the unify check instead.
+        let check = match &proposed {
+            Ok(Some(FreeSplit {
+                native: Some((_, composed)),
+                ..
+            })) if !composed.is_empty() => Some(composed),
+            _ => None,
+        };
         let started = std::time::Instant::now();
-        let (whole, _) = self.proved_family(eqs, false)?;
+        let (whole, _, verdict) = self.proved_family_checking(eqs, false, check)?;
         add(&stats.nanos_whole, started);
         if whole.is_empty() {
             stats.none.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let split = proposing(|| self.proposed_unify_split(eqs, &whole));
+        let split = proposed.and_then(|proposed| match proposed {
+            Some(proposed) => {
+                proposing(|| self.proposed_unify_split(eqs, &whole, proposed, verdict))
+            }
+            None => Ok(None),
+        });
         add(&stats.nanos_split, started);
         let split = match split {
             Ok(split) => split,
@@ -3766,33 +3807,65 @@ impl MaudeHandle {
         }))
     }
 
-    /// The split of `eqs` the store's free unifier proposes, with unifiers
-    /// of the equations it leaves (the family native lists for them, else
-    /// the handle's), where its compositions are `whole`, the proved
-    /// unifier's nonempty family for `eqs`, or the unify check accepts them
-    /// as a family of unifiers of `eqs`. Not asked
+    /// The split of `eqs` the store's free unifier proposes: its unifier,
+    /// the equations it leaves, and where it leaves some, the family native
+    /// lists for them ([`Self::native_unifiers`]) with that family's
+    /// compositions with the free unifier. `None` where it proposes no
+    /// split: under `TAM_RS_NATIVE_REFERENCE=unify`, where it fails, and
     /// where `eqs` has an open natural sum the free unifier cannot sort
     /// ([`has_kind_sum`]), as the Maude backend does not ask it. An error is
     /// the caller's to absorb ([`Self::fresh_unify_split`]).
     #[cfg(feature = "lean-unification")]
-    fn proposed_unify_split(
-        &self,
-        eqs: &[Equal<LNTerm>],
-        whole: &crate::lean_unification::Substitutions,
-    ) -> Result<Option<UnifySplit>, MaudeError> {
+    fn free_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<FreeSplit>, MaudeError> {
         if self.reference.unify || has_kind_sum(&self.sig, eqs) {
             return Ok(None);
         }
         let Some((free, residual)) = crate::unification::unify_lnterm_factored(eqs.to_vec()) else {
             return Ok(None);
         };
-        let (unifiers, composed) = if residual.is_empty() {
-            (Vec::new(), vec![free_composition(&free)])
-        } else {
+        let mut native = None;
+        if !residual.is_empty() {
             #[cfg(test)]
             if let Some(SplitFault::Residual(error)) = self.reference.split_fault {
                 return Err(self.lean_error(error));
             }
+            if let Some(theory) = self.native_theory()
+                && let Some(family) = self.native_unifiers(theory, &residual)?
+            {
+                let composed = compose_residual_arms(family.clone(), &free);
+                native = Some((family, composed));
+            }
+        }
+        Ok(Some(FreeSplit {
+            free,
+            residual,
+            native,
+        }))
+    }
+
+    /// The split `proposed` of `eqs`, with unifiers of the equations it
+    /// leaves (the family native lists for them, else the handle's), where
+    /// its compositions are `whole`, the proved unifier's nonempty family
+    /// for `eqs`, or the unify check accepts them as a family of unifiers of
+    /// `eqs`. `verdict` is the check's verdict on native's compositions from
+    /// the run of the total unifier that listed `whole`, where it ran there.
+    /// An error is the caller's to absorb ([`Self::fresh_unify_split`]).
+    #[cfg(feature = "lean-unification")]
+    fn proposed_unify_split(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        whole: &crate::lean_unification::Substitutions,
+        proposed: FreeSplit,
+        verdict: Option<bool>,
+    ) -> Result<Option<UnifySplit>, MaudeError> {
+        let FreeSplit {
+            free,
+            residual,
+            native,
+        } = proposed;
+        let (unifiers, composed) = if residual.is_empty() {
+            (Vec::new(), vec![free_composition(&free)])
+        } else {
             // The family native lists for the equations left is proposed
             // first. Proved-only's own answer to them is that family wherever
             // the unify check accepts it, so with it the split composes as it
@@ -3800,14 +3873,11 @@ impl MaudeHandle {
             // the check accepts them for `eqs`, the split stands for the
             // proved family, and the equations left need not be unified and
             // checked on their own.
-            if let Some(theory) = self.native_theory()
-                && let Some(native) = self.native_unifiers(theory, &residual)?
-            {
-                let composed = compose_residual_arms(native.clone(), &free);
+            if let Some((native, composed)) = native {
                 let stats = &self.caches.stats.store_split;
                 let counter = if composed == *whole {
                     Some(&stats.equal)
-                } else if self.split_accepted(eqs, &composed, whole)? {
+                } else if self.split_accepted(eqs, &composed, whole, verdict)? {
                     Some(&stats.checked)
                 } else {
                     None
@@ -3829,7 +3899,7 @@ impl MaudeHandle {
         let stats = &self.caches.stats.store_split;
         if composed == *whole {
             stats.equal.fetch_add(1, Ordering::Relaxed);
-        } else if self.split_accepted(eqs, &composed, whole)? {
+        } else if self.split_accepted(eqs, &composed, whole, None)? {
             stats.checked.fetch_add(1, Ordering::Relaxed);
         } else {
             if tamarin_utils::env_gate!("TAM_DBG_STORE_UNIFY") {
@@ -3848,8 +3918,10 @@ impl MaudeHandle {
     }
 
     /// Whether the unify check accepts `composed` as a complete family of
-    /// unifiers of `eqs`, with the proved unifier's family `whole` as its
-    /// hints.
+    /// unifiers of `eqs`: `verdict`, its verdict from the run of the total
+    /// unifier that listed `whole` ([`Self::proved_family_checking`]),
+    /// where it ran there, else the check asked now, with the proved
+    /// unifier's family `whole` as its hints.
     ///
     /// `composed` is what the store's answer means. The store applies the
     /// free unifier `free` literally and keeps each unifier `u` of the
@@ -3868,24 +3940,36 @@ impl MaudeHandle {
         eqs: &[Equal<LNTerm>],
         composed: &crate::lean_unification::Substitutions,
         whole: &crate::lean_unification::Substitutions,
+        verdict: Option<bool>,
     ) -> Result<bool, MaudeError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction, Error, UnifyCheck};
-        let Some(theory) = self.native_theory() else {
-            return Ok(false);
+        let checked = match verdict {
+            Some(accepted) => Ok(accepted),
+            None => {
+                let Some(theory) = self.native_theory() else {
+                    return Ok(false);
+                };
+                let rows = match unpack_conjunction(theory, eqs).map_err(|e| self.lean_error(e))? {
+                    Conjunction::Rows(rows) => rows,
+                    Conjunction::Clash | Conjunction::Unsupported => return Ok(false),
+                };
+                self.check_unifiers(theory, &rows, composed, whole)
+                    .map(|checked| {
+                        matches!(
+                            checked,
+                            Ok((proposal, UnifyCheck::Accepted, _)) if proposal.family() == composed
+                        )
+                    })
+            }
         };
-        let rows = match unpack_conjunction(theory, eqs).map_err(|e| self.lean_error(e))? {
-            Conjunction::Rows(rows) => rows,
-            Conjunction::Clash | Conjunction::Unsupported => return Ok(false),
-        };
-        let checked = self.check_unifiers(theory, &rows, composed, whole);
         #[cfg(test)]
         let checked = match self.reference.split_fault {
             Some(SplitFault::Check(error)) => Err(error),
             _ => checked,
         };
         match checked {
-            Ok(Ok((proposal, UnifyCheck::Accepted, _))) => Ok(proposal.family() == composed),
-            Ok(_) | Err(Error::SearchBudget { .. }) => Ok(false),
+            Ok(accepted) => Ok(accepted),
+            Err(Error::SearchBudget { .. }) => Ok(false),
             Err(error) => Err(self.lean_error(error)),
         }
     }
@@ -3957,7 +4041,23 @@ impl MaudeHandle {
         eqs: &[Equal<LNTerm>],
         certify: bool,
     ) -> Result<(crate::lean_unification::Substitutions, Origin), MaudeError> {
+        let (answers, origin, _) = self.proved_family_checking(eqs, certify, None)?;
+        Ok((answers, origin))
+    }
+
+    /// [`Self::proved_family`], and with `check` a family the caller proposes
+    /// for `eqs`, the unify check's verdict on it from the same run of the
+    /// total unifier ([`Self::unify_checked`]): whether it accepted `check`.
+    /// The verdict is `None` where the check did not run with the unifier.
+    #[cfg(feature = "lean-unification")]
+    fn proved_family_checking(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        certify: bool,
+        check: Option<&crate::lean_unification::Substitutions>,
+    ) -> Result<(crate::lean_unification::Substitutions, Origin, Option<bool>), MaudeError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction};
+        let mut verdict = None;
         let provenance = &self.caches.provenance;
         let origin = if crate::lean_unification::is_single_export(eqs) {
             Origin::Proved
@@ -3973,15 +4073,28 @@ impl MaudeHandle {
             Conjunction::Clash => Vec::new(),
             Conjunction::Unsupported => return Err(unsupported()),
             Conjunction::Rows(rows) => {
-                let (family, reused) = crate::lean_unification::total_unify(
-                    theory,
-                    &rows,
-                    self.shared_replies(),
-                    self.reference.search_work,
-                )
-                .map_err(|e| self.lean_error(e))?;
-                stored = reused;
-                let family = family.ok_or_else(unsupported)?;
+                let checked = match check {
+                    Some(check) => self.unify_checked(theory, &rows, check)?,
+                    None => None,
+                };
+                let family = match checked {
+                    Some((family, accepted, reused)) => {
+                        verdict = accepted;
+                        stored = reused;
+                        family
+                    }
+                    None => {
+                        let (family, reused) = crate::lean_unification::total_unify(
+                            theory,
+                            &rows,
+                            self.shared_replies(),
+                            self.reference.search_work,
+                        )
+                        .map_err(|e| self.lean_error(e))?;
+                        stored = reused;
+                        family.ok_or_else(unsupported)?
+                    }
+                };
                 // For a request the Maude backend's free unifier solves
                 // alone, the algebra library proposes the names that
                 // backend composes itself.
@@ -4043,7 +4156,46 @@ impl MaudeHandle {
             self.caches.stats.lean_unify.fetch_add(1, Ordering::Relaxed);
             provenance.record(Asked::Unify, origin);
         }
-        Ok((answers, origin))
+        Ok((answers, origin, verdict))
+    }
+
+    /// The total unifier's family for `request`, a conjunction of algebraic
+    /// terms, with the unify check's verdict on `family`, a family proposed
+    /// for it, from one run of the unifier (the contract export
+    /// `tamarin_theory_unify_checked`, whose reply is the replies of
+    /// `tamarin_theory_unify_check` and `tamarin_theory_unify`:
+    /// `theoryUnifyChecked_eq`), and whether the unifier's reply was stored.
+    /// The verdict is whether the check accepted the rows sent, which read
+    /// back to `family`. It is `None` where the reply was stored, so the
+    /// unifier did not run. `None` where `family` cannot be written for the
+    /// check, has more rows than it takes, or the call runs out of the
+    /// check's work bound ([`Self::unify_check_work`]): the unifier then
+    /// answers alone.
+    #[cfg(feature = "lean-unification")]
+    fn unify_checked(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        request: &[Equal<LNTerm>],
+        family: &crate::lean_unification::Substitutions,
+    ) -> Result<Option<(crate::lean_unification::Unifiers, Option<bool>, bool)>, MaudeError> {
+        use crate::lean_unification::{Error, UnifyCheck};
+        let Some(proposal) = crate::lean_unification::propose_unifiers(theory, request, family)
+            .map_err(|e| self.lean_error(e))?
+        else {
+            return Ok(None);
+        };
+        if proposal.row_count() > crate::lean_unification::UNIFY_CHECK_ROWS {
+            return Ok(None);
+        }
+        match proposal.unify_checked(self.shared_replies(), self.unify_check_work()) {
+            Ok((unifiers, verdict, reused)) => {
+                let accepted = verdict
+                    .map(|verdict| verdict == UnifyCheck::Accepted && proposal.family() == family);
+                Ok(Some((unifiers, accepted, reused)))
+            }
+            Err(Error::SearchBudget { .. }) => Ok(None),
+            Err(error) => Err(self.lean_error(error)),
+        }
     }
 
     /// The family read through the tables of the naming export for the

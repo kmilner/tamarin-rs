@@ -92,6 +92,16 @@ impl UnifyReplies {
         )
     }
 
+    /// The stored reply of the total unifier to the request `words`.
+    pub(super) fn family(&self, words: &[u64]) -> Option<std::sync::Arc<[u64]>> {
+        self.families.lock().unwrap().get(words).cloned()
+    }
+
+    /// Keep the reply of the total unifier to the request `words`.
+    pub(super) fn store_family(&self, words: Box<[u64]>, reply: std::sync::Arc<[u64]>) {
+        self.families.lock().unwrap().insert(words, reply);
+    }
+
     /// The stored verdict of the check on `words`.
     pub(super) fn check(&self, words: &[u64]) -> Option<super::unify_check::UnifyCheck> {
         self.checks.lock().unwrap().get(words).copied()
@@ -114,7 +124,7 @@ impl UnifyReplies {
 /// The reply is the status row `[1]` and then, for each member, an empty row
 /// and the rows of its bindings. A member therefore shows as a row after the
 /// status row, and the empty family as the status row alone.
-fn family_has_member(reply: &[u64]) -> Option<bool> {
+pub(super) fn family_has_member(reply: &[u64]) -> Option<bool> {
     let mut rows = rows_of(reply);
     if rows.next()?? != [1] {
         return None;
@@ -414,6 +424,12 @@ pub(crate) struct Unifiers {
 }
 
 impl Unifiers {
+    /// The family of the reply `reply` of the total unifier to `packet`.
+    pub(super) fn of_reply(packet: Packet, reply: std::sync::Arc<[u64]>) -> Result<Self, Error> {
+        let nat = packet.theory()?.nat();
+        Ok(Self { packet, reply, nat })
+    }
+
     /// The family, read through the tables of the naming export.
     ///
     /// Without `targets` every range variable is called `x` and numbered
@@ -953,6 +969,18 @@ pub(crate) fn unify(
     else {
         return Ok((None, false));
     };
+    let (family, reused) = unify_packet(packet, replies, work)?;
+    Ok((Some(family), reused))
+}
+
+/// [`unify`] on the request's packet.
+pub(super) fn unify_packet(
+    packet: Packet,
+    replies: Option<&UnifyReplies>,
+    work: u64,
+) -> Result<(Unifiers, bool), Error> {
+    let theory = packet.theory()?;
+    let nat = theory.nat();
     let request = match replies {
         Some(memo) => Some((memo, packet.request_words()?)),
         None => None,
@@ -960,12 +988,8 @@ pub(crate) fn unify(
     if let Some((memo, words)) = &request {
         let stored = memo.families.lock().unwrap().get(words).cloned();
         if let Some(reply) = stored {
-            let family = Unifiers {
-                packet,
-                reply,
-                nat: theory.nat(),
-            };
-            return Ok((Some(family), true));
+            let family = Unifiers { packet, reply, nat };
+            return Ok((family, true));
         }
     }
     initialize()?;
@@ -1000,12 +1024,8 @@ pub(crate) fn unify(
     if let Some((memo, words)) = request {
         memo.families.lock().unwrap().insert(words, reply.clone());
     }
-    let family = Unifiers {
-        packet,
-        reply,
-        nat: theory.nat(),
-    };
-    Ok((Some(family), false))
+    let family = Unifiers { packet, reply, nat };
+    Ok((family, false))
 }
 
 /// Decide whether [`unify`] would return a unifier, without listing the

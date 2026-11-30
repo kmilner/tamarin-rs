@@ -368,3 +368,77 @@ fn the_check_stops_when_cancelled_and_at_its_work_bound() {
     );
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// The family of a combined call, read as [`total`] reads it.
+fn read(family: Unifiers) -> Substitutions {
+    let mut family = family.named(None, None).unwrap();
+    for member in &mut family {
+        member.sort_unstable_by_key(|(v, _)| *v);
+    }
+    family
+}
+
+/// The combined call (`tamarin_theory_unify_checked`) answers with the total
+/// unifier's family and the verdict the check gives on its own, keeps both
+/// in the store, and answers a repeat with the stored family and no verdict.
+#[test]
+fn the_combined_call_answers_as_the_unifier_and_the_check_do() {
+    let theory = theory(&xor_maude_sig());
+    let eqs = sums();
+    let proved = total(&theory, &eqs);
+    let reversed: Substitutions = proved.iter().rev().cloned().collect();
+    let first: Substitutions = proved[..1].to_vec();
+    let mut broken = proved.clone();
+    let image = broken[1][2].1.clone();
+    broken[1][3].1 = image;
+    for family in [&proved, &reversed, &first, &broken] {
+        let proposal = propose(&theory, &eqs, family).unwrap().unwrap();
+        let (unifiers, checked, reused) = proposal.unify_checked(None, 0).unwrap();
+        assert_eq!(read(unifiers), proved, "{family:?}");
+        assert_eq!(checked, Some(verdict(&theory, &eqs, family)), "{family:?}");
+        assert!(!reused);
+    }
+    let replies = UnifyReplies::default();
+    let proposal = propose(&theory, &eqs, &first).unwrap().unwrap();
+    let (unifiers, checked, reused) = proposal.unify_checked(Some(&replies), 0).unwrap();
+    let refused = UnifyCheck::Refused {
+        reason: 4,
+        member: 1,
+    };
+    assert_eq!(
+        (read(unifiers), checked, reused),
+        (proved.clone(), Some(refused), false)
+    );
+    // Both replies are stored: the unifier's for the request, the verdict for
+    // the request and the rows.
+    let (stored, reused) =
+        crate::lean_unification::total_unify(&theory, &eqs, Some(&replies), 0).unwrap();
+    assert!(reused);
+    assert_eq!(read(stored.unwrap()), proved);
+    assert_eq!(
+        proposal.check(&[], Some(&replies), 0).unwrap(),
+        (refused, true)
+    );
+    let (unifiers, checked, reused) = proposal.unify_checked(Some(&replies), 0).unwrap();
+    assert_eq!((read(unifiers), checked, reused), (proved, None, true));
+}
+
+/// The combined call stops at its work bound like the check.
+#[test]
+fn the_combined_call_stops_at_its_work_bound() {
+    let theory = theory(&nat_maude_sig());
+    let eqs = wide_sums();
+    let proposal = propose(&theory, &eqs, &Vec::new()).unwrap().unwrap();
+    let started = Instant::now();
+    let result = proposal
+        .unify_checked(None, 1 << 20)
+        .map(|(_, checked, _)| checked);
+    assert_eq!(
+        result,
+        Err(Error::SearchBudget {
+            operation: "unifier check",
+            work: 1 << 20
+        })
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
