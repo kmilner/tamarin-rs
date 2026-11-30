@@ -199,9 +199,10 @@ not proved:
     A request with a natural-number sum that the free unifier cannot sort
     goes to the backend whole. On proved-only the free unifier only
     proposes: the handle answers the whole request with the proved total
-    unifier's family, and the store keeps the free unifier and the
-    handle's unifiers of the equations it leaves only where their
-    compositions are that family or the unify check accepts them
+    unifier's family, and the store keeps the free unifier and unifiers
+    of the equations it leaves (the family native lists for them, else the
+    handle's answer to them) only where their compositions are that family
+    or the unify check accepts them
     (`MaudeHandle::certified_unify_split`), and the proved family whole
     otherwise, also where the proposal fails or the request has such a
     natural-number sum. What stays trusted there is the reading of that

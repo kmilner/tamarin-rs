@@ -413,6 +413,10 @@ struct StoreSplitStats {
     checked: AtomicU64,
     whole: AtomicU64,
     failed: AtomicU64,
+    /// Of `equal` and `checked`, the splits whose unifiers of the equations
+    /// left are the family native lists for them, proposed without the
+    /// handle's own answer to those equations.
+    proposed: AtomicU64,
     nanos_whole: AtomicU64,
     nanos_split: AtomicU64,
     nanos_memo: AtomicU64,
@@ -823,10 +827,11 @@ impl Drop for SharedMaudeCaches {
             {
                 let ms = |n: &AtomicU64| count(n) as f64 / 1e6;
                 eprintln!(
-                    "[STORE_UNIFY] memo={} none={} equal={} checked={} whole={} failed={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
+                    "[STORE_UNIFY] memo={} none={} equal={} proposed={} checked={} whole={} failed={} ms_whole={:.1} ms_split={:.1} ms_memo={:.1}",
                     count(&t.memo),
                     count(&t.none),
                     count(&t.equal),
+                    count(&t.proposed),
                     count(&t.checked),
                     count(&t.whole),
                     count(&t.failed),
@@ -3761,10 +3766,11 @@ impl MaudeHandle {
         }))
     }
 
-    /// The split of `eqs` the store's free unifier proposes, with the
-    /// handle's unifiers of the equations it leaves, where its compositions
-    /// are `whole`, the proved unifier's nonempty family for `eqs`, or the
-    /// unify check accepts them as a family of unifiers of `eqs`. Not asked
+    /// The split of `eqs` the store's free unifier proposes, with unifiers
+    /// of the equations it leaves (the family native lists for them, else
+    /// the handle's), where its compositions are `whole`, the proved
+    /// unifier's nonempty family for `eqs`, or the unify check accepts them
+    /// as a family of unifiers of `eqs`. Not asked
     /// where `eqs` has an open natural sum the free unifier cannot sort
     /// ([`has_kind_sum`]), as the Maude backend does not ask it. An error is
     /// the caller's to absorb ([`Self::fresh_unify_split`]).
@@ -3786,6 +3792,35 @@ impl MaudeHandle {
             #[cfg(test)]
             if let Some(SplitFault::Residual(error)) = self.reference.split_fault {
                 return Err(self.lean_error(error));
+            }
+            // The family native lists for the equations left is proposed
+            // first. Proved-only's own answer to them is that family wherever
+            // the unify check accepts it, so with it the split composes as it
+            // would with that answer; where its compositions are `whole`, or
+            // the check accepts them for `eqs`, the split stands for the
+            // proved family, and the equations left need not be unified and
+            // checked on their own.
+            if let Some(theory) = self.native_theory()
+                && let Some(native) = self.native_unifiers(theory, &residual)?
+            {
+                let composed = compose_residual_arms(native.clone(), &free);
+                let stats = &self.caches.stats.store_split;
+                let counter = if composed == *whole {
+                    Some(&stats.equal)
+                } else if self.split_accepted(eqs, &composed, whole)? {
+                    Some(&stats.checked)
+                } else {
+                    None
+                };
+                if let Some(counter) = counter {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    stats.proposed.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Some(UnifySplit {
+                        free,
+                        residual,
+                        unifiers: native,
+                    }));
+                }
             }
             let unifiers = self.unify(&residual)?;
             let composed = compose_residual_arms(unifiers.clone(), &free);

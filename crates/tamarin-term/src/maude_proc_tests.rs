@@ -2910,6 +2910,11 @@ mod certified_unifiers {
         );
         assert_ne!(split.unifiers, proved(&eqs));
         assert_eq!(store(&h), [1, 1, 1, 1, 0]);
+        // Native's unifiers of the equations left were proposed and
+        // accepted without the handle's own answer to them.
+        let proposed = &h.caches.stats.store_split.proposed;
+        assert_eq!(proposed.load(Ordering::Relaxed), 1);
+        assert!(h.caches.proved_unify.lock().unwrap().answers.is_empty());
         h.check_backend_status().unwrap();
     }
 

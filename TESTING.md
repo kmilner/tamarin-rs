@@ -1574,12 +1574,18 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   unifier settles a unification alone or splits it, and only the AC and C
   equations it leaves reach the backend. On proved-only it only proposes
   (`MaudeHandle::certified_unify_split`): the whole request goes to the
-  proved total unifier, and the store keeps the free unifier and the
-  handle's unifiers of the equations it leaves (the form in which it keeps
-  every answer) only where their compositions, as `composeVFresh` composes
-  them, are the proved family member for member or the unify check above
-  accepts them; otherwise it keeps the proved family whole, under an empty
-  free unifier. What the check is sent is what the store's answer means:
+  proved total unifier, and the store keeps the free unifier and unifiers
+  of the equations it leaves (the form in which it keeps every answer) only
+  where their compositions, as `composeVFresh` composes them, are the
+  proved family member for member or the unify check above accepts them;
+  otherwise it keeps the proved family whole, under an empty free unifier.
+  The unifiers of the equations left are first the family native lists for
+  them, only proposed, which is the handle's own answer to them wherever
+  the check accepts it; where its compositions are neither the proved
+  family nor accepted, the handle answers those equations and its
+  unifiers are tried in the same way. So the equations left are not
+  unified and checked on their own where native's family already stands
+  for the proved one. What the check is sent is what the store's answer means:
   the store applies the free unifier as it stands and reads the unifiers of
   the rest as fresh substitutions, and a composition read as a fresh
   substitution is that answer with each range variable of the free unifier
@@ -1589,7 +1595,8 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   the equations as sent. `[STORE_UNIFY]` in `TAM_MAUDE_CACHE_STATS=1`
   counts the store's requests answered from that memo (`memo=`), with no
   unifier (`none=`), as a split equal to the proved family (`equal=`) or
-  accepted by the check (`checked=`), and kept whole (`whole=`, of which
+  accepted by the check (`checked=`), of those two the splits with native's
+  unifiers of the equations left (`proposed=`), and kept whole (`whole=`, of which
   `failed=` because the proposal failed with an error after the proved
   family was in hand: that error is not latched for the session, and a
   cancellation stays a cancellation), and the milliseconds spent on each
