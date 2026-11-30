@@ -493,6 +493,10 @@ fn run_test(args: &Args) -> Result<i32, RunError> {
 /// `writeRules` does (see the tail of the body).  Both blocks and the stdout
 /// dump are byte-identical to the oracle's — 5811 / 10426 / 16238 bytes.
 fn run_variants(args: &Args) -> Result<i32, RunError> {
+    // The pair tests that minimise the intruder rules run on the pool on a
+    // backend that answers in this process, and the unifier's recursion
+    // needs the pool's large stacks.
+    init_rayon_pool(args);
     let maude_path = maude_invocation_path(args);
     // HS `Main.Mode.Intruder.run` runs `ensureMaude` BEFORE it starts either
     // handle (Intruder.hs), so the tool block — stderr only, the rule dump

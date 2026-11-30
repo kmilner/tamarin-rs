@@ -708,6 +708,17 @@ fn minimize_intruder_rules(
     // On proved-only no pair is rejected because its terms cannot unify:
     // the check asks the backend's unifier instead.
     let settle = maude.backend().may_settle_unification_in_rust();
+    let tests: Vec<PairTests> = (0..n * n)
+        .map(|k| {
+            let (i, j) = (k / n, k % n);
+            PairTests {
+                duplicate: i != j && fps[i].may_be_duplicate(&fps[j], settle),
+                subset: i != j && !diff && fps[i].may_be_subset(&fps[j], settle),
+            }
+        })
+        .collect();
+    let rules = std::sync::Arc::new(rules);
+    let mut ahead = pair_tests_ahead(maude, &rules, &tests)?;
     let mut kept: Vec<bool> = vec![false; n];
     for i in 0..n {
         let r_i = &rules[i];
@@ -725,11 +736,25 @@ fn minimize_intruder_rules(
                 continue;
             }
             let r_j = &rules[j];
-            if (fps[i].may_be_duplicate(&fps[j], settle)
-                && equal_duplicate_rule_up_to_renaming(maude, r_i, r_j)?)
-                || (!diff
-                    && fps[i].may_be_subset(&fps[j], settle)
-                    && equal_subset_rule_up_to_renaming(maude, r_i, r_j)?)
+            let test = &tests[i * n + j];
+            // A test answered ahead is the answer this call would compute.
+            let (duplicate_ahead, subset_ahead) = match ahead.as_mut() {
+                Some(ahead) => {
+                    let answers = &mut ahead[i * n + j];
+                    (answers.0.take(), answers.1.take())
+                }
+                None => (None, None),
+            };
+            if (test.duplicate
+                && match duplicate_ahead {
+                    Some(answer) => answer,
+                    None => equal_duplicate_rule_up_to_renaming(maude, r_i, r_j)?,
+                })
+                || (test.subset
+                    && match subset_ahead {
+                        Some(answer) => answer,
+                        None => equal_subset_rule_up_to_renaming(maude, r_i, r_j)?,
+                    })
             {
                 dropped = true;
                 break;
@@ -737,12 +762,94 @@ fn minimize_intruder_rules(
         }
         kept[i] = !dropped;
     }
+    let rules = std::sync::Arc::try_unwrap(rules).unwrap_or_else(|shared| (*shared).clone());
     Ok(rules
         .into_iter()
         .zip(kept)
         .filter(|(r, keep)| *keep && !is_double_premise_rule(r))
         .map(|(r, _)| r)
         .collect())
+}
+
+/// Which of the two tests of `minimize_intruder_rules` can answer true for
+/// an ordered pair of rules, by their fingerprints.
+struct PairTests {
+    duplicate: bool,
+    subset: bool,
+}
+
+/// The answers of the pair tests of `minimize_intruder_rules`, computed in
+/// parallel before its walk, at `i * n + j` for the pair `(i, j)`: of
+/// [`equal_duplicate_rule_up_to_renaming`], and of
+/// [`equal_subset_rule_up_to_renaming`] unless the first answered true.
+/// `None` where nothing was computed ahead, or the computation failed.
+///
+/// Each answer is a function of the two rules and the session alone: the
+/// tests ask the backend for unifiers, which do not depend on what was asked
+/// before, and allocate no session variables. So an answer computed here is
+/// the one the walk would compute, and the walk takes it in place of the
+/// call. Which tests the walk makes, and in which order, does not change.
+/// A test that fails here runs again in the walk, where its error is
+/// reported as before: it runs as a job of its own
+/// ([`tamarin_utils::cancellation::CancellationScope::job`]), which holds any
+/// failure of the session that a backend call records, and the failure is
+/// dropped with the job.
+///
+/// Only on a backend that answers in this process, and with more than one
+/// worker: on the Maude backend the tests would take turns on its process.
+/// Tests the walk never makes are computed too (the peers after the one
+/// that drops a rule, and those of a dropped peer); that costs processor
+/// time, not time to the answer.
+#[allow(clippy::type_complexity)]
+fn pair_tests_ahead(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    rules: &std::sync::Arc<Vec<IntrRuleAC>>,
+    tests: &[PairTests],
+) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, tamarin_term::maude_proc::MaudeError> {
+    use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope};
+    if maude.backend().uses_maude() || rayon::current_num_threads() < 2 {
+        return Ok(None);
+    }
+    let n = rules.len();
+    let pairs: Vec<(usize, bool, bool)> = tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| test.duplicate || test.subset)
+        .map(|(k, test)| (k, test.duplicate, test.subset))
+        .collect();
+    if pairs.len() < 2 {
+        return Ok(None);
+    }
+    let handle = maude.clone();
+    let shared = rules.clone();
+    let answers =
+        tamarin_utils::parallel::map_independent(pairs, move |(k, duplicate, subset)| {
+            let (r1, r2) = (&shared[k / n], &shared[k % n]);
+            let job = CancellationScope::job(cancellation::current());
+            let _guard = CancellationGuard::new(Some(job.token()));
+            let (tested, duplicate) = (
+                duplicate,
+                duplicate
+                    .then(|| equal_duplicate_rule_up_to_renaming(&handle, r1, r2).ok())
+                    .flatten(),
+            );
+            // The walk asks for the subset test only after a duplicate test
+            // that answered false, or none.
+            let subset = (subset && (!tested || duplicate == Some(false)))
+                .then(|| equal_subset_rule_up_to_renaming(&handle, r1, r2).ok())
+                .flatten();
+            // An answer computed after a failure the job holds may rest on a
+            // placeholder.
+            if job.token().failure().is_some() {
+                return (k, None, None);
+            }
+            (k, duplicate, subset)
+        })?;
+    let mut table = vec![(None, None); n * n];
+    for (k, duplicate, subset) in answers {
+        table[k] = (duplicate, subset);
+    }
+    Ok(Some(table))
 }
 
 /// `isDoublePremiseRule` (IntruderRules.hs).
