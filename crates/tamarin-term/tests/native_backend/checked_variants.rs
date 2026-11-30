@@ -156,7 +156,7 @@ fn user_equations_followed_by_pairing_compute_both_open_variants() {
 fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     use tamarin_term::builtin::{exp, inv};
     use tamarin_term::lean_unification::{
-        reduction_for_convergent_theory, variants_for_convergent_theory,
+        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
     };
     use tamarin_term::maude_sig::dh_maude_sig;
 

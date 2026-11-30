@@ -146,7 +146,7 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::{fst, pair, pk, sdec, senc, sign, true_const, verify};
     use crate::lean_unification::{
-        reduction_for_convergent_theory, variants_for_convergent_theory,
+        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
     };
     use crate::lterm::pub_term;
     use crate::maude_proc::MaudeHandle;

@@ -20,13 +20,13 @@ mod components;
 mod theory;
 pub(crate) use theory::Theory;
 mod whole;
+pub use whole::variants_for_convergent_theory;
 pub(crate) use whole::{
     kind_level, maude_unify, maude_variants, module_equations, propose_unifiers,
     proved_maude_variants, total_unify, total_unify_exists, unpack_conjunction, Conjunction,
     FamilyCheck, GaveUp, Normality, PortReply, Proposal, Reduced, ReductionTable, Unifiers,
     UnifyCheck, UnifyReplies, VariantsReply, FOLD_WORK_LIMIT, UNIFY_CHECK_ROWS,
 };
-pub use whole::{reduction_for_convergent_theory, variants_for_convergent_theory};
 mod constructor_variants;
 pub(crate) use constructor_variants::RuleTable;
 mod ac_bag_match;
@@ -52,44 +52,58 @@ use crate::rewriting::Equal;
 use crate::term::{f_app_ac, Term};
 use crate::vterm::Lit;
 
-/// Run ordinary order-sorted unification modulo declared commutative and AC
-/// attributes on the original conjunction. Rewrite equations are ignored.
-/// All returned bindings in one arm share its fresh-variable scope.
-pub fn unify_modulo_attributes(
-    sig: &crate::maude_sig::MaudeSig,
-    equations: &[Equal<LNTerm>],
-) -> Result<Outcome, Error> {
-    let Some(theory) = Theory::new(sig) else {
-        return Ok(Outcome::Unsupported);
-    };
-    let theory = Arc::new(theory);
-    unpack_conjunction(&theory, equations)?.solve(|rows| {
-        match whole::total_unify(&theory, rows, None, 0)?.0 {
-            Some(family) => family.named(None, None).map(Outcome::Complete),
+/// Entry points that only tests call: the unifier, the matcher and the
+/// reducer without a session. They are not a supported API; a session
+/// answers through `MaudeHandle`.
+#[doc(hidden)]
+pub mod test_support {
+    use std::sync::Arc;
+
+    use super::{match_in, unpack_conjunction, whole, Error, Outcome, Theory};
+    use crate::lterm::{LNTerm, LVar};
+    use crate::rewriting::Equal;
+
+    pub use super::whole::reduction_for_convergent_theory;
+
+    /// Run ordinary order-sorted unification modulo declared commutative and AC
+    /// attributes on the original conjunction. Rewrite equations are ignored.
+    /// All returned bindings in one arm share its fresh-variable scope.
+    pub fn unify_modulo_attributes(
+        sig: &crate::maude_sig::MaudeSig,
+        equations: &[Equal<LNTerm>],
+    ) -> Result<Outcome, Error> {
+        let Some(theory) = Theory::new(sig) else {
+            return Ok(Outcome::Unsupported);
+        };
+        let theory = Arc::new(theory);
+        unpack_conjunction(&theory, equations)?.solve(|rows| {
+            match whole::total_unify(&theory, rows, None, 0)?.0 {
+                Some(family) => family.named(None, None).map(Outcome::Complete),
+                None => Ok(Outcome::Unsupported),
+            }
+        })
+    }
+
+    /// Match all patterns modulo the signature's declared commutative and AC attributes.
+    /// Each row has its pattern on the left and its subject on the right. Only pattern
+    /// variables selected by `bindable` may be assigned. Subject variables keep their
+    /// original identities, including when they also occur in the pattern.
+    ///
+    /// An answer contains a binding for every selected pattern variable, including
+    /// identity bindings. The family can contain duplicates and its order is unspecified.
+    pub fn match_modulo_attributes(
+        sig: &crate::maude_sig::MaudeSig,
+        patterns_and_subjects: &[Equal<LNTerm>],
+        bindable: impl Fn(&LVar) -> bool,
+    ) -> Result<Outcome, Error> {
+        match Theory::new(sig) {
+            Some(theory) => match_in(&Arc::new(theory), patterns_and_subjects, bindable, None),
             None => Ok(Outcome::Unsupported),
         }
-    })
-}
-
-/// Match all patterns modulo the signature's declared commutative and AC attributes.
-/// Each row has its pattern on the left and its subject on the right. Only pattern
-/// variables selected by `bindable` may be assigned. Subject variables keep their
-/// original identities, including when they also occur in the pattern.
-///
-/// An answer contains a binding for every selected pattern variable, including
-/// identity bindings. The family can contain duplicates and its order is unspecified.
-pub fn match_modulo_attributes(
-    sig: &crate::maude_sig::MaudeSig,
-    patterns_and_subjects: &[Equal<LNTerm>],
-    bindable: impl Fn(&LVar) -> bool,
-) -> Result<Outcome, Error> {
-    match Theory::new(sig) {
-        Some(theory) => match_in(&Arc::new(theory), patterns_and_subjects, bindable, None),
-        None => Ok(Outcome::Unsupported),
     }
 }
 
-/// [`match_modulo_attributes`] over the description of the signature, with
+/// [`test_support::match_modulo_attributes`] over the description of the signature, with
 /// the replies of the export kept in `replies` where given.
 pub(crate) fn match_in(
     theory: &Arc<Theory>,

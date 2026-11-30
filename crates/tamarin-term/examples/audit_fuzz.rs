@@ -36,8 +36,8 @@
 //! variables) lives in `crates/tamarin-theory/examples/audit_eqstore_fuzz.rs`.
 //!
 //! The reference configurations are selected by the environment at handle creation, so the
-//! driver sets TAM_RS_NATIVE_REFERENCE / TAM_RS_NATIVE_REFERENCE_VARIANTS on its workers; for
-//! `one`/`directed` set them yourself to match `--cfg`.
+//! driver sets TAM_RS_NATIVE_REFERENCE on its workers; for `one`/`directed` set it yourself to
+//! match `--cfg`.
 #![allow(clippy::all, clippy::disallowed_macros, dead_code)]
 
 #[cfg(not(feature = "lean-unification"))]
@@ -2057,21 +2057,17 @@ pub(crate) mod imp {
         fn env(self) -> Vec<(&'static str, &'static str)> {
             match self {
                 Cfg::Reference => vec![("TAM_RS_NATIVE_REFERENCE", "1")],
-                Cfg::RefVar => vec![("TAM_RS_NATIVE_REFERENCE_VARIANTS", "1")],
+                Cfg::RefVar => vec![("TAM_RS_NATIVE_REFERENCE", "variants")],
                 _ => vec![],
             }
         }
         fn check_env(self) {
-            let r = std::env::var("TAM_RS_NATIVE_REFERENCE").ok().as_deref() == Some("1");
-            let rv = std::env::var("TAM_RS_NATIVE_REFERENCE_VARIANTS")
-                .ok()
-                .as_deref()
-                == Some("1");
-            let want = (self == Cfg::Reference, self == Cfg::RefVar);
+            let value = std::env::var("TAM_RS_NATIVE_REFERENCE").ok();
+            let want = self.env().first().map(|(_, v)| *v);
             assert_eq!(
-                (r, rv),
+                value.as_deref(),
                 want,
-                "environment does not match --cfg {}: set/unset TAM_RS_NATIVE_REFERENCE[_VARIANTS]",
+                "environment does not match --cfg {}: set/unset TAM_RS_NATIVE_REFERENCE",
                 self.name()
             );
         }
@@ -3651,12 +3647,7 @@ pub(crate) mod imp {
             if let Some(d) = deadline {
                 c.args(["--deadline", &d.to_string()]);
             }
-            for k in [
-                "TAM_RS_NATIVE_REFERENCE",
-                "TAM_RS_NATIVE_REFERENCE_VARIANTS",
-            ] {
-                c.env_remove(k);
-            }
+            c.env_remove("TAM_RS_NATIVE_REFERENCE");
             for (k, v) in cfg.env() {
                 c.env(k, v);
             }

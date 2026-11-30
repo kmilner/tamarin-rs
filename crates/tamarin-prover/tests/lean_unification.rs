@@ -1083,7 +1083,6 @@ fn prove_fixture(backend: &str, fixture: &str, extra: &[&str]) -> (String, Strin
         .arg(common::fixture(fixture))
         .env_remove("TAM_MAUDE_CACHE_STATS")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
-        .env_remove("TAM_RS_NATIVE_REFERENCE_VARIANTS")
         .env_remove("TAM_RS_VARIANT_CHECK_WORK")
         .env_remove("TAM_RS_VERIFY_REDUCE_NF");
     let output = command.output().expect("run prover");

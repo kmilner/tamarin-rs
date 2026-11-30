@@ -245,7 +245,8 @@ fn packed_unification_uses_one_substitution_across_nested_coordinates() {
 #[test]
 fn packed_shape_clashes_preserve_the_full_query_for_both_operations() {
     use crate::algebra_backend::AlgebraBackend;
-    use crate::lean_unification::{match_modulo_attributes, unify_modulo_attributes, Outcome};
+    use crate::lean_unification::test_support::{match_modulo_attributes, unify_modulo_attributes};
+    use crate::lean_unification::Outcome;
     use crate::maude_proc::MaudeError;
     use crate::maude_sig::pair_maude_sig;
     use crate::term::f_app_list as pack;
@@ -7758,7 +7759,7 @@ mod large_match {
 fn reference_unification_preserves_joint_orientations_and_aliases() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::{emap, fst, pair};
-    use crate::lean_unification::{unify_modulo_attributes, Outcome};
+    use crate::lean_unification::{test_support::unify_modulo_attributes, Outcome};
     use crate::maude_sig::{bp_maude_sig, pair_maude_sig};
     use crate::subst_vfresh::LNSubstVFresh;
     use crate::term::f_app_list;
@@ -7838,7 +7839,7 @@ fn reference_unification_preserves_joint_orientations_and_aliases() {
 fn reference_unifiability_validates_even_reflexive_roots() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::hash;
-    use crate::lean_unification::{unify_modulo_attributes, Outcome};
+    use crate::lean_unification::{test_support::unify_modulo_attributes, Outcome};
     use crate::maude_proc::MaudeError;
     use crate::maude_sig::MaudeSig;
 

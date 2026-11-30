@@ -115,15 +115,16 @@ fn a_term_sent_through_the_matcher_comes_back_as_itself() {
     for (name, sig, queries) in samples() {
         for term in queries.iter().flatten().flat_map(|e| [&e.lhs, &e.rhs]) {
             let query = [Equal::new(Term::Lit(Lit::Var(probe)), term.clone())];
-            let answers =
-                match crate::lean_unification::match_modulo_attributes(&sig, &query, |v| {
-                    *v == probe
-                })
-                .unwrap()
-                {
-                    Outcome::Complete(answers) => answers,
-                    Outcome::Unsupported => panic!("{name}: a term outside the module"),
-                };
+            let answers = match crate::lean_unification::test_support::match_modulo_attributes(
+                &sig,
+                &query,
+                |v| *v == probe,
+            )
+            .unwrap()
+            {
+                Outcome::Complete(answers) => answers,
+                Outcome::Unsupported => panic!("{name}: a term outside the module"),
+            };
             // A term without a sort is no image of the probe.
             if answers.is_empty() {
                 unsorted += 1;

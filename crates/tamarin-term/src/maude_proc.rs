@@ -1179,7 +1179,6 @@ pub const UNCERTIFIED_TABLE: &str =
 /// proved-only answer from the whole-command exports alone, where they
 /// otherwise do more: `1` for all three, `0` for none, or a comma separated
 /// list of `reduce`, `variants` and `unify`.
-/// `TAM_RS_NATIVE_REFERENCE_VARIANTS=1` adds `variants`.
 ///
 /// `reduce` skips the normal-form shortcuts and the memo, and accepts the
 /// convergence premise for an uncertified table. `variants` skips the export
@@ -1464,11 +1463,6 @@ impl Reference {
                     }
                 }
             }
-        }
-        if std::env::var_os("TAM_RS_NATIVE_REFERENCE_VARIANTS").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-        {
-            selected.variants = true;
         }
         if let Some(value) = std::env::var_os(VARIANT_CHECK_WORK) {
             let value = value.to_string_lossy();

@@ -227,7 +227,7 @@ fn first_match_agrees_with_maude_on_shared_identities_and_ambiguous_orientations
 
 #[test]
 fn nested_conjunctions_share_captures_and_preserve_the_scoped_rigid_variable() {
-    use tamarin_term::lean_unification::{match_modulo_attributes, Outcome};
+    use tamarin_term::lean_unification::{test_support::match_modulo_attributes, Outcome};
     use tamarin_term::term::f_app_list;
     let [x, y, p, _] = keys();
     let subject = f_app_list(vec![f_app_list(vec![v(y), v(p)]), v(y)]);

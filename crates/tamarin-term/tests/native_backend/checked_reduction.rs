@@ -50,7 +50,8 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
     let h = theory(sig.clone().refresh());
     let normal = sum(node.clone(), c);
     assert_eq!(
-        tamarin_term::lean_unification::reduction_for_convergent_theory(&sig, &input).unwrap(),
+        tamarin_term::lean_unification::test_support::reduction_for_convergent_theory(&sig, &input)
+            .unwrap(),
         Some(normal.clone())
     );
     assert_eq!(h.reduce(&input).unwrap(), normal);
@@ -60,9 +61,10 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
     // With a second result for the same redex the table is not confluent.
     // Under the premise that it is, the reply is one of the two reducts.
     sig.st_rules.insert(rule(a.clone()));
-    let reduct = tamarin_term::lean_unification::reduction_for_convergent_theory(&sig, &input)
-        .unwrap()
-        .unwrap();
+    let reduct =
+        tamarin_term::lean_unification::test_support::reduction_for_convergent_theory(&sig, &input)
+            .unwrap()
+            .unwrap();
     assert!(reduct == normal || reduct == sum(node, a), "{reduct:?}");
     uncertified(&raw(sig.refresh()));
 }
@@ -70,7 +72,7 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
 #[test]
 fn general_reduction_composes_a_user_equation_with_dh_exponent_cancellation() {
     use tamarin_term::builtin::{exp, fresh_var, inv, msg_var};
-    use tamarin_term::lean_unification::reduction_for_convergent_theory;
+    use tamarin_term::lean_unification::test_support::reduction_for_convergent_theory;
     use tamarin_term::maude_sig::dh_maude_sig;
 
     let round_trip = NoEqSym::new(
@@ -149,7 +151,7 @@ fn certified_mixed_table_retries_reduction_past_the_checked_depth() {
 fn full_table_checks_macro_expansion_at_the_term_boundary() {
     use tamarin_term::builtin::{fst, pair};
     use tamarin_term::lean_unification::{
-        reduction_for_convergent_theory, variants_for_convergent_theory,
+        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
     };
 
     let alias = NoEqSym::new(
@@ -188,7 +190,7 @@ fn full_table_checks_macro_expansion_at_the_term_boundary() {
         // Match the input and reconstructed observation together. The identity
         // arm alone can match a pair input, but cannot project its first child.
         assert!(rows.iter().any(|row| {
-            use tamarin_term::lean_unification::{match_modulo_attributes, Outcome};
+            use tamarin_term::lean_unification::{test_support::match_modulo_attributes, Outcome};
             use tamarin_term::subst::{apply_vterm, Subst};
             let image = apply_vterm(&Subst::from_list(row.clone()), x.clone());
             let value = handle.reduce(&fst(image.clone())).unwrap();

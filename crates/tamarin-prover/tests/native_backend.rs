@@ -45,7 +45,6 @@ impl Fixture {
             .arg("--maude-processes=4")
             .env("PATH", "")
             .env_remove("TAM_RS_NATIVE_REFERENCE")
-            .env_remove("TAM_RS_NATIVE_REFERENCE_VARIANTS")
             .env_remove("TAM_RS_VARIANT_CHECK_WORK")
             .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
@@ -108,11 +107,10 @@ fn reference_proves_mixed_subterm_and_reducible_ground_equations_with_dh() {
 #[test]
 fn user_equation_chain_and_pairing_prove_both_traces_without_maude() {
     let fixture = Fixture::new(include_str!("fixtures/native_user_equations_pairing.spthy"));
-    for (reference, variants) in [("0", "0"), ("0", "1"), ("1", "0")] {
+    for reference in ["0", "variants", "1"] {
         let output = fixture
             .command()
             .env("TAM_RS_NATIVE_REFERENCE", reference)
-            .env("TAM_RS_NATIVE_REFERENCE_VARIANTS", variants)
             .arg("--prove")
             .arg(fixture.dir.join("input.spthy"))
             .output()
