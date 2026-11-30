@@ -2316,6 +2316,28 @@ mod certified_unifiers {
         h.check_backend_status().unwrap();
     }
 
+    /// Where native's family cannot be listed (an export it asks fails),
+    /// the proved unifier's family answers without a check, the request is
+    /// counted as `unavailable`, and the session goes on. A cancellation of
+    /// that export stays a cancellation.
+    #[test]
+    fn an_unavailable_family_falls_back_to_the_proved_unifiers() {
+        use crate::lean_unification::Error;
+        use crate::maude_proc::ProposerFault;
+        let eqs = sums();
+        let alone = proved(&eqs);
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_proposer_fault(Some(ProposerFault::Export(Error::InvalidStatus(7))));
+        assert_eq!(h.unify(&eqs).unwrap(), alone);
+        assert_eq!(counts(&h), [1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(h.provenance().fresh(Command::Unify, Origin::Proved), 1);
+        h.check_backend_status().unwrap();
+        let mut h = start(AlgebraBackend::ProvedOnly);
+        h.set_proposer_fault(Some(ProposerFault::Export(Error::Cancelled)));
+        assert!(matches!(h.unify(&eqs), Err(MaudeError::Cancelled)));
+        assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
     /// A family the check refuses, here native's without its second member
     /// or without any, is not used: the proved unifier's family answers, the
     /// refusal is counted by its reason, and the session goes on.
