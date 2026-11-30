@@ -59,7 +59,25 @@ pub struct UnifyReplies {
     pub(crate) match_hits: std::sync::atomic::AtomicU64,
     /// Lookups of `matches` and `match_exists` that found none.
     pub(crate) match_misses: std::sync::atomic::AtomicU64,
+    /// The replies of the port of Maude's unification algorithm
+    /// (`tamarin_theory_maude_unify`), keyed by [`super::maude_unify::port_key`].
+    ports: std::sync::Mutex<PortReplies>,
+    /// Lookups of `ports` that found a reply.
+    pub(crate) port_hits: std::sync::atomic::AtomicU64,
+    /// Lookups of `ports` that found none.
+    pub(crate) port_misses: std::sync::atomic::AtomicU64,
 }
+
+/// The stored replies of the port and the words they and their keys occupy.
+#[derive(Default)]
+struct PortReplies {
+    replies: FxHashMap<Box<[u64]>, std::sync::Arc<[u64]>>,
+    words: usize,
+}
+
+/// The words of keys and replies [`UnifyReplies`] keeps for the port. A
+/// search that renames its variables apart asks a new request each time.
+const PORT_MEMO_WORDS: usize = 1 << 22;
 
 /// The match requests [`UnifyReplies`] keeps the replies of, of each kind.
 /// A search that renames its variables apart asks a new one each time.
@@ -100,6 +118,40 @@ impl UnifyReplies {
     /// Keep the reply of the total unifier to the request `words`.
     pub(super) fn store_family(&self, words: Box<[u64]>, reply: std::sync::Arc<[u64]>) {
         self.families.lock().unwrap().insert(words, reply);
+    }
+
+    /// The stored reply of the port to the request `key`, counted as a hit
+    /// or a miss.
+    pub(super) fn port_reply(&self, key: &[u64]) -> Option<std::sync::Arc<[u64]>> {
+        use std::sync::atomic::Ordering;
+        let stored = self.ports.lock().unwrap().replies.get(key).cloned();
+        let counter = if stored.is_some() {
+            &self.port_hits
+        } else {
+            &self.port_misses
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        stored
+    }
+
+    /// Keep the reply of the port to the request `key`. The store is emptied
+    /// when it would outgrow [`PORT_MEMO_WORDS`].
+    pub(super) fn store_port_reply(&self, key: Box<[u64]>, reply: std::sync::Arc<[u64]>) {
+        let words = key.len() + reply.len();
+        let mut ports = self.ports.lock().unwrap();
+        if ports.words.saturating_add(words) > PORT_MEMO_WORDS {
+            ports.replies.clear();
+            ports.words = 0;
+        }
+        if ports.replies.insert(key, reply).is_none() {
+            ports.words += words;
+        }
+    }
+
+    /// The stored replies of the port.
+    #[cfg(test)]
+    pub(crate) fn port_replies(&self) -> usize {
+        self.ports.lock().unwrap().replies.len()
     }
 
     /// The stored verdict of the check on `words`.

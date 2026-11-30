@@ -14,7 +14,7 @@
 //! with `#k` as `FreshVar(k, sort)` and every application built as the reply
 //! parser builds it ([`crate::term::f_app`]), so that the Maude backend's own
 //! decoding takes it from there.
-use super::total::{reply_words, rows_of};
+use super::total::{reply_words, rows_of, UnifyReplies};
 use crate::function_symbols::FunSym;
 use crate::lean_unification::LEAN_THREAD;
 use crate::lean_unification::{initialize, sort_word, Error, MatchRows, Theory, Watch, WordSlice};
@@ -26,7 +26,7 @@ use tamarin_algebra_sys::tamarin_lean_theory_maude_unify;
 use tamarin_utils::cancellation;
 
 /// What the port made of a request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PortReply {
     /// Maude's unifiers, in Maude's order, as its reply parses.
     Unifiers(Vec<MSubst>),
@@ -213,16 +213,49 @@ pub(super) fn read_unifiers(
     Ok(unifiers)
 }
 
+/// The key of a request of the port in [`UnifyReplies`]: the fuel, then each
+/// node row behind its length, then the roots of the equations.
+///
+/// The export's reply is a function of its arguments alone (it is a pure
+/// Lean function): the theory's flags, free symbols and AC symbols, the rank
+/// rows, the fuel, the node rows and the roots. The theory and the ranks are
+/// fixed for the session whose replies the store keeps (both are built once
+/// from the module every handle of the session loads), so the key holds the
+/// rest. The variables of a request are the identifiers of the command's
+/// `xN`, and the port names the unifier's own variables from the least
+/// identifier above them, so the fresh names of a reply are a function of
+/// the key too. Two more things end a call: the interrupt watch, which stops
+/// it on cancellation or when it asked more than `work` questions, and the
+/// fuel. A stopped call returns an error ([`Watch::finish`]) and nothing is
+/// kept; a reply that gave up on the fuel, or whose answer did not fit in
+/// words, is a function of the key and is kept like any other.
+pub(super) fn port_key(rows: &Rows, equations: &[u64], fuel: u64) -> Box<[u64]> {
+    let size = rows.nodes.iter().map(|row| row.len() + 1).sum::<usize>();
+    let mut key = Vec::with_capacity(2 + size + equations.len());
+    key.push(fuel);
+    key.push(rows.nodes.len() as u64);
+    for row in &rows.nodes {
+        key.push(row.len() as u64);
+        key.extend_from_slice(row);
+    }
+    key.extend_from_slice(equations);
+    key.into_boxed_slice()
+}
+
 /// Run the port on the equations `sides` of a Maude `unify` command.
 /// `fuel` bounds the port's recursion; `work` bounds the questions of the
 /// call (zero for no bound), past which it is stopped like every other
 /// interruptible export.
+///
+/// With `replies`, a reply is kept under [`port_key`] and read again for a
+/// request with the same key, through the request's own tables.
 pub(crate) fn maude_unify(
     theory: &Theory,
     ranks: &MaudeRanks,
     sides: &[(MTerm, MTerm)],
     fuel: u64,
     work: u64,
+    replies: Option<&UnifyReplies>,
 ) -> Result<PortReply, Error> {
     let mut rows = Rows::default();
     let mut equations = Vec::with_capacity(2 * sides.len());
@@ -235,6 +268,12 @@ pub(crate) fn maude_unify(
         }
     }
     let scope = Scope::of(&rows);
+    let request = replies.map(|memo| (memo, port_key(&rows, &equations, fuel)));
+    if let Some((memo, key)) = &request
+        && let Some(words) = memo.port_reply(key)
+    {
+        return read_reply(theory, &words, &scope);
+    }
     let rank_rows = ranks.rows(theory);
     let rank_slices: Vec<_> = rank_rows.iter().map(|r| WordSlice::new(r)).collect();
     let node_slices: Vec<_> = rows.nodes.iter().map(|r| WordSlice::new(r)).collect();
@@ -262,8 +301,19 @@ pub(crate) fn maude_unify(
         watch.finish()?;
         reply_words(&MatchRows::new(raw)?)
     })?;
-    match rows_of(&words).next() {
-        Some(Some([1])) => Ok(PortReply::Unifiers(read_unifiers(theory, &words, &scope)?)),
+    let reply = read_reply(theory, &words, &scope)?;
+    // Only a reply that was read is kept.
+    if let Some((memo, key)) = request {
+        memo.store_port_reply(key, words.into());
+    }
+    Ok(reply)
+}
+
+/// What the reply `words` of the port says, read through the tables `scope`
+/// of its request.
+fn read_reply(theory: &Theory, words: &[u64], scope: &Scope) -> Result<PortReply, Error> {
+    match rows_of(words).next() {
+        Some(Some([1])) => Ok(PortReply::Unifiers(read_unifiers(theory, words, scope)?)),
         Some(Some([3])) => Ok(PortReply::GaveUp),
         // 0 is a malformed packet, which the rows above never are.
         Some(Some([status])) => Err(Error::InvalidStatus(*status as u8)),
@@ -316,7 +366,7 @@ mod tests {
             xor(vec![var(0, LSort::Fresh), var(1, LSort::Fresh)]),
             xor(vec![var(2, LSort::Msg), var(3, LSort::Msg)]),
         )];
-        let reply = maude_unify(&theory, &ranks, &sides, 1 << 20, 0).expect("the port runs");
+        let reply = maude_unify(&theory, &ranks, &sides, 1 << 20, 0, None).expect("the port runs");
         let binding = |id, s, k| ((s, id), fresh(k));
         let (f, m) = (LSort::Fresh, LSort::Msg);
         assert_eq!(
@@ -342,6 +392,46 @@ mod tests {
             x1:Fresh --> #2:Fresh\nx2:Msg --> #2:Fresh\nx3:Msg --> #1:Fresh\n";
         let parsed = crate::maude_parse::parse_unify_reply_with_sig(printed, &sig).unwrap();
         assert_eq!(reply, PortReply::Unifiers(parsed));
+    }
+
+    /// The store of replies gives a repeated request the reply the port
+    /// gives, keeps a request with other fuel apart, and keeps nothing of a
+    /// call the watch stopped.
+    #[test]
+    fn a_kept_reply_is_the_ports_reply() {
+        use std::sync::atomic::Ordering;
+        let sig = minimal_maude_sig(false).merge(xor_maude_sig()).refresh();
+        let theory = Arc::new(Theory::new(&sig).unwrap());
+        let ranks = MaudeRanks::new(&sig);
+        let sides = [(
+            xor(vec![var(0, LSort::Fresh), var(1, LSort::Fresh)]),
+            xor(vec![var(2, LSort::Msg), var(3, LSort::Msg)]),
+        )];
+        let port = |fuel, work, memo| maude_unify(&theory, &ranks, &sides, fuel, work, memo);
+        let alone = port(1 << 20, 0, None).expect("the port runs");
+        let memo = UnifyReplies::default();
+        let counts = |memo: &UnifyReplies| {
+            (
+                memo.port_hits.load(Ordering::Relaxed),
+                memo.port_misses.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(port(1 << 20, 0, Some(&memo)), Ok(alone.clone()));
+        assert_eq!(counts(&memo), (0, 1));
+        assert_eq!(port(1 << 20, 0, Some(&memo)), Ok(alone.clone()));
+        assert_eq!(counts(&memo), (1, 1));
+        // Fuel is part of the key: the same terms with other fuel are
+        // another request, kept apart from the first.
+        assert_eq!(port(1, 0, Some(&memo)), port(1, 0, None));
+        assert_eq!(counts(&memo), (1, 2));
+        assert_eq!(memo.port_replies(), 2);
+        // A call stopped by its work bound replies nothing and keeps nothing.
+        let stopped = UnifyReplies::default();
+        assert!(matches!(
+            port(1 << 20, 1, Some(&stopped)),
+            Err(Error::SearchBudget { .. })
+        ));
+        assert_eq!(stopped.port_replies(), 0);
     }
 
     /// Applications in an image are built as the reply parser builds them.
@@ -439,7 +529,7 @@ mod tests {
         let list = Term::App(FunSym::List, vec![var(0, LSort::Msg)].into());
         let sides = [(list.clone(), list)];
         assert_eq!(
-            maude_unify(&theory, &ranks, &sides, 1 << 20, 0),
+            maude_unify(&theory, &ranks, &sides, 1 << 20, 0, None),
             Ok(PortReply::Unencodable)
         );
     }

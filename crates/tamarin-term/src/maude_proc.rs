@@ -902,6 +902,11 @@ impl Drop for SharedMaudeCaches {
                 if hits != 0 || misses != 0 {
                     eprintln!("[MATCH_WORDS] hits={hits} misses={misses}");
                 }
+                let hits = count(&self.unify_replies.port_hits);
+                let misses = count(&self.unify_replies.port_misses);
+                if hits != 0 || misses != 0 {
+                    eprintln!("[PORT_WORDS] hits={hits} misses={misses}");
+                }
             }
         }
     }
@@ -4485,6 +4490,7 @@ impl MaudeHandle {
             &sides,
             MAUDE_PORT_FUEL,
             self.reference.search_work,
+            None,
         );
         match reply {
             Ok(PortReply::Unifiers(msubsts)) => {
@@ -4641,6 +4647,12 @@ impl MaudeHandle {
     ///
     /// `None` when the port gave up or a term is outside the theory; the
     /// proved total unifier then answers ([`Self::unify_residuals_with_lean`]).
+    ///
+    /// The port's reply is kept in the session's store of replies by the
+    /// words of the request (`maude_unify`), as the Maude backend keeps
+    /// Maude's reply by the bytes of the command, so a request whose terms
+    /// differ only by a renaming that the command's `xN` numbering undoes is
+    /// answered once.
     #[cfg(feature = "lean-unification")]
     fn unify_residuals_as_maude(
         &self,
@@ -4662,6 +4674,7 @@ impl MaudeHandle {
             &sides,
             MAUDE_PORT_FUEL,
             self.reference.search_work,
+            self.shared_replies(),
         )
         .map_err(|e| self.lean_error(e))?;
         match reply {
