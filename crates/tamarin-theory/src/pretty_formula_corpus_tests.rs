@@ -170,9 +170,11 @@ type Corpus = (PathBuf, Vec<PathBuf>, Vec<FileReport>);
 
 /// A pool whose workers can take the parser's and the Doc builders'
 /// recursion along the input; the web server renders on 64 MiB tokio
-/// threads (run.rs), so they get the same stacks.
+/// threads (run.rs), so they get the same stacks. At most
+/// `tamarin_test_support::MAX_CORPUS_WORKERS` of them.
 fn deep_pool() -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
+        .num_threads(tamarin_test_support::corpus_workers())
         .stack_size(64 * 1024 * 1024)
         .build()
         .expect("rayon pool")
