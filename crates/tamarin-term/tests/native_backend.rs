@@ -3883,7 +3883,8 @@ fn native_reduce_answers_through_the_certified_export_only() {
 /// `f(g(x)) -> x` with `g(a) -> b` is not confluent: `f(g(a))` reaches both
 /// `a` and `f(b)`. The certifier rejects the table, so a raw session reports
 /// the table for every term and a session that supplies the theory premise
-/// records every answer as assumed.
+/// records every reduct as assumed, and every normal-form verdict, which
+/// needs no premise, as proved.
 #[test]
 fn an_uncertified_table_is_reported_or_marked_assumed_never_silently_trusted() {
     use tamarin_term::algebra_provenance::{Command, Origin};
@@ -3943,6 +3944,16 @@ fn an_uncertified_table_is_reported_or_marked_assumed_never_silently_trusted() {
     assert_eq!(theory.reduce(&ambiguous).unwrap(), reduct);
     let seen = theory.provenance();
     assert_eq!(seen.fresh(Command::Reduce, Origin::Proved), 0);
+    assert_eq!(seen.fresh(Command::Reduce, Origin::Assumed), 2);
+    assert_eq!(seen.cached(Command::Reduce, Origin::Assumed), 1);
+    // Whether a term is normal needs no premise: the reply is a proved
+    // irreducible reduct, which is the term itself exactly when the term is
+    // irreducible. Both verdicts count as proved.
+    assert!(!theory.is_normal_form(&ambiguous).unwrap());
+    assert!(!theory.is_normal_form(&decided).unwrap());
+    assert!(theory.is_normal_form(&app(b, vec![])).unwrap());
+    let seen = theory.provenance();
+    assert_eq!(seen.fresh(Command::Reduce, Origin::Proved), 3);
     assert_eq!(seen.fresh(Command::Reduce, Origin::Assumed), 2);
     assert_eq!(seen.cached(Command::Reduce, Origin::Assumed), 1);
     theory.check_backend_status().unwrap();

@@ -356,8 +356,8 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
 /// On proved-only the constraint solver takes no normal-form verdict from
 /// the Rust check `norm::go_nf`: every one is the proved normalizer's reply
 /// compared with the term, on a certified table (Diffie-Hellman) and on one
-/// the certifier does not accept (user equations, where the verdicts rest on
-/// the author's convergence premise). The proofs are native's, which still
+/// the certifier does not accept (user equations, where the verdicts are
+/// proved too, though reducts are not). The proofs are native's, which still
 /// asks `go_nf`.
 #[cfg(feature = "lean-unification")]
 #[test]

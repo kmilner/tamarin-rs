@@ -1100,10 +1100,14 @@ and `proved_only_normal_forms_agree_with_go_nf_without_asking_it`
 
 On native and proved-only a proved certifier examines the session's rewrite
 table. The three built-in tables are certified; a table with user equations
-may not be, and then normalization and variant answers are counted under
+may not be, and then normalizations and variant answers are counted under
 the origin `assumed` (`TAM_MAUDE_CACHE_STATS=1` prints the counts as
 `[ALGEBRA_PROVENANCE]`, and the certifier's verdict as
-`[ALGEBRA_PROVENANCE] rewrite table: certified|uncertified`). Such a run
+`[ALGEBRA_PROVENANCE] rewrite table: certified|uncertified`). The
+exception is proved-only's normal-form verdicts, counted on the `reduce`
+line too: the reply of the single-path export is a proved irreducible
+reduct of the term, so the term is normal exactly when the reply is the
+term modulo AC and C, on any table, and they count as `proved`. Such a run
 prints, once per theory, on stderr:
 
 ```

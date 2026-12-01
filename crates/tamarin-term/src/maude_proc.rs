@@ -2967,11 +2967,16 @@ impl MaudeHandle {
     /// (`theoryReduce_certified`), so a different reply refutes normality
     /// and an equal one proves it. On any other table the reply is an
     /// irreducible reduct of `t` along one rewrite path
-    /// (`theoryPathReduce_correct`): an equal reply still proves `t` normal;
-    /// a different one is a rewrite of `t`, which refutes normality as long
-    /// as rewriting a normal term only rearranges it modulo AC and C, and
-    /// under the author's premise that the equations are convergent. A
-    /// refusal of either export is an error, never a verdict.
+    /// (`theoryPathReduce_correct`): an equal reply still proves `t` normal,
+    /// and a different one refutes it, since a reduction that starts at an
+    /// irreducible term only rearranges it modulo AC and C
+    /// (`normal_reduces_equiv`, which assumes neither confluence nor
+    /// termination). Either verdict therefore counts as proved on every
+    /// table; only the reduct's use as *the* normal form ([`Self::reduce`])
+    /// rests on the author's premise that the equations are convergent. The
+    /// export answers only once its path ended in an irreducible term: a
+    /// path that ran out of depth is retried deeper, and a refusal of either
+    /// export is an error, never a verdict.
     ///
     /// No Rust shortcut answers first, not even for a variable. Verdicts are
     /// memoised per term for the session.
@@ -3015,9 +3020,8 @@ impl MaudeHandle {
         let (verdict, cached) = table
             .normal(sent, follow_path, self.reference.search_work)
             .map_err(|error| self.lean_error(error))?;
-        let (normal, origin) = match verdict {
-            Normality::Certified(normal) => (normal, Origin::Proved),
-            Normality::Path(normal) => (normal, Origin::Assumed),
+        let normal = match verdict {
+            Normality::Certified(normal) | Normality::Path(normal) => normal,
             Normality::Unsupported => {
                 return Err(self.unsupported_native_operation("normalization"))
             }
@@ -3026,9 +3030,11 @@ impl MaudeHandle {
             }
         };
         if cached {
-            self.caches.provenance.record_cached(Asked::Reduce, origin);
+            self.caches
+                .provenance
+                .record_cached(Asked::Reduce, Origin::Proved);
         } else {
-            self.caches.provenance.record(Asked::Reduce, origin);
+            self.caches.provenance.record(Asked::Reduce, Origin::Proved);
         }
         Ok(normal)
     }

@@ -26,11 +26,13 @@ pub enum Origin {
     /// One Lean export whose theorem covers the whole command without an
     /// unchecked premise about the theory. The export either computed the
     /// answer or accepted the answer of an unverified solver as a certificate
-    /// for the whole command.
+    /// for the whole command. On proved-only a normal-form verdict counts
+    /// here on any table (`MaudeHandle::is_normal_form`).
     Proved,
     /// One Lean export whose theorem assumes the rule table is convergent
     /// with the finite variant property, on a table the certifier did not
-    /// accept. Maude makes the same assumption.
+    /// accept. Maude makes the same assumption. Of normalization, only
+    /// reducts used as the normal form count here.
     Assumed,
     /// Proved-only answers that no single theorem covers: Rust that combines
     /// several checked kernels (the tuple unpacker with a total export). On
