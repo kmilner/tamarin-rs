@@ -679,8 +679,11 @@ enum MaudeVariants {
     /// family on a table the certifier did not accept.
     Refused,
     /// The contract export did not take the request: a term was outside the
-    /// theory, the table has a name, or the session has no table.
+    /// theory, or the session has no table.
     Declined,
+    /// The contract export did not take the request because the table has a
+    /// name: the equations have a name constant.
+    Named,
 }
 
 #[cfg(feature = "lean-unification")]
@@ -691,7 +694,7 @@ impl MaudeVariants {
             // Counted among the export's give-ups.
             Self::Proved(..) | Self::GaveUp => return,
             Self::Refused => &stats.maude_variants_refused,
-            Self::Declined => &stats.maude_variants_declined,
+            Self::Declined | Self::Named => &stats.maude_variants_declined,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -705,6 +708,9 @@ impl MaudeVariants {
 enum ListingMiss {
     /// The export did not take the request.
     Declined,
+    /// The export did not take the request because the equations have a
+    /// name constant, which no backend supports.
+    Named,
     /// The export gave up, for the reason it gave if any.
     GaveUp(Option<crate::lean_unification::GaveUp>),
     /// On proved-only, the checker did not accept the export's family on a
@@ -719,7 +725,11 @@ impl ListingMiss {
         match self {
             Self::Declined => {
                 "the proved export of Maude's variant listings does not take the request \
-                 (a term outside the theory, or a name in the equations)"
+                 (a term outside the theory)"
+            }
+            Self::Named => {
+                "the equations have a name constant, which the proved export of Maude's \
+                 variant listings does not take"
             }
             Self::GaveUp(Some(GaveUp::Exhausted)) => {
                 "the proved export of Maude's variant listings ran out of fuel or work, \
@@ -5076,6 +5086,7 @@ impl MaudeHandle {
                 return Ok(Err(match other {
                     MaudeVariants::Refused => ListingMiss::Refused,
                     MaudeVariants::Declined => ListingMiss::Declined,
+                    MaudeVariants::Named => ListingMiss::Named,
                     _ => ListingMiss::GaveUp(proved_gave_up),
                 }));
             }
@@ -5190,6 +5201,10 @@ impl MaudeHandle {
                 verdict: MaudeVariants::GaveUp,
             },
             VariantsReply::Unencodable => declined,
+            VariantsReply::Named => MaudeVariantsMemo {
+                proved_gave_up: None,
+                verdict: MaudeVariants::Named,
+            },
         })
     }
 
@@ -5199,11 +5214,17 @@ impl MaudeHandle {
     #[cfg(feature = "lean-unification")]
     fn unsupported_variants(&self, t: &LNTerm, miss: ListingMiss) -> MaudeError {
         let backend = self.backend.name();
+        // The Maude backend cannot load a module with a name constant in
+        // its equations either, so it is not offered there.
+        let elsewhere = match miss {
+            ListingMiss::Named => "no algebra backend supports name constants in equations yet",
+            _ => "--algebra-backend=maude computes them with Maude",
+        };
         self.caches.fail(|| {
             NativeFailure::Runtime(format!(
                 "{VARIANTS_UNSUPPORTED} {t} on --algebra-backend={backend}: {}, and no \
                  specialised solver covers it. No incomplete set of variants was used; \
-                 --algebra-backend=maude computes them with Maude",
+                 {elsewhere}",
                 miss.describe()
             ))
         })

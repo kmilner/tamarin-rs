@@ -36,6 +36,8 @@ pub(crate) enum VariantsReply {
     GaveUp(GaveUp),
     /// A term is outside the theory's operators.
     Unencodable,
+    /// The table has a name: the equations have a name constant.
+    Named,
 }
 
 /// Why the contract export gave up: the reason word `r` of its reply
@@ -109,8 +111,8 @@ const VARIANT_VARIABLES: u64 = 1 << 63;
 /// variables and names, so that
 /// the export orders them as Maude does. The table's rules are schematic, so
 /// only a name could mean one thing in the table and another in the request:
-/// a table that has a name is [`VariantsReply::Unencodable`] here, as is a
-/// term outside the theory.
+/// a table that has a name is [`VariantsReply::Named`] here, and a term
+/// outside the theory is [`VariantsReply::Unencodable`].
 ///
 /// A give-up says why ([`GaveUp`]); a call stopped by its work bound gave
 /// up for [`GaveUp::Exhausted`].
@@ -125,7 +127,7 @@ pub(crate) fn proved_maude_variants(
     let packet = table.packet();
     let theory = packet.theory()?;
     if packet.names.len() != 0 {
-        return Ok(VariantsReply::Unencodable);
+        return Ok(VariantsReply::Named);
     }
     let observations = match query {
         Term::App(FunSym::List, args) => args.as_ref(),
