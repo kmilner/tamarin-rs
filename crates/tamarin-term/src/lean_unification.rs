@@ -19,12 +19,11 @@ mod components;
 mod theory;
 pub(crate) use theory::Theory;
 mod whole;
-pub use whole::variants_for_convergent_theory;
 pub(crate) use whole::{
-    kind_level, maude_unify, module_equations, propose_unifiers, proved_maude_variants,
-    total_unify, total_unify_exists, unpack_conjunction, Conjunction, FamilyCheck, GaveUp,
-    Normality, PortReply, Proposal, Reduced, ReductionTable, Unifiers, UnifyCheck, UnifyReplies,
-    VariantsReply, FOLD_WORK_LIMIT, UNIFY_CHECK_ROWS,
+    maude_unify, module_equations, propose_unifiers, proved_maude_variants, total_unify,
+    total_unify_exists, unpack_conjunction, Conjunction, FamilyCheck, GaveUp, Normality, PortReply,
+    Proposal, Reduced, ReductionTable, Unifiers, UnifyCheck, UnifyReplies, VariantsReply,
+    UNIFY_CHECK_ROWS,
 };
 mod constructor_variants;
 pub(crate) use constructor_variants::RuleTable;
@@ -184,11 +183,6 @@ pub enum Error {
         operation: &'static str,
         work: u64,
     },
-    /// No specialised solver covers the query and folding variant narrowing
-    /// did not list a family within `work` narrowing sites.
-    VariantSearchBudget {
-        work: u64,
-    },
 }
 
 /// One interruptible call of a Lean export.
@@ -323,11 +317,6 @@ impl fmt::Display for Error {
                      and decided nothing ({variable} sets the bound, 0 removes it)"
                 )
             }
-            Self::VariantSearchBudget { work } => write!(
-                f,
-                "variants not found: out of budget, folding variant narrowing did not finish \
-                 within {work} narrowing sites"
-            ),
         }
     }
 }

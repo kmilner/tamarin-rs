@@ -1224,7 +1224,6 @@ fn ac_idempotence_variants_prove_what_maude_proves() {
                 "--maude-processes=2",
             ])
             .arg(common::fixture("native_ac_idempotence.spthy"))
-            .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
             .output()
             .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();

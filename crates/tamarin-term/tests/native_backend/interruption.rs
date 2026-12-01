@@ -258,10 +258,11 @@ fn a_runaway_variant_check_stops_at_its_search_bound() {
 }
 
 /// `mult('c',w,w,y)` over Diffie-Hellman exponents has no specialised solver,
-/// so the folding proposer searches for its variants, and one call of it
-/// does not return within minutes: the cost is inside the unifications of a
-/// product with a repeated variable. A fuzzing run found it deaf to its
-/// cancellation.
+/// so the contract export of Maude's listings searches for its variants. A
+/// folding proposer that answered it before took minutes per call, the cost
+/// inside the unifications of a product with a repeated variable, and a
+/// fuzzing run found it deaf to its cancellation. A cancelled request stops
+/// the search at once, and is no failure of the session.
 #[test]
 fn a_runaway_variant_search_stops_when_its_request_is_cancelled() {
     use tamarin_term::builtin::mult;

@@ -182,9 +182,8 @@ fn agreeing_self_overlaps_do_not_hide_divergent_branches() {
             ),
         ]);
         // Setting the capture to out yields two normal results: out and out+out.
-        assert!(matches!(
-            h.variants(&select(msg_var("x", 9), msg_var("y", 10))),
-            Err(MaudeError::UnsupportedOperation("variant generation"))
+        assert!(unsupported_variants(
+            &h.variants(&select(msg_var("x", 9), msg_var("y", 10)))
         ));
     }
 }

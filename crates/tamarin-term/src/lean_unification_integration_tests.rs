@@ -4854,38 +4854,52 @@ fn open_projection_variants_preserve_shared_slots_under_nested_ac() {
     ));
     let sig = sig.refresh();
     let query = application(var("x", 12), var("y", 16));
+    // The rule's result is not at a position the constructor table can
+    // reconstruct from a substitution, so it does not list the variants;
+    // the contract export of Maude's listings does.
     let table = RuleTable::new(&sig).unwrap();
-    let Outcome::Complete(family) = table.variants(&query).unwrap() else {
-        panic!("no family")
+    assert_eq!(table.variants(&query).unwrap(), Outcome::Unsupported);
+    let h = MaudeHandle::start_with_backend(
+        "/nonexistent",
+        sig.clone(),
+        crate::algebra_backend::AlgebraBackend::ProvedOnly,
+    )
+    .unwrap();
+    let family = h.variants(&query).unwrap();
+    assert_eq!(family.len(), 2, "{family:?}");
+    let split = family
+        .iter()
+        .find(|member| member.iter().any(|(_, t)| matches!(t, Term::App(..))))
+        .unwrap_or_else(|| panic!("no narrowed member: {family:?}"));
+    let image = |v: LVar| {
+        split
+            .iter()
+            .find(|(w, _)| *w == v)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| panic!("{v} unbound: {split:?}"))
     };
-    let [base, split] = family.as_slice() else {
-        panic!("missing member: {family:?}")
-    };
-    assert!(base.is_empty());
-    let [(vx, first), (vy, second)] = split.as_slice() else {
-        panic!("missing binding")
-    };
-    assert_eq!(
-        (*vx, *vy),
-        (
-            LVar::new("x", LSort::Msg, 12),
-            LVar::new("y", LSort::Msg, 16)
-        )
-    );
+    let first = image(LVar::new("x", LSort::Msg, 12));
+    let second = image(LVar::new("y", LSort::Msg, 16));
     // The value of the application is the shared slot below AC and at the
     // free position of the pair.
-    let Term::App(_, args) = first else {
+    let Term::App(_, args) = &first else {
         panic!("not a pair: {first}")
     };
     let value = args[1].clone();
-    assert_ne!(&value, second);
+    assert_ne!(value, second);
     assert_eq!(
-        *first,
+        first,
         pair(union(value.clone(), second.clone()), value.clone())
     );
-    for t in [&value, second] {
+    for t in [&value, &second] {
         assert!(matches!(t, Term::Lit(Lit::Var(v)) if v.idx > 16));
     }
+    let bindings = crate::subst::Subst::from_list(split.clone());
+    assert_eq!(
+        h.reduce(&crate::subst::apply_vterm(&bindings, query.clone()))
+            .unwrap(),
+        value
+    );
     // Repeated independent results require the general tuple contract.
     assert_eq!(
         table
@@ -6327,12 +6341,11 @@ fn native_oracle_packed_variants_keep_shared_variables_beside_unique_ground_obse
 
     // The second rule yields b on the very same closed term, so the table is
     // not confluent and the certifier does not accept it. Neither the closed
-    // slot nor its enclosing free constructor may now be skipped: the query
-    // reaches native's own route, which lists the family on the author's
-    // premise that the equations are convergent, as the reducer reduces on
-    // it. The general export refused this table; it has no work bound and
-    // cannot be interrupted, so the bounded folding search answers instead,
-    // with the one variant along the rewrite path it follows.
+    // slot nor its enclosing free constructor may now be skipped. The
+    // contract export of Maude's listings gives up on the table, whose
+    // equations are not AC-coherent, and no specialised solver covers the
+    // query, so the session stops with an error that points at the Maude
+    // backend; it still reduces along one rewrite path.
     let mut ambiguous = sig;
     ambiguous.st_rules.insert(
         rrule_to_ctxt_st_rule(&RRule::new(union(pair(u.clone(), v.clone()), v.clone()), v))
@@ -6340,16 +6353,11 @@ fn native_oracle_packed_variants_keep_shared_variables_beside_unique_ground_obse
     );
     let premise = native(ambiguous.refresh());
     let query = pair(x, closed);
-    let family = premise.variants(&f_app_list(vec![query.clone()])).unwrap();
-    assert_eq!(family.len(), 1, "{family:?}");
-    assert_eq!(
-        apply_vterm(
-            &Subst::from_list(family[0].clone()),
-            premise.reduce(&query).unwrap()
-        ),
-        premise
-            .reduce(&apply_vterm(&Subst::from_list(family[0].clone()), query))
-            .unwrap()
+    premise.reduce(&query).unwrap();
+    let refused = premise.variants(&f_app_list(vec![query]));
+    assert!(
+        crate::maude_proc::unsupported_variants(&refused),
+        "{refused:?}"
     );
 }
 
@@ -6544,7 +6552,6 @@ fn renamed_cancellation_signature() -> (crate::maude_sig::MaudeSig, AcSym, LNTer
 fn native_oracle_binary_msg_cancellation_recognizes_renamed_rules_and_checks_parity() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::hash;
-    use crate::maude_proc::MaudeError;
     use crate::rewriting::RRule;
     use crate::subterm_rule::rrule_to_ctxt_st_rule;
 
@@ -6617,13 +6624,11 @@ fn native_oracle_binary_msg_cancellation_recognizes_renamed_rules_and_checks_par
         AlgebraBackend::ProvedOnly,
     )
     .unwrap();
-    assert!(matches!(
-        changed_native.variants(&open),
-        Err(MaudeError::UnsupportedOperation(_))
+    assert!(crate::maude_proc::unsupported_variants(
+        &changed_native.variants(&open)
     ));
-    assert!(matches!(
-        changed_native.variants(&specialized),
-        Err(MaudeError::UnsupportedOperation(_))
+    assert!(crate::maude_proc::unsupported_variants(
+        &changed_native.variants(&specialized)
     ));
     let changed_oracle =
         MaudeHandle::start_with_backend(&path, changed, AlgebraBackend::Maude).unwrap();

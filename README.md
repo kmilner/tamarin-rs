@@ -121,7 +121,8 @@ nothing).
   on a table the certifier below did not accept, its family is used only
   once the certificate checker has accepted it. Where the export gives up
   or is not asked (a rewrite table with a name constant), proved-only's own
-  variant solvers propose a family and the checker decides it.
+  variant solvers propose a family and the checker decides it; where none
+  of them covers the query, the run stops with an error.
   `TAM_RS_NATIVE_REFERENCE=unify` turns off the certified use of native's
   unifiers.
 
@@ -155,18 +156,17 @@ csf26-ac models with `unionUD(add(x, y)) = x`. With `add` AC, that equation
 gives `unionUD(a + b)` the two normal forms `a` and `b`, so the equations are
 not convergent and no certifier can accept them.
 
-On such a table, a variant query that the export of Maude's listings and
-the specialised solvers do not answer goes to a folding search that relies
-on the author's word that the equations also have the finite variant
-property. Without that property no complete set of variants exists and the
-search would not end, so native and proved-only bound it (65536 narrowing
-sites, `TAM_RS_NATIVE_VARIANTS_WORK`; the export first gives up after 1024
-narrowing layers, `TAM_RS_MAUDE_VARIANTS_FUEL`). The run then fails with an
-error that names the term and says that variant computation did not finish,
-after printing on stderr the theory's Subterm Convergence and AC Coherence
-warnings in the words of the wellformedness report. No incomplete set of
-variants is used and nothing is written to standard output. On such a
-theory Maude's variant computation does not return.
+A variant query that neither the proved export of Maude's listings nor
+one of the specialised solvers answers stops the run on native and
+proved-only, with an error that names the term and the backend, says why
+the export did not answer, and points at `--algebra-backend=maude`. Without
+the finite variant property no complete set of variants exists, so the
+export gives up (after 1024 narrowing layers, `TAM_RS_MAUDE_VARIANTS_FUEL`)
+and the run stops in that way, after printing on stderr the theory's Subterm
+Convergence and AC Coherence warnings in the words of the wellformedness
+report. No incomplete set of variants is used and nothing is written to
+standard output. On such a theory Maude's variant computation does not
+return.
 
 ### The AC coherence warning
 

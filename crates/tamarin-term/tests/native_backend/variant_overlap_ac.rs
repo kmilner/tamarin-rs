@@ -100,9 +100,8 @@ fn one_symmetric_coordinate_does_not_determine_a_variant_output() {
             select(pattern(width), union(vec![w.clone(), z])),
             wrap(w),
         )]);
-        assert!(matches!(
-            h.variants(&select(msg_var("x", 20), msg_var("y", 21))),
-            Err(MaudeError::UnsupportedOperation("variant generation"))
+        assert!(unsupported_variants(
+            &h.variants(&select(msg_var("x", 20), msg_var("y", 21)))
         ));
     }
 }

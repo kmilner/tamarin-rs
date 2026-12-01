@@ -404,11 +404,8 @@ fn native_oracle_frontier_compares_normal_results_on_overlapping_specializations
     assert_eq!(table.joined_variants(&query).unwrap(), Outcome::Unsupported);
     let native =
         MaudeHandle::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert!(matches!(
-        native.variants(&query),
-        Err(crate::maude_proc::MaudeError::UnsupportedOperation(
-            "variant generation"
-        ))
+    assert!(crate::maude_proc::unsupported_variants(
+        &native.variants(&query)
     ));
 }
 

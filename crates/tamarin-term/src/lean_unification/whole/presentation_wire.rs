@@ -1,27 +1,12 @@
-//! Keep the packets of the variant proposers, which carry every rule of the
-//! module, tied to the Lean presentation data, and check the certifier's
-//! verdict on the session tables of mixed theories. Rows are read back in the
-//! same order as Packet::rows().
-use super::{Packet, ReductionTable};
-use crate::builtin::{dh_neutral, exp, inv, msg_var, mult, one_const, xor, zero_const};
+//! Check the certifier's verdict on the session tables of mixed theories,
+//! and the variants and reductions of the in-process backends on them.
+use super::ReductionTable;
+use crate::builtin::{exp, inv, msg_var, one_const, xor, zero_const};
 use crate::lterm::LNTerm;
 use crate::maude_sig::{
     asym_enc_maude_sig, bp_maude_sig, dh_maude_sig, location_report_maude_sig, minimal_maude_sig,
     reveal_signature_maude_sig, signature_maude_sig, sym_enc_maude_sig, xor_maude_sig, MaudeSig,
 };
-
-#[test]
-fn physical_dh_table_matches_the_lean_presentation() {
-    check_packet(
-        dh_maude_sig(),
-        &dh_observations(),
-        "DHWire",
-        include_str!(concat!(
-            env!("TAMARIN_ALGEBRA_LEAN_DIR"),
-            "/Tamarin/DHWireData.lean"
-        )),
-    );
-}
 
 fn dh_with_destructors() -> MaudeSig {
     minimal_maude_sig(false)
@@ -33,121 +18,17 @@ fn dh_with_destructors() -> MaudeSig {
         .merge(location_report_maude_sig())
 }
 
-#[test]
-fn physical_dh_and_destructor_table_matches_the_lean_presentation() {
-    check_packet(
-        dh_with_destructors(),
-        &dh_observations(),
-        "DHConstructorWire",
-        include_str!(concat!(
-            env!("TAMARIN_ALGEBRA_LEAN_DIR"),
-            "/Tamarin/DHConstructorWireData.lean"
-        )),
-    );
-}
-
-fn dh_observations() -> [LNTerm; 5] {
-    let [x, y, z] = [1, 2, 3].map(|i| msg_var("x", i));
-    [
-        exp(x.clone(), y.clone()),
-        inv(z),
-        one_const(),
-        dh_neutral(),
-        mult(x, y),
-    ]
-}
-
-#[test]
-fn physical_xor_and_destructor_table_matches_the_lean_presentation() {
-    check_packet(
-        minimal_maude_sig(false)
-            .merge(xor_maude_sig())
-            .merge(sym_enc_maude_sig()),
-        &[xor(msg_var("x", 1), msg_var("x", 2)), zero_const()],
-        "XorConstructorWire",
-        include_str!(concat!(
-            env!("TAMARIN_ALGEBRA_LEAN_DIR"),
-            "/Tamarin/XorConstructorWireData.lean"
-        )),
-    );
-}
-
-#[test]
-fn physical_joint_group_table_matches_the_lean_presentation() {
-    let sig = minimal_maude_sig(false)
-        .merge(dh_maude_sig())
-        .merge(xor_maude_sig());
-    check_packet(
-        sig,
-        &dh_observations(),
-        "JointGroupWire",
-        include_str!(concat!(
-            env!("TAMARIN_ALGEBRA_LEAN_DIR"),
-            "/Tamarin/JointGroupWireData.lean"
-        )),
-    );
-}
-
-#[test]
-fn physical_bilinear_and_xor_table_matches_the_lean_presentation() {
-    let sig = minimal_maude_sig(false)
-        .merge(dh_maude_sig())
-        .merge(bp_maude_sig())
-        .merge(xor_maude_sig());
-    check_packet(
-        sig,
-        &dh_observations(),
-        "BilinearWire",
-        include_str!(concat!(
-            env!("TAMARIN_ALGEBRA_LEAN_DIR"),
-            "/Tamarin/BilinearWireData.lean"
-        )),
-    );
-}
-
 /// The session table of `sig`: its theory description and user rules.
 fn session_table(sig: &MaudeSig) -> ReductionTable {
     let theory = std::sync::Arc::new(super::Theory::new(sig).unwrap());
     ReductionTable::new(&theory, sig).unwrap().unwrap()
 }
 
-fn check_packet(sig: MaudeSig, observations: &[LNTerm], namespace: &str, fixture: &str) {
-    let packet = Packet::full_table(&sig, observations).unwrap().unwrap();
-    let rows: Vec<&[u64]> = packet.nodes.rows().collect();
-    let physical = packet.rows();
-    assert_eq!(physical.len(), rows.len());
-    for (row, words) in physical.iter().zip(&rows) {
-        assert_eq!((row.data, row.size), (words.as_ptr(), words.len()));
-    }
-    let (roots, rules) = packet.equations.split_at(observations.len());
-    let arrays = format!(
-        "def declarations : Array UInt64 := {:?}\ndef nodes : Array (Array UInt64) := {:?}\ndef ruleRoots : Array UInt64 := {:?}\ndef observationRoots : Array UInt64 := {:?}",
-        packet.declarations().unwrap(),
-        rows,
-        rules,
-        roots
-    ).replace('[', "#[");
-    let compact = |text: &str| text.split_whitespace().collect::<String>();
-    let (_, fixture) = fixture
-        .split_once(&format!("namespace Tamarin.{namespace}\n"))
-        .unwrap();
-    let fixture = fixture
-        .strip_suffix(&format!("end Tamarin.{namespace}\n"))
-        .unwrap();
-    assert_eq!(
-        compact(fixture),
-        compact(&arrays),
-        "{namespace} packet changed:\n{arrays}"
-    );
-}
-
 #[test]
 fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::{fst, pair, pk, sdec, senc, sign, true_const, verify};
-    use crate::lean_unification::{
-        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
-    };
+    use crate::lean_unification::test_support::reduction_for_convergent_theory;
     use crate::lterm::pub_term;
     use crate::maude_proc::MaudeHandle;
 
@@ -183,11 +64,14 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
         }
         assert!(open && success);
     };
-    check_rows(
-        variants_for_convergent_theory(&sig, &query)
-            .unwrap()
-            .unwrap(),
-    );
+    let native = MaudeHandle::start_for_tamarin_theory(
+        "/nonexistent/maude",
+        sig.clone(),
+        AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )
+    .unwrap();
+    check_rows(native.variants(&query).unwrap());
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(maude.reduce(&ground).unwrap(), true_const());

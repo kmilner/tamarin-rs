@@ -3,7 +3,7 @@
 //! user rules.
 use super::{total, Packet};
 use crate::lean_unification::{
-    initialize, Error, MatchRows, RuleTable, Theory, Watch, WordSlice, LEAN_THREAD,
+    initialize, Error, MatchRows, Theory, Watch, WordSlice, LEAN_THREAD,
 };
 use crate::lterm::{LNTerm, LVar};
 use crate::maude_sig::MaudeSig;
@@ -19,20 +19,6 @@ use tamarin_algebra_sys::{
     tamarin_lean_theory_certify, tamarin_lean_theory_path_reduce, tamarin_lean_theory_reduce,
     tamarin_lean_theory_variant_check,
 };
-
-impl RuleTable {
-    /// Observation roots precede the (left, right) roots of every active rule.
-    pub(in crate::lean_unification) fn table_packet(
-        &self,
-        sig: &MaudeSig,
-        observations: &[LNTerm],
-    ) -> Result<Option<Packet>, Error> {
-        let Some(rules) = self.complete_rules() else {
-            return Ok(None);
-        };
-        Packet::with_rules(sig, observations, rules)
-    }
-}
 
 /// How a proved export settled one normalization request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,7 +479,7 @@ impl ReductionTable {
         let mut charge = 0;
         for member in family {
             let bindings = crate::subst::Subst::from_list(member.clone());
-            for observation in super::checked_variants::observations(query) {
+            for observation in observations(query) {
                 if matches!(observation, Term::Lit(Lit::Var(_))) {
                     continue;
                 }
@@ -523,7 +509,7 @@ impl ReductionTable {
         let mut packet = self.packet.further();
         let encode = |packet: &mut Packet, term: &LNTerm| packet.encode_theory(term);
         let mut roots = Vec::new();
-        for observation in super::checked_variants::observations(query) {
+        for observation in observations(query) {
             let Some(root) = encode(&mut packet, observation) else {
                 return Ok(None);
             };
@@ -681,55 +667,12 @@ pub fn reduction_for_convergent_theory(
     })
 }
 
-impl Packet {
-    /// The packet of the variant proposers: the observations, then every
-    /// rule of `sig`, builtin rules included, with local operator ids and the
-    /// declaration of every operator of the module.
-    pub(super) fn full_table(
-        sig: &MaudeSig,
-        observations: &[LNTerm],
-    ) -> Result<Option<Self>, Error> {
-        // The algebra consumes expanded terms. encode_local checks every rule and
-        // observation against the actual module declarations, including in theories
-        // that also carry parser-only macro names.
-        Self::with_rules(sig, observations, sig.rrules().iter())
-    }
-
-    pub(super) fn with_rules<'a>(
-        sig: &MaudeSig,
-        observations: &[LNTerm],
-        rules: impl Iterator<Item = &'a crate::rewriting::RRule<LNTerm>>,
-    ) -> Result<Option<Self>, Error> {
-        let Some(mut packet) = Packet::encode_local(
-            sig,
-            observations
-                .iter()
-                .chain(rules.flat_map(|r| [&r.lhs, &r.rhs])),
-        )?
-        else {
-            return Ok(None);
-        };
-        // Variants quantify over substitutions using any declared operator.
-        for f in sig.declared_fun_syms() {
-            use crate::function_symbols::FunSym;
-            let kind = match f {
-                FunSym::NoEq(_) => 2,
-                FunSym::C(_) => 3,
-                FunSym::Ac(_) => 4,
-                FunSym::List => continue,
-            };
-            let (arity, sort) = crate::lean_unification::declaration(f, sig.enable_nat)
-                .ok_or(Error::InvalidStatus(255))?;
-            let width = match kind {
-                2 => arity,
-                _ => 2,
-            };
-            packet
-                .symbols
-                .encode(f, width, |_| Some((arity, sort)))
-                .ok_or(Error::InvalidStatus(255))?;
-        }
-        Ok(Some(packet))
+/// The observations of a variant request: the arguments of a fact, or the
+/// term itself.
+fn observations(query: &LNTerm) -> &[LNTerm] {
+    match query {
+        Term::App(crate::function_symbols::FunSym::List, ts) => ts.as_ref(),
+        _ => std::slice::from_ref(query),
     }
 }
 
