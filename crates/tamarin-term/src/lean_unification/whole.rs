@@ -1,9 +1,6 @@
 //! Submit equations as a shared graph. Lean counts operands for homogeneous AC
 //! systems and checks identity, closed clashes, and incompatible variable-image
 //! sizes on the original equation roots.
-mod checked_variants;
-pub use checked_variants::variants_for_convergent_theory;
-pub(crate) use checked_variants::{kind_level, FOLD_WORK_LIMIT};
 mod maude_unify;
 pub(crate) use maude_unify::{maude_unify, PortReply};
 mod maude_variants;

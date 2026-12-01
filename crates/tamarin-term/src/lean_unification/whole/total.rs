@@ -1258,8 +1258,7 @@ pub(crate) fn matches(
         let stored = memo.matches.lock().unwrap().get(words).cloned();
         count_match_lookup(memo, stored.is_some());
         if let Some(reply) = stored {
-            return decode(&packet, &reply, theory.nat(), DecodeMode::Match(&keys))
-                .map(Outcome::Complete);
+            return decode(&packet, &reply, theory.nat(), &keys).map(Outcome::Complete);
         }
     }
     initialize()?;
@@ -1280,7 +1279,7 @@ pub(crate) fn matches(
         reply_words(&reply)
     })?;
     drop(rows);
-    let answers = decode(&packet, &reply, theory.nat(), DecodeMode::Match(&keys))?;
+    let answers = decode(&packet, &reply, theory.nat(), &keys)?;
     // Only a reply that decoded is kept.
     if let Some((memo, words)) = request {
         let mut stored = memo.matches.lock().unwrap();
@@ -1365,45 +1364,6 @@ impl Packet {
             packet.equations.push(id);
         }
         Ok(Some(packet))
-    }
-
-    /// The packet of `terms` over the module's declared operators, with
-    /// local operator ids and their declarations.
-    pub(super) fn encode_local<'a>(
-        sig: &crate::maude_sig::MaudeSig,
-        terms: impl IntoIterator<Item = &'a LNTerm>,
-    ) -> Result<Option<Self>, Error> {
-        let mut packet = Self::default();
-        let symbols = sig.declared_fun_syms();
-        for t in terms {
-            cancellation::check().map_err(|_| Error::Cancelled)?;
-            let Some(id) = packet.encode_declared(sig.enable_nat, &symbols, t) else {
-                return Ok(None);
-            };
-            packet.equations.push(id);
-        }
-        Ok(Some(packet))
-    }
-
-    /// Append one term over the module's declared operators, with local
-    /// operator ids, and return its root.
-    pub(super) fn encode_declared(
-        &mut self,
-        nat: bool,
-        symbols: &crate::function_symbols::FunSig,
-        term: &LNTerm,
-    ) -> Option<u64> {
-        self.encode_term(
-            term,
-            false,
-            |s| nat || s != LSort::Nat,
-            |f| {
-                symbols
-                    .contains(&f)
-                    .then(|| crate::lean_unification::declaration(f, nat))
-                    .flatten()
-            },
-        )
     }
 
     /// The term of a row of postfix tokens `[kind, id, aux]` and its sort.
@@ -1507,44 +1467,19 @@ fn sort(word: u64) -> Result<LSort, Error> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum DecodeMode<'a> {
-    Match(&'a FxHashSet<LVar>),
-    Variants(usize),
-}
-
+/// One arm of a matcher's reply: the binding of every packet variable, of
+/// which those in `keys` are the matcher's answer and every other must be
+/// left alone.
 struct Arm<'a> {
-    mode: DecodeMode<'a>,
+    keys: &'a FxHashSet<LVar>,
     bindings: Vec<Option<LNTerm>>,
-    witnesses: FxHashMap<(u64, LSort), LVar>,
-    reserved: &'a FxHashSet<u64>,
-    next: std::ops::RangeInclusive<u64>,
-    has_nat_witness: bool,
 }
 impl<'a> Arm<'a> {
-    fn new(width: usize, reserved: &'a FxHashSet<u64>, mode: DecodeMode<'a>) -> Self {
+    fn new(width: usize, keys: &'a FxHashSet<LVar>) -> Self {
         Self {
-            mode,
+            keys,
             bindings: vec![None; width],
-            witnesses: FxHashMap::default(),
-            reserved,
-            next: 0..=u64::MAX,
-            has_nat_witness: false,
         }
-    }
-
-    fn variable(&mut self, id: u64, s: LSort) -> Result<LVar, Error> {
-        self.has_nat_witness |= s == LSort::Nat;
-        if let Some(v) = self.witnesses.get(&(id, s)) {
-            return Ok(*v);
-        }
-        let idx = self
-            .next
-            .find(|i| !self.reserved.contains(i))
-            .ok_or(Error::FreshVariableOverflow)?;
-        let v = LVar::new("x", s, idx);
-        self.witnesses.insert((id, s), v);
-        Ok(v)
     }
 
     fn binding(&mut self, packet: &Packet, words: &[u64], nat: bool) -> Result<(), Error> {
@@ -1558,10 +1493,8 @@ impl<'a> Arm<'a> {
         if sort_word(var.sort) != *expected {
             return Err(Error::InvalidStatus(255));
         }
-        let (term, actual) = packet.read_image(tokens, nat, |kind, id, aux| match self.mode {
-            DecodeMode::Variants(_) if kind == 0 => self.variable(id, sort(aux)?),
-            DecodeMode::Variants(_) => Err(Error::InvalidVariable(id)),
-            DecodeMode::Match(_) => packet.input_variable(kind, id, aux),
+        let (term, actual) = packet.read_image(tokens, nat, |kind, id, aux| {
+            packet.input_variable(kind, id, aux)
         })?;
         let slot = self
             .bindings
@@ -1573,33 +1506,23 @@ impl<'a> Arm<'a> {
         Ok(())
     }
 
-    fn finish(self, packet: &Packet, nat: bool, answers: &mut Substitutions) -> Result<(), Error> {
+    fn finish(self, packet: &Packet, answers: &mut Substitutions) -> Result<(), Error> {
         let images = self
             .bindings
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::InvalidStatus(255))?;
         let pairs = packet.variables.values().iter().copied().zip(images);
-        match self.mode {
-            DecodeMode::Variants(_) if nat || !self.has_nat_witness => {
-                let mut bindings: Vec<_> = pairs.collect();
-                bindings.sort_unstable_by_key(|(v, _)| *v);
-                answers.push(bindings);
-            }
-            DecodeMode::Variants(_) => {}
-            DecodeMode::Match(keys) => {
-                let mut bindings = Vec::with_capacity(keys.len());
-                for (var, image) in pairs {
-                    if keys.contains(&var) {
-                        bindings.push((var, image));
-                    } else if image != Term::Lit(Lit::Var(var)) {
-                        return Err(Error::InvalidStatus(255));
-                    }
-                }
-                bindings.sort_unstable_by_key(|(v, _)| *v);
-                answers.push(bindings);
+        let mut bindings = Vec::with_capacity(self.keys.len());
+        for (var, image) in pairs {
+            if self.keys.contains(&var) {
+                bindings.push((var, image));
+            } else if image != Term::Lit(Lit::Var(var)) {
+                return Err(Error::InvalidStatus(255));
             }
         }
+        bindings.sort_unstable_by_key(|(v, _)| *v);
+        answers.push(bindings);
         Ok(())
     }
 }
@@ -1615,63 +1538,25 @@ pub(super) fn header(reply: &MatchRows) -> Result<u64, Error> {
     Ok(word[0])
 }
 
-/// Observations precede rule terms in the shared dictionary. Only observation
-/// variables are reply keys. A stopped frontier has exactly one status row.
-pub(super) fn decode_variants(
-    packet: &Packet,
-    reply: &MatchRows,
-    nat: bool,
-    width: usize,
-) -> Result<Outcome, Error> {
-    if width > packet.variables.len() {
-        return Err(Error::InvalidStatus(255));
-    }
-    if header(reply)? == 2 && reply.rows(0) == 1 {
-        return Ok(Outcome::Unsupported);
-    }
-    let answers = decode(
-        packet,
-        &reply_words(reply)?,
-        nat,
-        DecodeMode::Variants(width),
-    )?;
-    if answers.is_empty() {
-        // A certified variant packet contains at least one arm. If every arm
-        // requires a sort absent from this module, leave the request unresolved.
-        if !nat && reply.rows(0) > 1 {
-            return Ok(Outcome::Unsupported);
-        }
-        return Err(Error::InvalidStatus(255));
-    }
-    Ok(Outcome::Complete(answers))
-}
-
 fn decode(
     packet: &Packet,
     reply: &[u64],
     nat: bool,
-    mode: DecodeMode<'_>,
+    keys: &FxHashSet<LVar>,
 ) -> Result<Substitutions, Error> {
     let mut rows = rows_of(reply);
     if rows.next() != Some(Some(&[1])) {
         return Err(Error::InvalidStatus(255));
     }
-    let width = match mode {
-        DecodeMode::Variants(n) => n,
-        _ => packet.variables.len(),
-    };
-    let reserved = packet.variables.values()[..width]
-        .iter()
-        .map(|v| v.idx)
-        .collect();
+    let width = packet.variables.len();
     let mut answers = Vec::new();
     let mut current = None;
     for row in rows {
         cancellation::check().map_err(|_| Error::Cancelled)?;
         let row = row.ok_or(Error::InvalidStatus(255))?;
         if row.is_empty() {
-            if let Some(arm) = current.replace(Arm::new(width, &reserved, mode)) {
-                arm.finish(packet, nat, &mut answers)?;
+            if let Some(arm) = current.replace(Arm::new(width, keys)) {
+                arm.finish(packet, &mut answers)?;
             }
         } else {
             current
@@ -1681,7 +1566,7 @@ fn decode(
         }
     }
     if let Some(arm) = current {
-        arm.finish(packet, nat, &mut answers)?;
+        arm.finish(packet, &mut answers)?;
     }
     Ok(answers)
 }
@@ -1704,39 +1589,48 @@ mod tests {
         let y = LVar::new("b", LSort::Msg, 0);
         packet.variables.intern(x).unwrap();
         packet.variables.intern(y).unwrap();
-        let reserved = [0].into_iter().collect();
-        let mut arm = Arm::new(2, &reserved, DecodeMode::Variants(2));
+        // The matcher binds x; y is left alone.
+        let keys = [x].into_iter().collect();
+        let mut arm = Arm::new(2, &keys);
         for malformed in [
             vec![0, 2, 1, 9, 0],                            // unknown atom
             vec![0, 2, 4, 2, 2],                            // missing children
-            vec![0, 2, 0, 8, 3],                            // Node in a Msg range
-            vec![0, 2, 0, 8, 2, 0, 9, 2],                   // two roots
-            vec![1, 0, 0, 8, 2],                            // wrong key sort
-            vec![2, 2, 0, 8, 2],                            // unknown key
-            vec![0, 2, 0, 8, 2, 0, 8, 2, 4, 0, 2],          // mult, not in the theory
-            vec![0, 2, 0, 8, 2, 0, 8, 2, 2, 2, 2],          // id 2 of another kind
-            vec![0, 2, 0, 8, 2, 0, 8, 2, 0, 8, 2, 4, 2, 3], // wrong arity
+            vec![0, 2, 0, 1, 3],                            // y is not a Node
+            vec![0, 2, 0, 9, 2],                            // unknown variable
+            vec![0, 2, 0, 1, 2, 0, 1, 2],                   // two roots
+            vec![1, 0, 0, 1, 2],                            // wrong key sort
+            vec![2, 2, 0, 1, 2],                            // unknown key
+            vec![0, 2, 0, 1, 2, 0, 1, 2, 4, 0, 2],          // mult, not in the theory
+            vec![0, 2, 0, 1, 2, 0, 1, 2, 2, 2, 2],          // id 2 of another kind
+            vec![0, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 4, 2, 3], // wrong arity
         ] {
             assert!(arm.binding(&packet, &malformed, false).is_err());
         }
-        arm.binding(&packet, &[1, 2, 0, 8, 2], false).unwrap();
-        arm.binding(&packet, &[0, 2, 0, 8, 2, 0, 8, 2, 4, 2, 2], false)
+        arm.binding(&packet, &[1, 2, 0, 1, 2], false).unwrap();
+        arm.binding(&packet, &[0, 2, 0, 1, 2, 0, 1, 2, 4, 2, 2], false)
             .unwrap();
         let mut answers = Vec::new();
-        arm.finish(&packet, false, &mut answers).unwrap();
-        let w = answers[0][1].1.clone();
-        assert!(matches!(w, Term::Lit(Lit::Var(v)) if v.idx != 0));
+        arm.finish(&packet, &mut answers).unwrap();
+        let w = Term::Lit(Lit::Var(y));
         assert_eq!(
-            answers[0][0].1,
-            f_app(FunSym::Ac(AcSym::Union), vec![w.clone(), w])
+            answers,
+            vec![vec![(
+                x,
+                f_app(FunSym::Ac(AcSym::Union), vec![w.clone(), w])
+            )]]
         );
-        let mut incomplete = Arm::new(2, &reserved, DecodeMode::Variants(2));
+        let mut incomplete = Arm::new(2, &keys);
         incomplete
-            .binding(&packet, &[0, 2, 0, 8, 4], false)
+            .binding(&packet, &[0, 2, 0, 1, 2], false)
             .unwrap();
         assert!(incomplete
-            .binding(&packet, &[0, 2, 0, 8, 4], false)
+            .binding(&packet, &[0, 2, 0, 1, 2], false)
             .is_err());
-        assert!(incomplete.finish(&packet, false, &mut answers).is_err());
+        assert!(incomplete.finish(&packet, &mut answers).is_err());
+        // A variable outside the keys must keep its own value.
+        let mut moved = Arm::new(2, &keys);
+        moved.binding(&packet, &[0, 2, 0, 1, 2], false).unwrap();
+        moved.binding(&packet, &[1, 2, 0, 0, 2], false).unwrap();
+        assert!(moved.finish(&packet, &mut answers).is_err());
     }
 }

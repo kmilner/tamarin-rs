@@ -55,16 +55,24 @@ fn certified_dh_xor_reduction_crosses_both_groups_and_the_checked_depth() {
     assert_eq!(native.stats().norm_count, 0);
 }
 
+/// The query has a kind-level product (a Node beside the XOR summands). Maude
+/// lists its variants, which keep the sorted zero beside the Node. The
+/// contract export of Maude's listings gives up on a kind-level product and
+/// no specialised solver covers the query, so proved-only stops the session
+/// with an error that points at the Maude backend; it still reduces the
+/// product.
 #[test]
-fn certified_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node() {
+fn kind_level_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node_on_maude() {
     let sig = theory();
     let key = LVar::new("input", LSort::Msg, 0);
     let input = Term::Lit(Lit::Var(key));
     let mask = xor(node(), cancellation());
     let want = xor(node(), zero_const());
     let query = f_app_list(vec![scan(input.clone()), input.clone(), mask.clone()]);
-    let check = |backend: &MaudeHandle| {
-        let rows = backend.variants(&query).unwrap();
+    if let Some(path) = tamarin_test_support::require_maude_path() {
+        let maude =
+            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+        let rows = maude.variants(&query).unwrap();
         let mut seen = [false; 2];
         for row in rows {
             let image = row
@@ -72,23 +80,22 @@ fn certified_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node() {
                 .find(|(k, _)| *k == key)
                 .map_or(input.clone(), |(_, t)| t);
             if image == zero_const() {
-                assert_eq!(backend.reduce(&scan(image)).unwrap(), zero_const());
+                assert_eq!(maude.reduce(&scan(image)).unwrap(), zero_const());
                 seen[1] = true;
             } else {
                 assert!(matches!(image, Term::Lit(Lit::Var(v)) if v.sort == LSort::Msg));
                 let open = scan(image);
-                assert_eq!(backend.reduce(&open).unwrap(), open);
+                assert_eq!(maude.reduce(&open).unwrap(), open);
                 seen[0] = true;
             }
         }
         assert_eq!(seen, [true, true]);
-        assert_eq!(backend.reduce(&mask).unwrap(), want);
-    };
-    if let Some(path) = tamarin_test_support::require_maude_path() {
-        check(&MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap());
+        assert_eq!(maude.reduce(&mask).unwrap(), want);
     }
     let native = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    check(&native);
+    assert_eq!(native.reduce(&mask).unwrap(), want);
+    let refused = native.variants(&query);
+    assert!(unsupported_variants(&refused), "{refused:?}");
     assert_eq!(native.stats().var_count, 0);
     assert_eq!(native.stats().norm_count, 0);
 }

@@ -4,8 +4,14 @@ use tamarin_term::lterm::{Name, NameTag};
 use tamarin_term::subterm_rule::{CtxtStRule, StRhs};
 use tamarin_term::term::{f_app_list, f_app_no_eq};
 
+/// The query has a kind-level product (a Node beside the summands). Maude
+/// lists its variants, which keep the input shared between the probe and the
+/// observation. The contract export of Maude's listings gives up on a
+/// kind-level product and no specialised solver covers the query, so a
+/// proved-only session reduces the product but stops at the variants with
+/// an error that points at the Maude backend.
 #[test]
-fn checked_variant_frontier_preserves_shared_inputs_under_a_kind_level_ac_rewrite() {
+fn kind_level_ac_rewrite_variants_keep_shared_inputs_on_maude() {
     let symbol =
         |name, arity| NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor);
     let [a, b, c] = ["va", "vb", "vc"].map(|name| symbol(name.as_bytes(), 0));
@@ -45,10 +51,12 @@ fn checked_variant_frontier_preserves_shared_inputs_under_a_kind_level_ac_rewrit
         Default::default(),
     )
     .unwrap();
-    let reference = tamarin_term::lean_unification::variants_for_convergent_theory(&sig, &q)
-        .unwrap()
-        .unwrap();
-    for answers in [reference, h.variants(&q).unwrap()] {
+    assert_eq!(h.reduce(&context).unwrap(), sum(node.clone(), c.clone()));
+    if let Some(path) = tamarin_test_support::require_maude_path() {
+        let oracle =
+            MaudeHandle::start_with_backend(&path, sig.clone().refresh(), AlgebraBackend::Maude)
+                .unwrap();
+        let answers = oracle.variants(&q).unwrap();
         let mut found = [false; 2];
         for row in answers {
             let image = row
@@ -57,26 +65,25 @@ fn checked_variant_frontier_preserves_shared_inputs_under_a_kind_level_ac_rewrit
                 .map(|(_, value)| value)
                 .unwrap_or(Term::Lit(Lit::Var(x)));
             if image == a {
-                assert_eq!(h.reduce(&call(image)).unwrap(), b);
+                assert_eq!(oracle.reduce(&call(image)).unwrap(), b);
                 found[0] = true;
             } else {
                 assert!(matches!(image, Term::Lit(Lit::Var(w)) if w.sort == LSort::Msg));
                 let value = call(image);
-                assert_eq!(h.reduce(&value).unwrap(), value);
+                assert_eq!(oracle.reduce(&value).unwrap(), value);
                 found[1] = true;
             }
         }
         assert_eq!(found, [true; 2]);
     }
-    assert_eq!(h.reduce(&context).unwrap(), sum(node, c));
+    let refused = h.variants(&q);
+    assert!(unsupported_variants(&refused), "{refused:?}");
     assert_eq!((h.stats().var_count, h.stats().norm_count), (0, 0));
 
     sig.st_rules.insert(rule(redex, a));
     let ambiguous = new(sig.refresh());
-    assert!(matches!(
-        ambiguous.variants(&q),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
-    ));
+    let refused = ambiguous.variants(&q);
+    assert!(unsupported_variants(&refused), "{refused:?}");
     assert_eq!(ambiguous.stats().var_count, 0);
 }
 
@@ -115,17 +122,20 @@ fn user_equations_followed_by_pairing_compute_both_open_variants() {
         fst(pair(b.clone(), a.clone())),
     ));
     let q = f_app_list(vec![call(stages[0], var.clone()), var.clone()]);
-    let reference = tamarin_term::lean_unification::variants_for_convergent_theory(&sig, &q)
-        .unwrap()
-        .unwrap();
+    let sig = sig.refresh();
     let handle = MaudeHandle::start_for_tamarin_theory(
         MISSING,
-        sig.refresh(),
+        sig.clone(),
         AlgebraBackend::ProvedOnly,
         Default::default(),
     )
     .unwrap();
-    for rows in [reference, handle.variants(&q).unwrap()] {
+    let mut families = vec![handle.variants(&q).unwrap()];
+    if let Some(path) = tamarin_test_support::require_maude_path() {
+        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        families.push(oracle.variants(&q).unwrap());
+    }
+    for rows in families {
         let mut open = false;
         let mut specialized = false;
         for row in rows {
@@ -155,9 +165,7 @@ fn user_equations_followed_by_pairing_compute_both_open_variants() {
 #[test]
 fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     use tamarin_term::builtin::{exp, inv};
-    use tamarin_term::lean_unification::{
-        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
-    };
+    use tamarin_term::lean_unification::test_support::reduction_for_convergent_theory;
     use tamarin_term::maude_sig::dh_maude_sig;
 
     let sym =
@@ -179,9 +187,14 @@ fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     let x = LVar::new("input", LSort::Msg, 5);
     let var = Term::Lit(Lit::Var(x));
     let query = f_app_list(vec![call(var.clone()), var.clone()]);
-    let mut families = vec![variants_for_convergent_theory(&sig, &query)
-        .unwrap()
-        .unwrap()];
+    let native = MaudeHandle::start_for_tamarin_theory(
+        MISSING,
+        sig.clone(),
+        AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )
+    .unwrap();
+    let mut families = vec![native.variants(&query).unwrap()];
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
             MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
@@ -268,8 +281,14 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
     assert_eq!(native.stats().var_count, 0);
 }
 
+/// The query has a kind-level product (a Node beside the XOR summands). Maude
+/// lists the variants of the decryption and keeps the residual. A
+/// proved-only session reduces the product to the same residual, but the
+/// contract export of Maude's listings gives up on a kind-level product and
+/// no specialised solver covers the query, so it stops at the variants with
+/// an error that points at the Maude backend.
 #[test]
-fn certified_xor_decryption_variants_preserve_the_kind_level_residual() {
+fn kind_level_xor_decryption_variants_preserve_the_residual_on_maude() {
     use tamarin_term::builtin::{sdec, senc, xor, zero_const};
     use tamarin_term::maude_sig::{minimal_maude_sig, sym_enc_maude_sig, xor_maude_sig};
 
@@ -314,7 +333,9 @@ fn certified_xor_decryption_variants_preserve_the_kind_level_residual() {
     };
     let native =
         MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
-    check(&native);
+    assert_eq!(native.reduce(&product).unwrap(), residual);
+    let refused = native.variants(&query);
+    assert!(unsupported_variants(&refused), "{refused:?}");
     assert_eq!(native.stats().var_count, 0);
     assert_eq!(native.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {

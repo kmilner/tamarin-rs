@@ -24,6 +24,14 @@ fn variable(name: &str) -> LNTerm {
     Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)))
 }
 
+/// Whether `result` is the error that stops a native or proved-only session
+/// when no in-process route lists the variants of a request.
+fn unsupported_variants<T: std::fmt::Debug>(result: &Result<T, MaudeError>) -> bool {
+    use tamarin_term::maude_proc::VARIANTS_UNSUPPORTED;
+    matches!(result, Err(MaudeError::NativeFailure(reason))
+        if reason.starts_with(VARIANTS_UNSUPPORTED) && reason.contains("--algebra-backend=maude"))
+}
+
 /// Whether `arm` unifies every equation: both sides become the same term.
 fn solves(eqs: &[Equal<LNTerm>], arm: &[(LVar, LNTerm)]) -> bool {
     use tamarin_term::subst::{apply_vterm, Subst};
@@ -159,9 +167,8 @@ fn an_unencodable_successful_factor_cannot_answer_an_ac_free_query() {
 #[test]
 fn missing_operations_return_explicit_errors() {
     let h = native();
-    assert!(matches!(
-        h.variants(&tamarin_term::builtin::fst(variable("x"))),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
+    assert!(unsupported_variants(
+        &h.variants(&tamarin_term::builtin::fst(variable("x")))
     ));
     let h = native();
     assert!(matches!(
@@ -1450,10 +1457,7 @@ fn constructor_variants_check_declared_operators_and_all_rule_heads() {
         },
     ));
     let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert!(matches!(
-        h.variants(&k),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
-    ));
+    assert!(unsupported_variants(&h.variants(&k)));
 }
 
 #[test]
@@ -2316,10 +2320,7 @@ fn fresh_xor_variants_share_a_fresh_witness_and_require_the_exact_live_rules() {
     ] {
         let mut changed = sig.clone();
         changed.st_rules.insert(change);
-        assert!(matches!(
-            new(changed.clone()).variants(&term),
-            Err(MaudeError::UnsupportedOperation("variant generation"))
-        ));
+        assert!(unsupported_variants(&new(changed.clone()).variants(&term)));
         let reduced = new(changed).reduce(&xor(var(x), var(x)));
         match settled {
             Some(normal) => assert_eq!(reduced.unwrap(), normal),
@@ -2404,16 +2405,13 @@ fn dh_stable_variants_respect_the_active_equations_and_variable_sorts() {
     ));
     let h = native(changed);
     let tower = exp(exp(pub_term("g"), r.clone()), s.clone());
-    assert!(matches!(
-        h.variants(&tower),
-        Err(MaudeError::UnsupportedOperation("variant generation"))
-    ));
+    assert!(unsupported_variants(&h.variants(&tower)));
     // A Msg exponent may become one. A Msg base may become DH-neutral or
     // itself be an exponentiation. Both are genuine narrowing queries.
     for open in [exp(pub_term("g"), y), exp(x, r)] {
         match native(sig.clone()).variants(&open) {
             Ok(arms) => assert!(arms.len() > 1),
-            Err(MaudeError::UnsupportedOperation("variant generation")) => {}
+            refused @ Err(_) if unsupported_variants(&refused) => {}
             other => panic!("unexpected DH variant result: {other:?}"),
         }
     }

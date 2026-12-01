@@ -46,7 +46,6 @@ impl Fixture {
             .env("PATH", "")
             .env_remove("TAM_RS_NATIVE_REFERENCE")
             .env_remove("TAM_RS_VARIANT_CHECK_WORK")
-            .env_remove("TAM_RS_NATIVE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_FUEL")
             .env_remove("TAM_DBG_VARIANTS");
@@ -145,7 +144,7 @@ fn reference_proves_mixed_subterm_and_reducible_ground_equations_with_dh() {
 #[test]
 fn user_equation_chain_and_pairing_prove_both_traces_without_maude() {
     let fixture = Fixture::new(include_str!("fixtures/native_user_equations_pairing.spthy"));
-    for reference in ["0", "variants", "1"] {
+    for reference in ["0", "1"] {
         let output = fixture
             .command()
             .env("TAM_RS_NATIVE_REFERENCE", reference)
@@ -415,54 +414,55 @@ fn proved_only_takes_no_normal_form_verdict_from_rust() {
 
 /// Rules whose variants no specialised solver covers: a destructor or an
 /// inverse above an exponentiation or an exclusive-or of two received
-/// messages. Proved-only used to hand these to a Lean search that did not
-/// return. Where the contract export of Maude's listings gives up (here
-/// after one question), folding variant narrowing proposes the families, the
-/// certificate checker accepts them, and the proofs are those of the Maude
-/// backend.
+/// messages. The contract export of Maude's listings lists their families,
+/// and the proofs are those of the Maude backend. Where it gives up (here
+/// after one question), no in-process route lists them: the run stops with
+/// an error that names the term and the backend and points at the Maude
+/// backend, without asking Maude, and nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn folded_rule_variants_prove_the_traces_without_maude() {
+fn rule_variants_beyond_the_solvers_come_from_the_contract_export_or_stop_the_run() {
     for theory in [
         include_str!("fixtures/native_folded_decryption.spthy"),
         include_str!("fixtures/native_folded_projection.spthy"),
         include_str!("fixtures/native_folded_inverse.spthy"),
     ] {
         let fixture = Fixture::new(theory);
-        let output = fixture
-            .command()
-            .env("TAM_RS_MAUDE_VARIANTS_WORK", "1")
-            .env("TAM_MAUDE_CACHE_STATS", "1")
-            .env("TAM_DBG_VARIANTS", "1")
-            .arg("--prove")
-            .arg(fixture.dir.join("input.spthy"))
-            .output()
-            .unwrap();
-        assert!(!fixture.dir.join("called").exists());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("reachable (exists-trace): verified (4 steps)"),
-            "{stdout}"
-        );
-        // The family of the rule came from the folding proposer and no
-        // family from an export that is used without the checker.
-        assert!(stderr.contains("[variants] solver fold"), "{stderr}");
-        assert!(!stderr.contains("solver checked_export"), "{stderr}");
-        let mut unchecked = 0;
-        for line in stderr.lines() {
-            if let Some(row) = line.strip_prefix("[VARIANT_ROUTES] ") {
-                for cell in row.split(' ') {
-                    if let Some(count) = cell.strip_prefix("checked_export=") {
-                        unchecked += count.parse::<u64>().unwrap();
-                    }
-                }
-            } else if let Some(row) = line.strip_prefix("[ALGEBRA_PROVENANCE] variants fresh: ") {
-                assert!(row.contains("assumed=0 native_rust=0"), "{line}");
+        for backend in ["native", "proved-only"] {
+            let output = fixture
+                .command_on(backend)
+                .arg("--prove")
+                .arg(fixture.dir.join("input.spthy"))
+                .output()
+                .unwrap();
+            let (code, stdout, stderr) = outcome(&output);
+            assert_eq!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+            assert!(
+                stdout.contains("reachable (exists-trace): verified (4 steps)"),
+                "{backend}: {stdout}"
+            );
+            let output = fixture
+                .command_on(backend)
+                .env("TAM_RS_MAUDE_VARIANTS_WORK", "1")
+                .arg("--prove")
+                .arg(fixture.dir.join("input.spthy"))
+                .output()
+                .unwrap();
+            let (code, stdout, stderr) = outcome(&output);
+            assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+            assert!(output.stdout.is_empty(), "{backend}: {stdout}");
+            for part in [
+                "no in-process route lists the variants of ".to_owned(),
+                format!(" on --algebra-backend={backend}: the proved export of Maude's variant listings ran out of fuel or work"),
+                "No incomplete set of variants was used; --algebra-backend=maude computes them with Maude".to_owned(),
+            ] {
+                assert!(stderr.contains(&part), "{backend}: {stderr}");
             }
+            assert!(
+                !fixture.dir.join("called").exists(),
+                "{backend} invoked Maude"
+            );
         }
-        assert_eq!(unchecked, 0, "{stderr}");
     }
 }
 
@@ -530,8 +530,9 @@ fn pairing_and_bilinear_proofs_complete_without_probing_or_starting_maude() {
 #[test]
 fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     // Two rules for the same redex give distinct irreducible observations:
-    // the equations are not confluent, and the checker rejects the family
-    // listed on the premise that they are.
+    // the equations are not confluent, the checker rejects the family the
+    // contract export of Maude's listings lists on the premise that they
+    // are, and no specialised solver covers the query.
     let fixture = Fixture::new(&SIMPLE.replace(
         "rule Emit:",
         "functions: pick/1\nequations: pick(<x,y>) = x, pick(<x,y>) = y\n\nrule Pick:\n  [In(x)] --[ Seen(pick(x)) ]-> []\n\nrule Emit:",
@@ -541,10 +542,14 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stdout}\n{stderr}");
-    assert!(
-        stderr.contains("The equations may not be convergent or AC-coherent"),
-        "{stderr}"
-    );
+    for part in [
+        "no in-process route lists the variants of LIST(x, pick(x)) on \
+         --algebra-backend=proved-only: the certificate checker did not accept the listing",
+        "(the equations may not be convergent or AC-coherent)",
+        "--algebra-backend=maude computes them with Maude",
+    ] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
     assert!(!stdout.contains("verified"), "{stdout}");
     assert!(
         !out_path.exists(),
@@ -796,16 +801,14 @@ fn native_prints_what_proved_only_prints_without_maude() {
 }
 
 /// `f(s(x)) = s(f(x))` lacks the finite variant property, so no search for
-/// a complete family of the variants of `f(x)` ends. Native's own route used
-/// to run it in the general export, which has no work bound and no
-/// interrupt, and the run did not return. Now the search stops at its bound
-/// (here a small one) and the run fails with an error that names the term
-/// and points at the equations, without using an incomplete family or
-/// asking Maude. On both backends the contract export of Maude's listings
-/// gives up first, when its fuel (here a small one, and no bound on its
-/// questions) runs out of layers, and says so. The Subterm Convergence warning
-/// that the error points at is printed on stderr before it, and nothing
-/// reaches stdout.
+/// a complete family of the variants of `f(x)` ends. On both backends the
+/// contract export of Maude's listings gives up when its fuel (here a small
+/// one, and no bound on its questions) runs out of layers, and says so; no
+/// specialised solver covers the query, so the run fails with an error that
+/// names the term and the backend, says why the export gave up and points
+/// at the Maude backend, without using an incomplete family or asking Maude.
+/// The Subterm Convergence warning of the equation is printed on stderr
+/// before it, and nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
 fn variants_without_a_finite_family_stop_the_run_with_an_error() {
@@ -813,7 +816,6 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
     for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
-            .env("TAM_RS_NATIVE_VARIANTS_WORK", "8192")
             .env("TAM_RS_MAUDE_VARIANTS_FUEL", "64")
             .env("TAM_RS_MAUDE_VARIANTS_WORK", "0")
             .env("TAM_DBG_VARIANTS", "1")
@@ -828,12 +830,17 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
         assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
         assert!(output.stdout.is_empty(), "{backend}: {stdout}");
         for part in [
-            "variant computation did not finish for LIST(x, f(x), f(x)): the search did not \
-             finish within 8192 narrowing sites (TAM_RS_NATIVE_VARIANTS_WORK sets the bound",
-            "The equational theory may lack the finite variant property",
-            "No incomplete set of variants was used",
+            format!(
+                "no in-process route lists the variants of LIST(x, f(x), f(x)) on \
+                 --algebra-backend={backend}: the proved export of Maude's variant listings \
+                 ran out of fuel or work, as it does on equations without the finite variant \
+                 property, and no specialised solver covers it."
+            ),
+            "No incomplete set of variants was used; --algebra-backend=maude computes them \
+             with Maude"
+                .to_owned(),
         ] {
-            assert!(stderr.contains(part), "{backend}: {stderr}");
+            assert!(stderr.contains(&part), "{backend}: {stderr}");
         }
         let all = String::from_utf8_lossy(&output.stderr);
         // The contract export of Maude's listings gives up when its fuel
@@ -865,14 +872,14 @@ convergent and has the finite variant property, you can ignore this warning and 
     f(s(x)) = s(f(x))
 ";
 
-/// A protocol rule whose variants do not finish fails the run before the
-/// wellformedness report exists. The Subterm Convergence and AC Coherence
+/// A protocol rule whose variants no in-process route lists fails the run
+/// before the wellformedness report exists. The Subterm Convergence and AC Coherence
 /// warnings that the error points at are then computed for the error
 /// (the latter by a new session of the backend) and printed on stderr
 /// before it, in the report's words; nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn unfinished_rule_variants_print_the_equation_warnings_first() {
+fn unlisted_rule_variants_print_the_equation_warnings_first() {
     let fixture = Fixture::new(
         "theory Both begin\n\
          functions: f/1, s/1, merge/2 [AC]\n\
@@ -885,7 +892,6 @@ fn unfinished_rule_variants_print_the_equation_warnings_first() {
     for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
-            .env("TAM_RS_NATIVE_VARIANTS_WORK", "8192")
             .env("TAM_RS_MAUDE_VARIANTS_FUEL", "64")
             .args(["--no-ndc", "--prove"])
             .arg(fixture.dir.join("input.spthy"))
@@ -900,8 +906,8 @@ fn unfinished_rule_variants_print_the_equation_warnings_first() {
         assert!(output.stdout.is_empty(), "{backend}: {all}");
         let error = all
             .find(
-                "error: Maude error: native algebra backend failed: variant computation did not \
-                   finish for LIST(x, f(x)):",
+                "error: Maude error: native algebra backend failed: no in-process route lists \
+                 the variants of LIST(x, f(x)) on",
             )
             .unwrap_or_else(|| panic!("{backend}: {all}"));
         let subterm = all

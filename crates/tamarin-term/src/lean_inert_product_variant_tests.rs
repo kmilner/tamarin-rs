@@ -157,10 +157,7 @@ fn inert_product_cannot_share_an_operand_with_two_possible_normal_values() {
     // different products. Repeated slots do not justify choosing one value.
     let product = f_app_ac(AcSym::Union, vec![choose.clone(), choose]);
     let query = f_app_list(vec![product, x]);
-    assert!(matches!(
-        native.variants(&query),
-        Err(crate::maude_proc::MaudeError::UnsupportedOperation(
-            "variant generation"
-        ))
+    assert!(crate::maude_proc::unsupported_variants(
+        &native.variants(&query)
     ));
 }

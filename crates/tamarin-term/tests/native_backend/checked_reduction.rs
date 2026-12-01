@@ -150,9 +150,7 @@ fn certified_mixed_table_retries_reduction_past_the_checked_depth() {
 #[test]
 fn full_table_checks_macro_expansion_at_the_term_boundary() {
     use tamarin_term::builtin::{fst, pair};
-    use tamarin_term::lean_unification::{
-        test_support::reduction_for_convergent_theory, variants_for_convergent_theory,
-    };
+    use tamarin_term::lean_unification::test_support::reduction_for_convergent_theory;
 
     let alias = NoEqSym::new(
         b"project_after_expansion",
@@ -167,12 +165,8 @@ fn full_table_checks_macro_expansion_at_the_term_boundary() {
         reduction_for_convergent_theory(&sig, &expanded).unwrap(),
         Some(value)
     );
-    assert_eq!(
-        variants_for_convergent_theory(&sig, &expanded).unwrap(),
-        Some(vec![vec![]])
-    );
     // Parser macros disable RuleTable preparation. A protocol session still
-    // reaches both complete kernels using the expanded terms and source rules.
+    // reduces and lists variants using the expanded terms and source rules.
     let handle = MaudeHandle::start_for_tamarin_theory(
         MISSING,
         sig.clone(),
@@ -208,10 +202,6 @@ fn full_table_checks_macro_expansion_at_the_term_boundary() {
     let unexpanded = f_app_no_eq(alias, vec![pub_term("input")]);
     assert_eq!(
         reduction_for_convergent_theory(&sig, &unexpanded).unwrap(),
-        None
-    );
-    assert_eq!(
-        variants_for_convergent_theory(&sig, &unexpanded).unwrap(),
         None
     );
 }

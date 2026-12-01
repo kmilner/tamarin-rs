@@ -5,7 +5,7 @@
 //!     build --profile ci -p tamarin-term --features lean-unification --example audit_fuzz
 //!
 //! Subcommands (binary: target/ci/examples/audit_fuzz):
-//!   drive    --cfg native|reference|refvar --seed S --iters N --workers W --out DIR
+//!   drive    --cfg native|reference --seed S --iters N --workers W --out DIR
 //!            [--sigs a,b] [--weights u,m,k,r,v]      spawn W workers, restart them after hangs
 //!            [--heavy] [--shapes PCT]                wider AC applications; PCT% of the unify and
 //!                                                    match queries drawn from the AC shape templates
@@ -2037,14 +2037,12 @@ pub(crate) mod imp {
     enum Cfg {
         Native,
         Reference,
-        RefVar,
     }
     impl Cfg {
         fn parse(s: &str) -> Cfg {
             match s {
                 "native" => Cfg::Native,
                 "reference" => Cfg::Reference,
-                "refvar" => Cfg::RefVar,
                 _ => panic!("unknown cfg {s}"),
             }
         }
@@ -2052,13 +2050,11 @@ pub(crate) mod imp {
             match self {
                 Cfg::Native => "native",
                 Cfg::Reference => "reference",
-                Cfg::RefVar => "refvar",
             }
         }
         fn env(self) -> Vec<(&'static str, &'static str)> {
             match self {
                 Cfg::Reference => vec![("TAM_RS_NATIVE_REFERENCE", "1")],
-                Cfg::RefVar => vec![("TAM_RS_NATIVE_REFERENCE", "variants")],
                 _ => vec![],
             }
         }

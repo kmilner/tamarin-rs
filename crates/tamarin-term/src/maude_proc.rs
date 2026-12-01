@@ -697,6 +697,52 @@ impl MaudeVariants {
     }
 }
 
+/// Why the contract export of Maude's listings did not answer a `get
+/// variants` command ([`MaudeHandle::variants_as_maude`]), for the error of a
+/// session whose specialised solvers do not answer it either.
+#[cfg(feature = "lean-unification")]
+#[derive(Clone, Copy, Debug)]
+enum ListingMiss {
+    /// The export did not take the request.
+    Declined,
+    /// The export gave up, for the reason it gave if any.
+    GaveUp(Option<crate::lean_unification::GaveUp>),
+    /// On proved-only, the checker did not accept the export's family on a
+    /// table the certifier did not accept.
+    Refused,
+}
+
+#[cfg(feature = "lean-unification")]
+impl ListingMiss {
+    fn describe(self) -> &'static str {
+        use crate::lean_unification::GaveUp;
+        match self {
+            Self::Declined => {
+                "the proved export of Maude's variant listings does not take the request \
+                 (a term outside the theory, or a name in the equations)"
+            }
+            Self::GaveUp(Some(GaveUp::Exhausted)) => {
+                "the proved export of Maude's variant listings ran out of fuel or work, \
+                 as it does on equations without the finite variant property"
+            }
+            Self::GaveUp(Some(GaveUp::Incoherent)) => {
+                "the proved export of Maude's variant listings gave up: the equations are \
+                 not AC-coherent, or the term has a kind-level product"
+            }
+            Self::GaveUp(Some(GaveUp::Rules)) => {
+                "the proved export of Maude's variant listings gave up: the module's \
+                 equations and the rewrite table are not instances of each other"
+            }
+            Self::GaveUp(_) => "the proved export of Maude's variant listings gave up",
+            Self::Refused => {
+                "the certificate checker did not accept the listing of the proved export \
+                 on a rewrite table the certifier did not accept (the equations may not be \
+                 convergent or AC-coherent)"
+            }
+        }
+    }
+}
+
 /// A backend failure held by the parallel job that ran into it.
 struct JobFailure {
     session: std::sync::Weak<SharedMaudeCaches>,
@@ -1300,23 +1346,19 @@ pub const UNCERTIFIED_TABLE: &str =
 
 /// `TAM_RS_NATIVE_REFERENCE` selects the operations that native and
 /// proved-only answer from the whole-command exports alone, where they
-/// otherwise do more: `1` for all three, `0` for none, or a comma separated
-/// list of `reduce`, `variants` and `unify`.
+/// otherwise do more: `1` for both, `0` for none, or a comma separated
+/// list of `reduce` and `unify`.
 ///
 /// `reduce` skips the normal-form shortcuts and the memo, and accepts the
-/// convergence premise for an uncertified table. `variants` skips the export
-/// of Maude's listings and takes the general export
-/// (`tamarin_general_variants`) as the only proposer in place of the Rust
-/// solvers; its family goes through the certificate checker like one a Rust
-/// solver proposes. `unify`, on proved-only, answers a unification with the
-/// total unifier's family alone, without proposing native's family to the
-/// check of [`MaudeHandle::certified_unifiers`]. The rest of the struct holds
-/// the bounds that the other `TAM_RS_*` variables below set.
+/// convergence premise for an uncertified table. `unify`, on proved-only,
+/// answers a unification with the total unifier's family alone, without
+/// proposing native's family to the check of
+/// [`MaudeHandle::certified_unifiers`]. The rest of the struct holds the
+/// bounds that the other `TAM_RS_*` variables below set.
 #[cfg(feature = "lean-unification")]
 #[derive(Debug, Clone, Copy)]
 struct Reference {
     reduce: bool,
-    variants: bool,
     unify: bool,
     /// The work bound of the variant certificate checker. See
     /// [`VARIANT_CHECK_WORK`].
@@ -1333,9 +1375,6 @@ struct Reference {
     /// The fuel of one call of the contract export of Maude's variant
     /// listings. See [`MAUDE_VARIANTS_FUEL`].
     maude_variants_fuel: u64,
-    /// The narrowing sites native's own variant search may visit on a table
-    /// the certifier did not accept. See [`NATIVE_VARIANTS_WORK`].
-    native_variants_work: u64,
     /// Replaces the family a solver proposed before it is checked.
     #[cfg(test)]
     tamper_variants: Option<fn(&mut crate::lean_unification::Substitutions)>,
@@ -1387,14 +1426,12 @@ impl Default for Reference {
     fn default() -> Self {
         Self {
             reduce: false,
-            variants: false,
             unify: false,
             variant_check_work: VARIANT_CHECK_WORK_DEFAULT,
             variant_check_search: VARIANT_CHECK_SEARCH_DEFAULT,
             search_work: SEARCH_WORK_DEFAULT,
             maude_variants_work: MAUDE_VARIANTS_WORK_DEFAULT,
             maude_variants_fuel: MAUDE_VARIANTS_FUEL_DEFAULT,
-            native_variants_work: NATIVE_VARIANTS_WORK_DEFAULT,
             #[cfg(test)]
             tamper_variants: None,
             #[cfg(test)]
@@ -1512,42 +1549,24 @@ pub const MAUDE_VARIANTS_FUEL: &str = "TAM_RS_MAUDE_VARIANTS_FUEL";
 #[cfg(feature = "lean-unification")]
 const MAUDE_VARIANTS_FUEL_DEFAULT: u64 = 1 << 10;
 
-/// `TAM_RS_NATIVE_VARIANTS_WORK=<n>` sets the work bound of native's own
-/// variant search on a table the certifier did not accept, in narrowing
-/// sites, on native and proved-only; `0` removes the bound.
-///
-/// Where no specialised solver lists the variants of a request and the
-/// certifier did not accept the session's rewrite table, folding variant
-/// narrowing searches for a complete family under the theory author's
-/// premise that the equations are convergent and have the finite variant
-/// property. Without that property the search does not end. It is run with
-/// a bound on the narrowing sites it visits that starts at 8192 and grows
-/// fourfold up to this bound; a search that has not finished within it stops
-/// the session with an error that names the term and points at the
-/// equations. No partial family is used, and the Maude backend is never
-/// asked. Each call also stops on cancellation and at
-/// [`VARIANT_CHECK_SEARCH`] search steps. The count is a function of the
-/// request alone, so the bound is deterministic.
-pub const NATIVE_VARIANTS_WORK: &str = "TAM_RS_NATIVE_VARIANTS_WORK";
+/// The start of the error that stops a native or proved-only session when
+/// no in-process route lists the variants of a request: the contract export
+/// of Maude's listings declined or gave up, and no specialised solver
+/// answered. The error names the term and the backend and points at the
+/// Maude backend; no incomplete set of variants is used.
+pub const VARIANTS_UNSUPPORTED: &str = "no in-process route lists the variants of";
 
-/// The bound without [`NATIVE_VARIANTS_WORK`]. On `f(s(x)) = s(f(x))`, which
-/// lacks the finite variant property, the search gives up after 12 s.
-#[cfg(feature = "lean-unification")]
-const NATIVE_VARIANTS_WORK_DEFAULT: u64 = 1 << 16;
-
-/// The start of the error that fails a native or proved-only session whose
-/// own variant search did not finish within its bounds.
-pub const VARIANTS_UNFINISHED: &str = "variant computation did not finish for";
-
-/// The start of the error that fails a native or proved-only session whose
-/// checker rejected the family listed on the theory author's premise that the
-/// equations are convergent and have the finite variant property.
-pub const VARIANTS_FAILED: &str = "variant computation failed for";
-
-/// Whether `message` reports one of the two failures above, whose text
-/// points at the Subterm Convergence and AC Coherence warnings.
+/// Whether `message` reports the failure above, whose cause may be the
+/// equations that Tamarin flags with a Subterm Convergence or AC Coherence
+/// warning.
 pub fn is_variant_failure(message: &str) -> bool {
-    message.contains(VARIANTS_UNFINISHED) || message.contains(VARIANTS_FAILED)
+    message.contains(VARIANTS_UNSUPPORTED)
+}
+
+/// Whether `result` is the error above.
+#[cfg(all(test, feature = "lean-unification"))]
+pub(crate) fn unsupported_variants<T>(result: &Result<T, MaudeError>) -> bool {
+    matches!(result, Err(MaudeError::NativeFailure(reason)) if reason.starts_with(VARIANTS_UNSUPPORTED))
 }
 
 /// The work bound of one call of the unify check on proved-only
@@ -1577,7 +1596,6 @@ impl Reference {
             if value == "1" {
                 selected = Self {
                     reduce: true,
-                    variants: true,
                     unify: true,
                     ..Self::default()
                 };
@@ -1588,7 +1606,6 @@ impl Reference {
                 for operation in named {
                     match operation {
                         "reduce" => selected.reduce = true,
-                        "variants" => selected.variants = true,
                         "unify" => selected.unify = true,
                         _ => {
                             return Err(MaudeError::Other(format!(
@@ -1634,14 +1651,6 @@ impl Reference {
                     )))
                 }
             };
-        }
-        if let Some(value) = std::env::var_os(NATIVE_VARIANTS_WORK) {
-            let value = value.to_string_lossy();
-            selected.native_variants_work = value.parse().map_err(|_| {
-                MaudeError::Other(format!(
-                    "{NATIVE_VARIANTS_WORK}: expected a number of narrowing sites, got {value:?}"
-                ))
-            })?;
         }
         if let Some(value) = std::env::var_os(SEARCH_WORK) {
             let value = value.to_string_lossy();
@@ -2363,13 +2372,11 @@ impl MaudeHandle {
         }
     }
 
-    /// Normalize, list variants and unify through the whole-command exports
-    /// alone, or not.
+    /// Normalize and unify through the whole-command exports alone, or not.
     #[cfg(all(test, feature = "lean-unification"))]
     pub(crate) fn set_reference(&mut self, all: bool) {
         self.reference = Reference {
             reduce: all,
-            variants: all,
             unify: all,
             ..Reference::default()
         };
@@ -4917,23 +4924,24 @@ impl MaudeHandle {
             .collect())
     }
 
+    /// The specialised Rust solvers, in order: pairing, the exclusive-or of
+    /// two fresh values, the constructor rule table and the joined solver.
+    /// Each family is a proposal that the checker has yet to accept.
+    /// [`Outcome::Unsupported`](crate::lean_unification::Outcome) when none
+    /// of them covers the query.
     #[cfg(feature = "lean-unification")]
-    fn bounded_variants(
+    fn solver_variants(
         &self,
         sig: &MaudeSig,
         query: &LNTerm,
-        finite_variants: impl Fn() -> bool,
-    ) -> Result<(crate::lean_unification::Outcome, VariantRoute), crate::lean_unification::Error>
-    {
+    ) -> Result<crate::lean_unification::Outcome, crate::lean_unification::Error> {
         use crate::lean_unification::{pairing_variants, Outcome};
-        // Every family but the last is assembled by a specialised Rust
-        // solver, and is a proposal that the checker has yet to accept.
         let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS");
         let rust = |outcome, solver: &str| {
             if trace {
                 eprintln!("[variants] solver {solver}");
             }
-            Ok((outcome, VariantRoute::Proposer))
+            Ok(outcome)
         };
         let pairing = pairing_variants(sig, query)?;
         if let Outcome::Complete(_) = pairing {
@@ -4947,42 +4955,7 @@ impl MaudeHandle {
         }
         match theory.variants(query)? {
             Outcome::Unsupported => match theory.joined_variants(query)? {
-                Outcome::Unsupported => {
-                    // No specialised solver covers the query. Folding
-                    // variant narrowing proposes a family for any sorted
-                    // query; like every proposal it is used only if the
-                    // checker accepts it. The search ends only when the
-                    // table has the finite variant property, so it runs only
-                    // where the certifier proved that property. Kind-level products
-                    // go to the bounded search below, and so does every
-                    // query on a table the certifier did not accept.
-                    if !crate::lean_unification::kind_level(query)
-                        && finite_variants()
-                        && let Outcome::Complete(family) = theory.fold_variants(
-                            sig,
-                            query,
-                            self.reference.variant_check_search,
-                            crate::lean_unification::FOLD_WORK_LIMIT,
-                        )?
-                    {
-                        // The search lists the layers in Maude's order. The
-                        // witnesses get Maude's numbering, and a family
-                        // without AC or C operators Maude's exact order.
-                        return rust(
-                            Outcome::Complete(theory.maude_listing(sig, query, family)?),
-                            "fold",
-                        );
-                    }
-                    // The bounded narrowing search of the Lean library is a
-                    // proposer like the others: its family is used only if
-                    // the checker accepts it.
-                    if trace {
-                        eprintln!("[variants] solver checked_export");
-                    }
-                    theory
-                        .checked_variants(sig, query, &finite_variants)
-                        .map(|outcome| (outcome, VariantRoute::CheckedExport))
-                }
+                Outcome::Unsupported => rust(Outcome::Unsupported, "none"),
                 // The join solver lists a family in the order of its own
                 // search. Maude's listing is restored before the check.
                 Outcome::Complete(family) => rust(
@@ -5013,22 +4986,22 @@ impl MaudeHandle {
     /// table it takes the family only once the checker accepted it, as its
     /// own route takes every family there.
     ///
-    /// `None` when the export gave up or did not take the request, or (on
-    /// proved-only) the checker did not accept its family: the backend's own
-    /// route then answers. A verdict is kept for the session by the
-    /// command's bytes.
+    /// `Err` saying why when the export gave up or did not take the
+    /// request, or (on proved-only) the checker did not accept its family:
+    /// the specialised solvers then answer, if any covers the request. A
+    /// verdict is kept for the session by the command's bytes.
     #[cfg(feature = "lean-unification")]
     fn variants_as_maude(
         &self,
         t: &LNTerm,
-    ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, MaudeError> {
+    ) -> Result<Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, ListingMiss>, MaudeError> {
         cancellation::check()?;
         let stats = &self.caches.stats;
         if self.native_theory().is_none() {
             stats
                 .maude_variants_declined
                 .fetch_add(1, Ordering::Relaxed);
-            return Ok(None);
+            return Ok(Err(ListingMiss::Declined));
         }
         let mut ctx = ConvCtx::new();
         let mt = lterm_to_mterm_global(t, &mut ctx);
@@ -5075,7 +5048,8 @@ impl MaudeHandle {
         // are convergent. Proved-only, whose own route submits every family
         // on such a table to the certificate checker and fails where the
         // checker finds the premise false, submits this one too, as native
-        // does a proposal: its own route answers if the checker refuses it.
+        // does a proposal: the specialised solvers answer if the checker
+        // refuses it.
         let check_listing = self.backend == AlgebraBackend::ProvedOnly;
         let msubsts = match memo.verdict {
             MaudeVariants::Proved(msubsts, origin)
@@ -5094,12 +5068,16 @@ impl MaudeHandle {
                     self.caches.provenance.record(Asked::Variants, origin);
                 }
                 trace_variant_family(t, &answers);
-                return Ok(Some(answers));
+                return Ok(Ok(answers));
             }
             MaudeVariants::Proved(msubsts, _) => msubsts,
             other => {
                 other.count(stats);
-                return Ok(None);
+                return Ok(Err(match other {
+                    MaudeVariants::Refused => ListingMiss::Refused,
+                    MaudeVariants::Declined => ListingMiss::Declined,
+                    _ => ListingMiss::GaveUp(proved_gave_up),
+                }));
             }
         };
         let answers = decode_variants(&msubsts, &ctx)?;
@@ -5125,7 +5103,7 @@ impl MaudeHandle {
                     self.caches.provenance.record(Asked::Variants, origin);
                 }
                 trace_variant_family(t, &answers);
-                Ok(Some(answers))
+                Ok(Ok(answers))
             }
             Err(refused) => {
                 if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
@@ -5141,7 +5119,7 @@ impl MaudeHandle {
                     );
                 }
                 MaudeVariants::Refused.count(stats);
-                Ok(None)
+                Ok(Err(ListingMiss::Refused))
             }
         }
     }
@@ -5215,117 +5193,18 @@ impl MaudeHandle {
         })
     }
 
-    /// Native's own route for a request no specialised solver and no bounded
-    /// search answered, on a session started for a Tamarin theory: the
-    /// theory author's premise is that the equations are convergent and have
-    /// the finite variant property, which the certifier did not establish.
-    /// Folding variant narrowing proposes the family within the bound
-    /// [`NATIVE_VARIANTS_WORK`]; the caller uses it only once the checker
-    /// accepted it. A search that does not finish within the bound fails the
-    /// session ([`Self::unfinished_variants`]): no partial family is used.
-    /// A kind-level query, and a table outside the folding search, go to
-    /// `reference`, the general export, which has neither a work bound nor
-    /// an interrupt: one of its calls on `merge(x, merge(x, r)) = merge(x, r)`
-    /// with `merge(x, x) = x` did not return within two minutes, where
-    /// folding lists the five variants in 19 ms.
+    /// Stop the session because no in-process route lists the variants of
+    /// `t`: the contract export of Maude's listings did not answer (`miss`
+    /// says why) and no specialised solver covers the request.
     #[cfg(feature = "lean-unification")]
-    fn premise_variants(
-        &self,
-        t: &LNTerm,
-        reference: impl FnOnce() -> Result<
-            (crate::lean_unification::Outcome, VariantRoute),
-            crate::lean_unification::Error,
-        >,
-    ) -> Result<(crate::lean_unification::Outcome, VariantRoute), MaudeError> {
-        use crate::lean_unification::{Error, Outcome};
-        if !crate::lean_unification::kind_level(t)
-            && let Some(theory) = self.native_rules()
-        {
-            if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
-                eprintln!("[variants] solver fold (theory premise)");
-            }
-            match theory.fold_variants(
-                &self.sig,
-                t,
-                self.reference.variant_check_search,
-                self.reference.native_variants_work,
-            ) {
-                Ok(Outcome::Complete(family)) => {
-                    let family = theory
-                        .maude_listing(&self.sig, t, family)
-                        .map_err(|error| self.lean_error(error))?;
-                    return Ok((Outcome::Complete(family), VariantRoute::GeneralExport));
-                }
-                Ok(Outcome::Unsupported) => {}
-                Err(error @ (Error::VariantSearchBudget { .. } | Error::SearchBudget { .. })) => {
-                    return Err(self.unfinished_variants(t, &error));
-                }
-                Err(error) => return Err(self.lean_error(error)),
-            }
-        }
-        reference().map_err(|error| self.lean_error(error))
-    }
-
-    /// [`Self::checked_family`] for a family listed under the theory
-    /// author's premise ([`Self::premise_variants`]). A family the checker
-    /// rejects is not complete for the equations, so the premise does not
-    /// hold for them, and the error says so.
-    #[cfg(feature = "lean-unification")]
-    fn premise_family(
-        &self,
-        t: &LNTerm,
-        family: &[Vec<(crate::lterm::LVar, LNTerm)>],
-    ) -> Result<(Origin, bool), MaudeError> {
-        match self.check_family(t, family)? {
-            Ok(accepted) => Ok(accepted),
-            Err(refused @ crate::lean_unification::Error::RejectedVariants { .. }) => {
-                Err(self.caches.fail(|| {
-                    NativeFailure::Runtime(format!(
-                        "{VARIANTS_FAILED} {t}: {refused}, family of {} members \
-                         listed on the premise that the equations are convergent and have the \
-                         finite variant property. The equations may not be convergent or \
-                         AC-coherent; check the equations that Tamarin flags with a Subterm \
-                         Convergence or AC Coherence warning. No incomplete set of variants \
-                         was used",
-                        family.len()
-                    ))
-                }))
-            }
-            Err(refused) => Err(self.caches.fail(|| {
-                NativeFailure::Runtime(format!(
-                    "{refused}; query {t}, family of {} members",
-                    family.len()
-                ))
-            })),
-        }
-    }
-
-    /// Fail the session because native's own variant search for `t` did not
-    /// finish within its bound (`error`).
-    #[cfg(feature = "lean-unification")]
-    fn unfinished_variants(
-        &self,
-        t: &LNTerm,
-        error: &crate::lean_unification::Error,
-    ) -> MaudeError {
-        use crate::lean_unification::Error;
-        let stopped = match error {
-            Error::SearchBudget { work, .. } => format!(
-                "one call of the search was stopped after {work} search steps \
-                 ({VARIANT_CHECK_SEARCH} sets the bound, 0 removes it)"
-            ),
-            Error::VariantSearchBudget { work } => format!(
-                "the search did not finish within {work} narrowing sites \
-                 ({NATIVE_VARIANTS_WORK} sets the bound, 0 removes it)"
-            ),
-            other => other.to_string(),
-        };
+    fn unsupported_variants(&self, t: &LNTerm, miss: ListingMiss) -> MaudeError {
+        let backend = self.backend.name();
         self.caches.fail(|| {
             NativeFailure::Runtime(format!(
-                "{VARIANTS_UNFINISHED} {t}: {stopped}. The equational theory \
-                 may lack the finite variant property; check the equations that Tamarin flags \
-                 with a Subterm Convergence or AC Coherence warning. No incomplete set of \
-                 variants was used"
+                "{VARIANTS_UNSUPPORTED} {t} on --algebra-backend={backend}: {}, and no \
+                 specialised solver covers it. No incomplete set of variants was used; \
+                 --algebra-backend=maude computes them with Maude",
+                miss.describe()
             ))
         })
     }
@@ -5342,80 +5221,43 @@ impl MaudeHandle {
         cancellation::check()?;
         // Native hands every request to the same route: the Maude backend
         // sends each one to Maude. Proved-only asks the same contract export
-        // first, and nothing else on that route.
-        #[cfg(feature = "lean-unification")]
-        if !self.backend.uses_maude()
-            && !self.reference.variants
-            && let Some(answers) = self.variants_as_maude(t)?
-        {
-            return Ok(answers);
-        }
+        // first. Where it does not answer, the specialised Rust solvers do;
+        // where none of them covers the request, the session stops.
         #[cfg(feature = "lean-unification")]
         if !self.backend.uses_maude() {
             use crate::lean_unification::Outcome;
-            // The general export lists a family for any table. It is a
-            // proposal that the checker has yet to accept.
-            let reference = || {
-                if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
-                    eprintln!("[variants] solver general_export");
-                }
-                crate::lean_unification::variants_for_convergent_theory(&self.sig, t).map(|rows| {
-                    (
-                        rows.map_or(Outcome::Unsupported, Outcome::Complete),
-                        VariantRoute::GeneralExport,
-                    )
-                })
+            let miss = match self.variants_as_maude(t)? {
+                Ok(answers) => return Ok(answers),
+                Err(miss) => miss,
             };
-            let (result, route) = if self.reference.variants {
-                reference().map_err(|error| self.lean_error(error))?
+            let Outcome::Complete(answers) = self
+                .solver_variants(&self.sig, t)
+                .map_err(|error| self.lean_error(error))?
+            else {
+                return Err(self.unsupported_variants(t, miss));
+            };
+            #[cfg(test)]
+            let answers = {
+                let mut answers = answers;
+                if let Some(tamper) = self.reference.tamper_variants {
+                    tamper(&mut answers);
+                }
+                answers
+            };
+            self.caches.provenance.record_route(VariantRoute::Proposer);
+            // Every family a solver listed is used only as a certificate that
+            // the checker accepted: a refusal returns here, before the family.
+            let (origin, cached) = self.checked_family(t, &answers)?;
+            if cached {
+                self.caches
+                    .provenance
+                    .record_cached(Asked::Variants, origin);
             } else {
-                // A table the certifier accepted is canonical and has the
-                // finite variant property.
-                let finite_variants = || {
-                    matches!(
-                        self.reduction_table(),
-                        Ok(Some(table)) if table.certified()
-                    )
-                };
-                match self
-                    .bounded_variants(&self.sig, t, finite_variants)
-                    .map_err(|error| self.lean_error(error))?
-                {
-                    (Outcome::Unsupported, _) if self.theory_fallback => {
-                        self.premise_variants(t, reference)?
-                    }
-                    other => other,
-                }
-            };
-            if let crate::lean_unification::Outcome::Complete(answers) = result {
-                #[cfg(test)]
-                let answers = {
-                    let mut answers = answers;
-                    if let Some(tamper) = self.reference.tamper_variants {
-                        tamper(&mut answers);
-                    }
-                    answers
-                };
-                self.caches.provenance.record_route(route);
-                // Every family, whichever solver or Lean search listed it,
-                // is used only as a certificate that the checker accepted: a
-                // refusal returns here, before the family.
-                let (origin, cached) = if route == VariantRoute::GeneralExport {
-                    self.premise_family(t, &answers)?
-                } else {
-                    self.checked_family(t, &answers)?
-                };
-                if cached {
-                    self.caches
-                        .provenance
-                        .record_cached(Asked::Variants, origin);
-                } else {
-                    self.caches.provenance.record(Asked::Variants, origin);
-                }
-                let answers = present_as_maude_variants(t, answers);
-                trace_variant_family(t, &answers);
-                return Ok(answers);
+                self.caches.provenance.record(Asked::Variants, origin);
             }
+            let answers = present_as_maude_variants(t, answers);
+            trace_variant_family(t, &answers);
+            return Ok(answers);
         }
         self.require_maude("variant generation")?;
         let mut ctx = ConvCtx::new();
