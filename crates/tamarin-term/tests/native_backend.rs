@@ -382,13 +382,17 @@ fn pairing_adapter_rejects_queries_outside_the_proven_fragment() {
     );
     // The contract export numbers the command's variables itself, and the
     // Maude backend's decoder gives the witnesses indices no query variable
-    // has, so the variants of the query are listed. The pairing solver's
-    // overflow is a failure of the session.
-    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    // has, so the variants of the query are listed. Where the export gives up
+    // (here after one question), the pairing solver's overflow is a failure
+    // of the session.
+    let h =
+        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
     assert_eq!(h.variants(&too_large).unwrap().len(), 2);
     h.check_backend_status().unwrap();
+    let mut h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    h.set_maude_variants_work(1);
     assert!(matches!(
-        h.observed_application_variants(&too_large),
+        h.variants(&too_large),
         Err(MaudeError::NativeFailure(_))
     ));
     assert!(h.check_backend_status().is_err());
@@ -398,7 +402,7 @@ fn pairing_adapter_rejects_queries_outside_the_proven_fragment() {
 /// its caches. A cancelled call does not.
 #[test]
 fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
-    use tamarin_term::builtin::fst;
+    use tamarin_term::builtin::{fst, snd};
     let caches = Arc::new(SharedMaudeCaches::default());
     let start = || {
         MaudeHandle::start_with_backend_and_caches(
@@ -409,7 +413,7 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
         )
         .unwrap()
     };
-    let h = start();
+    let mut h = start();
     let peer = start();
     let query = fst(variable("x"));
     let expected = h.variants(&query).unwrap();
@@ -426,13 +430,17 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
     peer.check_backend_status().unwrap();
     assert_eq!(peer.variants(&query).unwrap(), expected);
 
-    let too_large = fst(Term::Lit(Lit::Var(LVar::new(
+    // A query that no earlier call listed, so that no memo answers it.
+    let too_large = snd(Term::Lit(Lit::Var(LVar::new(
         "x",
         LSort::Msg,
         u64::MAX - 1,
     ))));
+    // The contract export gives up after one question and the pairing
+    // solver's fresh variables overflow.
+    h.set_maude_variants_work(1);
     assert!(matches!(
-        h.observed_application_variants(&too_large),
+        h.variants(&too_large),
         Err(MaudeError::NativeFailure(_))
     ));
     let reason = peer.check_backend_status().unwrap_err().to_string();

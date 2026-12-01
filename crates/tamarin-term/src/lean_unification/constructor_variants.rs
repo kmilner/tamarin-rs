@@ -293,19 +293,6 @@ impl RuleTable {
         (x.sort == LSort::Fresh && y.sort == LSort::Fresh).then_some([*x, *y])
     }
 
-    pub(crate) fn observed_application_variants(
-        &self,
-        t: &LNTerm,
-    ) -> Result<Option<Vec<crate::maude_proc::ApplicationVariant>>, Error> {
-        let Term::App(FunSym::NoEq(f), args) = t else {
-            return Ok(None);
-        };
-        let Some(rule) = self.narrowing.get(f) else {
-            return Ok(None);
-        };
-        rule.observed_variants(t, args)
-    }
-
     pub(crate) fn fresh_xor_variants(&self, query: &LNTerm) -> Result<Outcome, Error> {
         let terms = match query {
             Term::App(FunSym::List, args) => args.as_ref(),
