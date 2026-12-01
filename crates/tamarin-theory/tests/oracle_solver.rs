@@ -794,6 +794,7 @@ fn corpus_proof_skeleton_match_probe() {
     // can recurse deeper than rayon's default 2 MiB worker stack on
     // typing-class lemmas.
     let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(tamarin_test_support::corpus_workers())
         .stack_size(64 * 1024 * 1024)
         .build_global();
 
