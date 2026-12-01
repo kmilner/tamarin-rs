@@ -3,7 +3,7 @@ use super::{canonical_small_ac_answers, valued_variant_rows};
 use crate::algebra_backend::AlgebraBackend;
 use crate::builtin::msg_var;
 use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
-use crate::lean_unification::{Outcome, RuleTable, Substitutions};
+use crate::lean_unification::Substitutions;
 use crate::lterm::{LNTerm, LSort, LVar};
 use crate::maude_proc::MaudeHandle;
 use crate::maude_sig::{hash_maude_sig, MaudeSig};
@@ -155,8 +155,15 @@ fn check_ground_coverage(
     }
 }
 
+/// `merge(red, red) = red` and `merge(blue, blue) = blue` with `merge` AC are
+/// not AC-coherent: the contract export of Maude's listings gives up on
+/// their variants, Maude 3.5.1 omits proper AC extension variants (for
+/// example x = merge(red, z) makes merge(x, red) reduce to x), and no other
+/// in-process route lists a family, so proved-only stops with an error that
+/// says why. With the coherence extensions the export answers, with the
+/// complete family that Maude lists on the extended module.
 #[test]
-fn native_oracle_finite_ac_variants_include_proper_subproducts() {
+fn native_oracle_finite_ac_variants_need_the_coherence_extension() {
     let merge = AcFctSym::new(
         b"merge",
         Privacy::Public,
@@ -176,28 +183,31 @@ fn native_oracle_finite_ac_variants_include_proper_subproducts() {
         );
         value
     });
-    let sig = sig.refresh();
-    let native = MaudeHandle::start_for_tamarin_theory(
-        "/nonexistent",
-        sig.clone(),
-        AlgebraBackend::ProvedOnly,
-        Default::default(),
-    )
-    .unwrap();
+    // These rules contract the same two occurrences under a nonempty AC
+    // remainder: the extensions that make the equations AC-coherent.
+    let mut extended = sig.clone();
+    let rest = msg_var("extra", 3);
+    for marker in &markers {
+        let lhs = f_app_ac(op, vec![marker.clone(), marker.clone(), rest.clone()]);
+        let rhs = f_app_ac(op, vec![marker.clone(), rest.clone()]);
+        add_rule(&mut extended, lhs, rhs);
+    }
+    let (sig, extended) = (sig.refresh(), extended.refresh());
+    let start = |sig: &MaudeSig| {
+        MaudeHandle::start_for_tamarin_theory(
+            "/nonexistent",
+            sig.clone(),
+            AlgebraBackend::ProvedOnly,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let coherent = start(&extended);
     let oracles = tamarin_test_support::maude_path().map(|path| {
         let raw =
             MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
-        // This rule contracts the same two occurrences under a nonempty AC
-        // remainder. It adds an explicit narrowing position for Maude.
-        let mut extended = sig;
-        let rest = msg_var("extra", 3);
-        for marker in &markers {
-            let lhs = f_app_ac(op, vec![marker.clone(), marker.clone(), rest.clone()]);
-            let rhs = f_app_ac(op, vec![marker.clone(), rest.clone()]);
-            add_rule(&mut extended, lhs, rhs);
-        }
         let extended =
-            MaudeHandle::start_with_backend(&path, extended.refresh(), AlgebraBackend::Maude)
+            MaudeHandle::start_with_backend(&path, extended.clone(), AlgebraBackend::Maude)
                 .unwrap();
         (raw, extended)
     });
@@ -213,10 +223,17 @@ fn native_oracle_finite_ac_variants_include_proper_subproducts() {
         let slots = [f_app_ac(op, factors), x.clone()];
         let expected = kind.expected(op, &markers);
         assert_eq!(expected.len(), count);
-        // Maude 3.5.1 omits proper AC extension variants for these two raw
-        // ground equations. For example x = merge(red,z) makes merge(x,red)
-        // reduce to x. Both Maude rows (identity and x=red) miss that value.
-        let actual = valued_variant_rows(&native, &slots);
+        let stopped = start(&sig).variants(&f_app_list(slots.to_vec()));
+        assert!(
+            crate::maude_proc::unsupported_variants(&stopped),
+            "{}: {stopped:?}",
+            slots[0]
+        );
+        assert!(
+            format!("{stopped:?}").contains("the equations are not AC-coherent"),
+            "{stopped:?}"
+        );
+        let actual = valued_variant_rows(&coherent, &slots);
         assert_eq!(actual, expected, "{}", slots[0]);
         if let Some((raw, extended)) = &oracles {
             let reference = valued_variant_rows(raw, &slots);
@@ -235,7 +252,7 @@ fn native_oracle_finite_ac_variants_include_proper_subproducts() {
             check_ground_coverage(raw, &slots, &actual, op, &markers);
         }
     }
-    assert_eq!(native.stats().var_count, 0);
+    assert_eq!(coherent.stats().var_count, 0);
 }
 
 #[test]
@@ -314,102 +331,6 @@ fn native_oracle_finite_free_variant_frontiers() {
 }
 
 #[test]
-fn variant_frontier_defers_ambiguous_values_and_incomplete_rule_buckets() {
-    let (mut sig, unwrap, box_) = unwrap_signature();
-    let x = msg_var("x", 0);
-    let unbox = |a| f_app_no_eq(unwrap, vec![a]);
-    let boxed = |a| f_app_no_eq(box_, vec![a]);
-    let query = f_app_list(vec![unbox(x.clone()), x.clone()]);
-    let marker = symbol(b"result", 0);
-    sig.st_fun_syms.insert(marker);
-    let mut ambiguous = sig.clone();
-    // For x=box(z), the same input has distinct irreducible results z and
-    // result. The public family returns only substitutions.
-    add_rule(&mut ambiguous, unbox(boxed(x)), f_app_no_eq(marker, vec![]));
-    let table = RuleTable::new(&ambiguous.refresh()).unwrap();
-    assert_eq!(table.joined_variants(&query).unwrap(), Outcome::Unsupported);
-    // Runtime name literals in a rule have separate Maude/query identities.
-    // A visible supported sibling rule cannot license partial answers.
-    add_rule(
-        &mut sig,
-        unbox(crate::lterm::pub_term("opaque")),
-        f_app_no_eq(marker, vec![]),
-    );
-    let table = RuleTable::new(&sig.refresh()).unwrap();
-    assert_eq!(table.joined_variants(&query).unwrap(), Outcome::Unsupported);
-}
-
-#[test]
-fn variant_frontier_budget_discards_partial_answers() {
-    let (sig, unwrap, _) = unwrap_signature();
-    let table = RuleTable::new(&sig).unwrap();
-    let x = msg_var("m", 0);
-    let unbox = |t| f_app_no_eq(unwrap, vec![t]);
-    // Besides the identity, either tag may be removed at each layer.
-    // Ten layers give 2047 irredundant variants before pairing with x.
-    let deep = (0..10).fold(x.clone(), |term, _| unbox(term));
-    assert_eq!(
-        table
-            .joined_variants(&f_app_list(vec![deep, x.clone()]))
-            .unwrap(),
-        Outcome::Unsupported
-    );
-    let shallow = f_app_list(vec![unbox(x.clone()), x]);
-    assert!(
-        matches!(table.joined_variants(&shallow).unwrap(), Outcome::Complete(rows) if rows.len() == 3)
-    );
-}
-
-#[test]
-fn variant_frontier_closed_cycle_without_normal_values_is_empty() {
-    use crate::subterm_rule::{CtxtStRule, StRhs};
-    let looper = symbol(b"loop", 1);
-    let mut sig = hash_maude_sig();
-    sig.st_fun_syms.insert(looper);
-    let q = f_app_no_eq(looper, vec![msg_var("x", 0)]);
-    sig.st_rules.insert(CtxtStRule::new(
-        q.clone(),
-        StRhs {
-            positions: vec![],
-            term: q.clone(),
-        },
-    ));
-    let table = RuleTable::new(&sig.refresh()).unwrap();
-    assert_eq!(
-        table.joined_variants(&q).unwrap(),
-        Outcome::Complete(vec![])
-    );
-}
-
-#[test]
-fn native_oracle_frontier_compares_normal_results_on_overlapping_specializations() {
-    let f = symbol(b"choose", 2);
-    let mut sig = hash_maude_sig();
-    sig.st_fun_syms.insert(f);
-    let [a, b, left, right] = [b"a".as_slice(), b"b", b"left", b"right"].map(|name| {
-        let k = symbol(name, 0);
-        sig.st_fun_syms.insert(k);
-        f_app_no_eq(k, vec![])
-    });
-    let x = msg_var("x", 0);
-    let y = msg_var("y", 0);
-    let choose = |x, y| f_app_no_eq(f, vec![x, y]);
-    // Each branch looks functional at its own most general images.
-    // Instantiating both at (a,b) exposes two distinct irreducible values.
-    add_rule(&mut sig, choose(a, y.clone()), left);
-    add_rule(&mut sig, choose(x.clone(), b), right);
-    let sig = sig.refresh();
-    let table = RuleTable::new(&sig).unwrap();
-    let query = f_app_list(vec![choose(x.clone(), y.clone()), x, y]);
-    assert_eq!(table.joined_variants(&query).unwrap(), Outcome::Unsupported);
-    let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert!(crate::maude_proc::unsupported_variants(
-        &native.variants(&query)
-    ));
-}
-
-#[test]
 fn native_oracle_stale_free_rule_head_cannot_certify_a_false_normal_form() {
     use crate::builtin::hash;
     let x = msg_var("x", 0);
@@ -459,65 +380,6 @@ fn native_oracle_nested_repeated_ac_destructors() {
     }
     assert_eq!(native.stats().var_count, 0);
     assert_eq!(native.stats().norm_count, 0);
-}
-
-#[test]
-fn native_oracle_guarded_multi_rule_frontier_preserves_shared_inputs_and_rejects_conflicts() {
-    let combine = AcFctSym::new(
-        b"combine",
-        Privacy::Public,
-        Constructability::Constructor,
-        NdcState::NotNdc,
-    );
-    let d = symbol(b"decode", 1);
-    let wrapper = symbol(b"wrap", 1);
-    let marker = symbol(b"marker", 0);
-    let mut sig = hash_maude_sig();
-    sig.st_ac_fun_syms.insert(combine);
-    sig.st_fun_syms.extend([d, wrapper, marker]);
-    let sum = |terms| f_app_ac(AcSym::AcFct(combine), terms);
-    let call = |f, t| f_app_no_eq(f, vec![t]);
-    let v = msg_var("v", 0);
-    add_rule(
-        &mut sig,
-        call(d, sum(vec![v.clone(), v.clone()])),
-        v.clone(),
-    );
-    add_rule(&mut sig, call(d, call(wrapper, v.clone())), v.clone());
-    let x = msg_var("x", 0);
-    let y = msg_var("y", 1);
-    let slots = [call(d, call(d, sum(vec![x.clone(), y.clone()]))), x, y];
-    let obs = f_app_list(slots.to_vec());
-    let positive = sig.clone().refresh();
-    let table = RuleTable::new(&positive).unwrap();
-    let Outcome::Complete(rows) = table.joined_variants(&obs).unwrap() else {
-        panic!("the live decode rules agree on normal inputs");
-    };
-    assert_eq!(rows.len(), 36);
-
-    // With x = y = wrap(a), the inner result is wrap(a). Two live
-    // rules can now give the distinct normal results a and marker.
-    add_rule(
-        &mut sig,
-        call(d, call(wrapper, v)),
-        f_app_no_eq(marker, vec![]),
-    );
-    let conflicting = RuleTable::new(&sig.refresh()).unwrap();
-    assert!(matches!(
-        conflicting.joined_variants(&obs).unwrap(),
-        Outcome::Unsupported
-    ));
-    let a = crate::lterm::pub_term("a");
-    let w = call(wrapper, a);
-    let concrete = call(d, call(d, sum(vec![w.clone(), w])));
-    assert_eq!(conflicting.reduce_native(&concrete).unwrap(), None);
-
-    if let Some((native, oracle)) = handles(positive) {
-        let expected = valued_variant_rows(&oracle, &slots);
-        assert_eq!(expected.len(), 36);
-        assert_eq!(valued_variant_rows(&native, &slots), expected);
-        assert_eq!(native.stats().var_count, 0);
-    }
 }
 
 #[path = "lean_inert_product_variant_tests.rs"]

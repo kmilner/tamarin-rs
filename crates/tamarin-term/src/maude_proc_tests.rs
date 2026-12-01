@@ -1452,7 +1452,6 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             caches.proved_unify.lock().unwrap().answers.len(),
             caches.total_match.lock().unwrap().len(),
             caches.has_match.lock().unwrap().len(),
-            caches.variant_checks.lock().unwrap().len(),
             caches.maude_variants.lock().unwrap().len(),
             caches.unify_replies.size().0,
             caches.unify_replies.existence_replies(),
@@ -1489,19 +1488,16 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             assert!(error.to_string().contains("boom"), "{error}");
         }
         below_the_entry_points(&handle);
-        assert_eq!(stored(&handle), [0; 12]);
+        assert_eq!(stored(&handle), [0; 11]);
     }
     peer.check_backend_status().unwrap();
     below_the_entry_points(&peer);
     assert_eq!(peer.reduce(&term).unwrap(), var("a"));
     assert!(!peer.unify(&eqs).unwrap().is_empty());
-    // The contract export's listing fills its memo; the own route's family,
-    // of another query, the checker's.
+    // The contract export's listing fills its memo. (The checker's memo is
+    // filled only on a table the certifier did not accept, and this one is
+    // certified.)
     assert!(!peer.variants(&term).unwrap().is_empty());
-    let mut own_route = peer.clone();
-    own_route.set_proved_maude_variants(false);
-    let other = xor(var("x"), var("a"));
-    assert!(!own_route.variants(&other).unwrap().is_empty());
     let filled = stored(&peer);
     assert!(filled.iter().all(|entries| *entries > 0), "{filled:?}");
     peer.check_backend_status().unwrap();
@@ -1661,265 +1657,10 @@ fn a_failed_normal_form_match_latches_the_session() {
     assert!(handle.check_backend_status().is_err());
 }
 
-/// Proved-only uses a family of a Rust variant solver only after the Lean
-/// certificate checker accepted it.
-#[cfg(feature = "lean-unification")]
-mod variant_check {
-    use super::*;
-    use crate::algebra_provenance::{Command, Origin};
-    use crate::builtin::{fst, pair};
-    use crate::lean_unification::Substitutions;
-    use crate::term::{f_app_list, Term};
-
-    fn var(name: &'static str, idx: u64) -> LNTerm {
-        Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, idx)))
-    }
-
-    /// A proved-only session whose variants come from its own route, the
-    /// one that runs the checker: the contract export is not asked.
-    fn native(sig: MaudeSig) -> MaudeHandle {
-        let mut h =
-            MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
-                .unwrap();
-        h.set_proved_maude_variants(false);
-        h
-    }
-
-    fn tampered(sig: MaudeSig, tamper: fn(&mut Substitutions)) -> MaudeHandle {
-        let mut h = native(sig);
-        h.set_variant_check(0, Some(tamper));
-        h
-    }
-
-    fn refusal(result: Result<Substitutions, MaudeError>) -> String {
-        match result {
-            Err(MaudeError::NativeFailure(reason)) => reason,
-            other => panic!("expected a refused family, got {other:?}"),
-        }
-    }
-
-    /// fst(x) and x: the identity and x := pair(y, z).
-    fn projection() -> LNTerm {
-        f_app_list(vec![fst(var("x", 0)), var("x", 0)])
-    }
-
-    #[test]
-    fn an_accepted_family_counts_as_proved_and_is_checked_once() {
-        let query = projection();
-        let h = native(pair_maude_sig());
-        let proposed = h.variants(&query).unwrap();
-        assert_eq!(proposed.len(), 2, "{proposed:?}");
-        let seen = h.provenance();
-        assert_eq!(seen.fresh(Command::Variants, Origin::Proved), 1);
-        assert_eq!(seen.total(Command::Variants), 1);
-        // The verdict on the same query and family comes from the memo, also
-        // through another handle of the session.
-        assert_eq!(h.variants(&query).unwrap(), proposed);
-        assert_eq!(h.clone().variants(&query).unwrap(), proposed);
-        let seen = h.provenance();
-        assert_eq!(seen.fresh(Command::Variants, Origin::Proved), 1);
-        assert_eq!(seen.cached(Command::Variants, Origin::Proved), 2);
-        assert_eq!(seen.total(Command::Variants), 3);
-        assert_eq!(h.caches.variant_checks.lock().unwrap().len(), 1);
-        h.check_backend_status().unwrap();
-    }
-
-    #[test]
-    fn a_range_variable_spelled_like_a_query_variable_is_still_fresh() {
-        // y := pair(x, z) for the query (fst(y), x): the x of the image is a
-        // fresh variable, not the x of the query, which keeps itself.
-        fn respell(family: &mut Substitutions) {
-            use crate::lterm::HasFrees;
-            let x = LVar::new("x", LSort::Msg, 0);
-            for member in family.iter_mut() {
-                member.retain(|(key, _)| *key != x);
-                for (_, image) in member.iter_mut() {
-                    if let Term::App(_, children) = &*image
-                        && let Term::Lit(Lit::Var(first)) = children[0]
-                    {
-                        *image = image
-                            .clone()
-                            .map_free(&mut |v| if v == first { x } else { v });
-                    }
-                }
-            }
-        }
-        let query = f_app_list(vec![fst(var("y", 1)), var("x", 0)]);
-        let h = tampered(pair_maude_sig(), respell);
-        let family = h.variants(&query).unwrap();
-        let x = LVar::new("x", LSort::Msg, 0);
-        assert!(
-            family.iter().flatten().any(|(key, image)| {
-                *key != x
-                    && !matches!(image, Term::Lit(_))
-                    && crate::lterm::frees(image).contains(&x)
-            }),
-            "{family:?}"
-        );
-        assert_eq!(
-            h.provenance().fresh(Command::Variants, Origin::Proved),
-            1,
-            "{family:?}"
-        );
-    }
-
-    #[test]
-    fn a_corrupted_family_is_rejected_with_its_reason_and_fails_the_session() {
-        let query = projection();
-        // Without the instance x := pair(y, z) a narrowing successor of the
-        // identity is uncovered; without the identity nothing covers the query.
-        fn keep_identity(family: &mut Substitutions) {
-            family.retain(|member| {
-                member
-                    .iter()
-                    .all(|(_, image)| matches!(image, Term::Lit(_)))
-            });
-            assert_eq!(family.len(), 1);
-        }
-        fn drop_identity(family: &mut Substitutions) {
-            family.retain(|member| {
-                member
-                    .iter()
-                    .any(|(_, image)| !matches!(image, Term::Lit(_)))
-            });
-            assert_eq!(family.len(), 1);
-        }
-        // A reducible image is not a variant at all.
-        fn reducible(family: &mut Substitutions) {
-            let last = family.len() - 1;
-            let x = LVar::new("x", LSort::Msg, 0);
-            let w = |i| Term::Lit(Lit::Var(LVar::new("w", LSort::Msg, i)));
-            family[last] = vec![(x, fst(pair(w(7), w(8))))];
-        }
-        for (tamper, expected) in [
-            (
-                keep_identity as fn(&mut Substitutions),
-                "member 0 is not covered (reason 3)",
-            ),
-            (drop_identity, "no member subsumes the query (reason 2"),
-            (reducible, "member 1 is not normal (reason 1)"),
-        ] {
-            let h = tampered(pair_maude_sig(), tamper);
-            let reason = refusal(h.variants(&query));
-            assert!(reason.contains("rejected"), "{reason}");
-            assert!(reason.contains(expected), "{reason}");
-            // The rejected family is not counted as an answer and not stored,
-            // and the session cannot publish a result any more.
-            assert_eq!(h.provenance().total(Command::Variants), 0);
-            assert!(h.caches.variant_checks.lock().unwrap().is_empty());
-            assert!(h.check_backend_status().is_err());
-            assert!(h.variants(&query).is_err());
-        }
-    }
-
-    /// `f(g(x)) -> x` with `g(a) -> b` is not confluent, so the certifier
-    /// does not accept the table. The checker still accepts the family of
-    /// the projection, and that it is complete rests on the theory premise.
-    #[test]
-    fn an_accepted_family_on_an_uncertified_table_counts_as_assumed() {
-        use crate::function_symbols::{Constructability, NoEqSym, Privacy};
-        use crate::rewriting::RRule;
-        use crate::subterm_rule::rrule_to_ctxt_st_rule;
-        use crate::term::f_app_no_eq;
-        let sym = |name: &[u8], arity| {
-            NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
-        };
-        let (f, g, a, b) = (sym(b"f", 1), sym(b"g", 1), sym(b"a", 0), sym(b"b", 0));
-        let x = var("x", 0);
-        let mut sig = pair_maude_sig();
-        sig.st_fun_syms.extend([f, g, a, b]);
-        for rule in [
-            RRule::new(f_app_no_eq(f, vec![f_app_no_eq(g, vec![x.clone()])]), x),
-            RRule::new(
-                f_app_no_eq(g, vec![f_app_no_eq(a, vec![])]),
-                f_app_no_eq(b, vec![]),
-            ),
-        ] {
-            sig.st_rules.insert(rrule_to_ctxt_st_rule(&rule).unwrap());
-        }
-        let sig = sig.refresh();
-        let query = projection();
-        let h = MaudeHandle::start_for_tamarin_theory(
-            "/nonexistent/maude",
-            sig.clone(),
-            AlgebraBackend::ProvedOnly,
-            Arc::new(SharedMaudeCaches::default()),
-        )
-        .unwrap();
-        let proposed = h.variants(&query).unwrap();
-        assert_eq!(proposed.len(), 2, "{proposed:?}");
-        assert_eq!(h.variants(&query).unwrap(), proposed);
-        let seen = h.provenance();
-        assert_eq!(seen.fresh(Command::Variants, Origin::Assumed), 1);
-        assert_eq!(seen.cached(Command::Variants, Origin::Assumed), 1);
-        assert_eq!(seen.fresh(Command::Variants, Origin::Proved), 0);
-        assert_eq!(seen.total(Command::Variants), 2);
-        assert!(!h
-            .caches
-            .reduction_table
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .certified());
-        h.check_backend_status().unwrap();
-    }
-
-    /// fst(fst(x)): the identity, x := pair(y, z) and x := pair(pair(y, z), w).
-    fn nested_projection() -> LNTerm {
-        fst(fst(var("x", 0)))
-    }
-
-    /// The charge of a family, as the checker's work bound counts it.
-    fn charge(h: &MaudeHandle, query: &LNTerm, family: &Substitutions) -> u64 {
-        let table = h.reduction_table().unwrap().unwrap();
-        table.variant_check_charge(query, family).unwrap().unwrap()
-    }
-
-    #[test]
-    fn an_undecided_check_fails_the_session_instead_of_using_the_rust_family() {
-        // The work bound counts the positions that are not variables in the
-        // normalized observations of each member, in the order of the
-        // family: here fst(fst(x)) for the identity, fst(y) for the next
-        // member and none for the last, so three in all.
-        let query = nested_projection();
-        let unbounded = {
-            let mut h = native(pair_maude_sig());
-            h.set_variant_check(0, None);
-            h
-        };
-        let family = unbounded.variants(&query).unwrap();
-        assert_eq!(family.len(), 3, "{family:?}");
-        assert_eq!(charge(&unbounded, &query, &family), 3);
-        // A bound that the family does not fit in stops the check out of
-        // budget, on the first member or after it.
-        for work in [1, 2] {
-            let mut h = native(pair_maude_sig());
-            h.set_variant_check(work, None);
-            let reason = refusal(h.variants(&query));
-            assert!(reason.contains("variants not certified"), "{reason}");
-            assert!(reason.contains("out of budget"), "{reason}");
-            assert!(reason.contains(&format!("work bound {work} ")), "{reason}");
-            assert_eq!(h.provenance().total(Command::Variants), 0);
-            assert!(h.caches.variant_checks.lock().unwrap().is_empty());
-            assert!(h.check_backend_status().is_err());
-            assert!(h.variants(&query).is_err());
-        }
-        // The bound that the family just fits in changes nothing.
-        let mut h = native(pair_maude_sig());
-        h.set_variant_check(3, None);
-        assert_eq!(h.variants(&query).unwrap(), family);
-        assert_eq!(h.provenance().fresh(Command::Variants, Origin::Proved), 1);
-        h.check_backend_status().unwrap();
-    }
-}
-
 /// Native lists Maude's variants with the contract export of Maude's
 /// listings and uses its family without the certificate checker. Where the
-/// export gives up, native's own route answers, as on proved-only, and the
-/// session goes on.
+/// export gives up, the session stops, as on proved-only, with an error that
+/// says why.
 #[cfg(feature = "lean-unification")]
 mod maude_listing {
     use super::*;
@@ -1934,13 +1675,6 @@ mod maude_listing {
 
     fn start(backend: AlgebraBackend) -> MaudeHandle {
         MaudeHandle::start_with_backend("/nonexistent/maude", pair_maude_sig(), backend).unwrap()
-    }
-
-    /// Proved-only's own route, which does not ask the contract export.
-    fn own_route() -> MaudeHandle {
-        let mut h = start(AlgebraBackend::ProvedOnly);
-        h.set_proved_maude_variants(false);
-        h
     }
 
     /// fst(x) and x: the identity and x := pair(y, z).
@@ -1966,6 +1700,19 @@ mod maude_listing {
     /// keeps.
     fn checks(h: &MaudeHandle) -> usize {
         h.caches.variant_checks.lock().unwrap().len()
+    }
+
+    /// The reason of the error that stopped the session because no in-process
+    /// route listed the variants of a request.
+    fn stopped(result: Result<Substitutions, MaudeError>) -> String {
+        assert!(
+            crate::maude_proc::unsupported_variants(&result),
+            "{result:?}"
+        );
+        match result {
+            Err(MaudeError::NativeFailure(reason)) => reason,
+            other => unreachable!("{other:?}"),
+        }
     }
 
     #[test]
@@ -2009,27 +1756,32 @@ mod maude_listing {
         h.check_backend_status().unwrap();
     }
 
-    /// Where the contract export gives up, proved-only's own route answers,
-    /// through the checker, and the give-up is kept for the session. A request the export does not take is answered by
-    /// that route as well.
+    /// Where the contract export gives up, proved-only stops the session with
+    /// an error that names the request and says why; no other route lists a
+    /// family, and the checker is not run.
     #[test]
-    fn proved_only_answers_by_its_own_route_where_the_contract_export_gives_up() {
-        let reference = own_route();
-        let family = reference.variants(&projection()).unwrap();
-        assert_eq!(counts(&reference), [0, 0, 0, 1]);
-        assert_eq!(checks(&reference), 1);
+    fn proved_only_stops_where_the_contract_export_gives_up() {
         let mut h = start(AlgebraBackend::ProvedOnly);
         h.set_maude_variants_work(1);
-        assert_eq!(h.variants(&projection()).unwrap(), family);
+        let reason = stopped(h.variants(&projection()));
+        assert!(
+            reason.contains(
+                "on --algebra-backend=proved-only: the proved export of Maude's variant \
+                 listings ran out of fuel or work"
+            ),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("--algebra-backend=maude computes them with Maude"),
+            "{reason}"
+        );
         assert_eq!(counts(&h), [0, 1, 0, 0]);
-        assert_eq!(checks(&h), 1);
+        assert_eq!(checks(&h), 0);
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             0
         );
-        assert_eq!(h.variants(&projection()).unwrap(), family);
-        assert_eq!(counts(&h), [0, 2, 0, 0]);
-        h.check_backend_status().unwrap();
+        assert!(h.check_backend_status().is_err());
     }
 
     /// A theory session on a table the certifier does not accept: `f(g(x))
@@ -2067,8 +1819,7 @@ mod maude_listing {
     /// On a table the certifier did not accept, proved-only takes the
     /// contract export's listing only once the checker accepted it, where
     /// native takes it at once. A listing the checker refuses (a member
-    /// dropped) is answered by proved-only's own route, and kept for the
-    /// session.
+    /// dropped) stops the session.
     #[test]
     fn proved_only_checks_the_contract_exports_listing_on_an_uncertified_table() {
         let native = uncertified(AlgebraBackend::Native);
@@ -2091,44 +1842,41 @@ mod maude_listing {
         fn drop_last(family: &mut Substitutions) {
             family.pop();
         }
-        let mut own = uncertified(AlgebraBackend::ProvedOnly);
-        own.set_proved_maude_variants(false);
-        let reference = own.variants(&projection()).unwrap();
         let mut h = uncertified(AlgebraBackend::ProvedOnly);
         h.set_maude_variants_tamper(Some(drop_last));
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        let reason = stopped(h.variants(&projection()));
+        assert!(
+            reason.contains("the certificate checker did not accept the listing"),
+            "{reason}"
+        );
         assert_eq!(counts(&h), [0, 0, 1, 0]);
-        h.check_backend_status().unwrap();
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 0, 2, 0]);
-        h.check_backend_status().unwrap();
+        assert!(h.check_backend_status().is_err());
     }
 
     /// Out of work, the contract export's search gives up and says so, and
-    /// native's own route answers, as proved-only's does.
+    /// the native session stops, as a proved-only one does.
     #[test]
-    fn a_listing_whose_search_runs_out_is_answered_by_natives_own_route() {
-        let reference = own_route().variants(&projection()).unwrap();
+    fn a_listing_whose_search_runs_out_stops_a_native_session() {
         let mut h = start(AlgebraBackend::Native);
         h.set_maude_variants_work(1);
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
+        let reason = stopped(h.variants(&projection()));
+        assert!(
+            reason.contains("on --algebra-backend=native: the proved export of Maude's variant"),
+            "{reason}"
+        );
         assert_eq!(counts(&h), [0, 1, 0, 0]);
-        let exhausted = || {
+        assert_eq!(
             h.caches
                 .stats
                 .maude_variants_proved_gave_up_exhausted
-                .load(Ordering::Relaxed)
-        };
-        assert_eq!(exhausted(), 1);
+                .load(Ordering::Relaxed),
+            1
+        );
         assert_eq!(
             h.caches.provenance.route(VariantRoute::ProvedMaudeListing),
             0
         );
-        // The give-up is kept for the session.
-        assert_eq!(h.variants(&projection()).unwrap(), reference);
-        assert_eq!(counts(&h), [0, 2, 0, 0]);
-        assert_eq!(exhausted(), 2);
-        h.check_backend_status().unwrap();
+        assert!(h.check_backend_status().is_err());
     }
 }
 #[test]

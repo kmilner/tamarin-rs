@@ -1166,7 +1166,9 @@ fn wellformedness_block(fixture: &str, backend: &str) -> String {
 /// the warning that the Maude backend prints: on the marker theory, whose
 /// bare `merge(red, red) = red` does not apply inside a larger product, the
 /// oracle's warning naming the extension; with that extension written out,
-/// none.
+/// none. On the marker theory the contract export of Maude's listings gives
+/// up (not AC-coherent), so native and proved-only stop before the report
+/// reaches stdout, and print the same warning on stderr before the error.
 #[test]
 fn every_backend_prints_the_same_ac_coherence_warning() {
     if !common::maude_available() {
@@ -1188,20 +1190,46 @@ fn every_backend_prints_the_same_ac_coherence_warning() {
             assert!(reference.ends_with(extension), "{reference}");
         }
         for backend in ["native", "proved-only"] {
-            assert_eq!(
-                wellformedness_block(fixture, backend),
-                reference,
-                "{fixture} on {backend}"
+            if !warns {
+                assert_eq!(
+                    wellformedness_block(fixture, backend),
+                    reference,
+                    "{fixture} on {backend}"
+                );
+                continue;
+            }
+            let output = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"))
+                .env_remove("TAM_RS_VARIANT_CHECK_WORK")
+                .arg(format!("--algebra-backend={backend}"))
+                .arg("--with-maude=/nonexistent")
+                .arg("--processors=1")
+                .arg(common::fixture(fixture))
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(!output.status.success(), "{fixture} on {backend}: {stderr}");
+            let warning = reference
+                .find("AC Coherence Warning")
+                .map(|at| reference[at..].trim_end_matches("*/").trim_end())
+                .unwrap();
+            let printed = stderr
+                .find(warning)
+                .unwrap_or_else(|| panic!("{fixture} on {backend}: {warning}\n{stderr}"));
+            let error = stderr.find("error:").unwrap();
+            assert!(printed < error, "{fixture} on {backend}: {stderr}");
+            assert!(
+                stderr[error..].contains("the equations are not AC-coherent"),
+                "{fixture} on {backend}: {stderr}"
             );
         }
     }
 }
 
-/// Idempotence over AC with its coherence extension: no specialised solver
-/// covers its variants and the certifier does not accept the table, so
-/// native's own route lists them under the theory author's premise. It used
-/// to run the general export, which did not return on the first rule; the
-/// bounded folding search lists Maude's five variants of `merge(x, y)`. The
+/// Idempotence over AC with its coherence extension: the certifier does not
+/// accept the table, so the contract export of Maude's listings lists its
+/// variants under the theory author's premise (Maude's five variants of
+/// `merge(x, y)`), and proved-only takes that listing once the checker
+/// accepted it. The
 /// No Deconstruction Chain check does not end on this theory on any backend
 /// (nor in Haskell Tamarin), hence `--no-ndc`.
 #[test]

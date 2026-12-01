@@ -169,84 +169,78 @@ fn user_equation_chain_and_pairing_prove_both_traces_without_maude() {
     }
 }
 
-/// Proved-only uses the families of the Rust variant solvers only after the
-/// Lean certificate checker accepted them: they count as proved on a table
-/// the certifier accepts and as assumed on any other table, and never as
-/// native Rust. A family that does not fit in the checker's work bound fails
-/// the run instead of being used, and the bound changes no result otherwise.
-/// A work bound of one question makes the contract export of Maude's
-/// listings give up on every request, so that these solvers answer.
+/// On a table the certifier does not accept, proved-only uses the family of
+/// the contract export of Maude's listings only after the Lean certificate
+/// checker accepted it: it counts as assumed, never as native Rust. A family
+/// that does not fit in the checker's work bound stops the run, with the
+/// checker's reason, instead of being used, and the bound changes no result
+/// otherwise.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn rust_variants_are_checked_and_count_as_proved_or_assumed() {
-    for (theory, origin) in [
-        (include_str!("fixtures/native_dh_agreement.spthy"), "proved"),
-        (
-            include_str!("fixtures/native_user_equations_pairing.spthy"),
-            "assumed",
-        ),
-    ] {
-        let fixture = Fixture::new(theory);
-        let run = |work: Option<&str>| {
-            let mut command = fixture.command();
-            if let Some(work) = work {
-                command.env("TAM_RS_VARIANT_CHECK_WORK", work);
-            }
-            let output = command
-                .env("TAM_RS_MAUDE_VARIANTS_WORK", "1")
-                .env("TAM_MAUDE_CACHE_STATS", "1")
-                .args(["--processors", "1"])
-                .arg("--prove")
-                .arg(fixture.dir.join("input.spthy"))
-                .output()
-                .unwrap();
-            assert!(!fixture.dir.join("called").exists());
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            let results: Vec<String> = stdout
-                .lines()
-                .filter(|line| line.contains("(exists-trace)") || line.contains("(all-traces)"))
-                .map(str::to_owned)
-                .collect();
-            // Fresh and cached answers by origin, and the families a Rust
-            // solver proposed, summed over the sessions of the run.
-            let mut seen = std::collections::BTreeMap::new();
-            let mut proposed = 0;
-            for line in stderr.lines() {
-                if let Some(row) = line.strip_prefix("[ALGEBRA_PROVENANCE] variants fresh: ") {
-                    for cell in row.split(' ') {
-                        if let Some((name, count)) = cell.split_once('=') {
-                            *seen.entry(name.to_owned()).or_insert(0u64) +=
-                                count.parse::<u64>().unwrap();
-                        }
+fn the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run() {
+    let fixture = Fixture::new(include_str!("fixtures/native_user_equations_pairing.spthy"));
+    let run = |work: Option<&str>| {
+        let mut command = fixture.command();
+        if let Some(work) = work {
+            command.env("TAM_RS_VARIANT_CHECK_WORK", work);
+        }
+        let output = command
+            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .args(["--processors", "1"])
+            .arg("--prove")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(!fixture.dir.join("called").exists());
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let results: Vec<String> = stdout
+            .lines()
+            .filter(|line| line.contains("(exists-trace)") || line.contains("(all-traces)"))
+            .map(str::to_owned)
+            .collect();
+        // Fresh answers by origin, and the families the contract export
+        // listed, summed over the sessions of the run.
+        let mut seen = std::collections::BTreeMap::new();
+        let mut listed = 0;
+        for line in stderr.lines() {
+            if let Some(row) = line.strip_prefix("[ALGEBRA_PROVENANCE] variants fresh: ") {
+                for cell in row.split(' ') {
+                    if let Some((name, count)) = cell.split_once('=') {
+                        *seen.entry(name.to_owned()).or_insert(0u64) +=
+                            count.parse::<u64>().unwrap();
                     }
-                } else if let Some(row) = line.strip_prefix("[VARIANT_ROUTES] proposer=") {
-                    proposed += row.split(' ').next().unwrap().parse::<u64>().unwrap();
                 }
+            } else if let Some(row) = line.strip_prefix("[VARIANT_ROUTES] proved_maude_listing=") {
+                listed += row.parse::<u64>().unwrap();
             }
-            (output.status.success(), results, seen, proposed, stderr)
-        };
-        let (ok, results, seen, proposed, stderr) = run(None);
-        assert!(ok, "{stderr}");
-        assert!(!results.is_empty(), "{stderr}");
-        assert!(proposed > 0, "{stderr}");
-        assert!(seen[origin] > 0, "{seen:?}");
-        assert_eq!(seen["native_rust"], 0, "{seen:?}");
+        }
+        (output.status.success(), results, seen, listed, stderr)
+    };
+    let (ok, results, seen, listed, stderr) = run(None);
+    assert!(ok, "{stderr}");
+    assert!(!results.is_empty(), "{stderr}");
+    assert!(listed > 0, "{stderr}");
+    assert!(seen["assumed"] > 0, "{seen:?}");
+    assert_eq!(seen["native_rust"], 0, "{seen:?}");
 
-        // Without a bound the checker accepts the same families.
-        let (ok, unbounded, seen, _, stderr) = run(Some("0"));
-        assert!(ok, "{stderr}");
-        assert_eq!(unbounded, results);
-        assert_eq!(seen["native_rust"], 0, "{seen:?}");
+    // Without a bound the checker accepts the same families.
+    let (ok, unbounded, seen, _, stderr) = run(Some("0"));
+    assert!(ok, "{stderr}");
+    assert_eq!(unbounded, results);
+    assert_eq!(seen["native_rust"], 0, "{seen:?}");
 
-        // A bound of one position admits no family of these theories.
-        let (ok, refused, _, _, stderr) = run(Some("1"));
-        assert!(!ok, "{stderr}");
-        assert!(refused.is_empty(), "{refused:?}");
-        assert!(
-            stderr.contains("variants not certified: out of budget"),
-            "{stderr}"
-        );
+    // A bound of one position admits no family of this theory.
+    let (ok, refused, _, _, stderr) = run(Some("1"));
+    assert!(!ok, "{stderr}");
+    assert!(refused.is_empty(), "{refused:?}");
+    for part in [
+        "no in-process route lists the variants of ",
+        " on --algebra-backend=proved-only: the certificate checker did not accept the listing",
+        "variants not certified: out of budget",
+        "--algebra-backend=maude computes them with Maude",
+    ] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
     }
 
     let fixture = Fixture::new(SIMPLE);
@@ -265,34 +259,27 @@ fn rust_variants_are_checked_and_count_as_proved_or_assumed() {
     );
 }
 
-#[cfg(feature = "lean-unification")]
-#[test]
-fn ac_marker_variant_preserves_the_reachable_trace() {
-    let fixture = Fixture::new(include_str!("fixtures/native_ac_marker_trace.spthy"));
-    let output = fixture.run(&["--prove"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}\n{stderr}");
-    // Initial, Combine and Observe are a concrete witness under the bare equation.
-    assert!(
-        stdout.contains("possible (exists-trace): verified"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("impossible (all-traces): falsified - found trace"),
-        "{stdout}"
-    );
-}
-
 /// The marker theory's `merge(red, red) = red` is not AC-coherent, so the
 /// contract export of Maude's listings gives up on every request, and says
-/// why. On native and proved-only alike the backend's own route then answers
-/// every request, and native prints what proved-only prints.
+/// why. No other in-process route lists variants, so native and proved-only
+/// alike stop the run with an error that names the request, the backend and
+/// the reason, and points at the Maude backend. The theory's AC Coherence
+/// warning is printed on stderr before the error, and no proof is printed.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
+fn the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error() {
     let fixture = Fixture::new(include_str!("fixtures/native_ac_marker_trace.spthy"));
-    let prove = |backend: &str| {
+    let count = |stderr: &str, key: &str| {
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+            .flat_map(|line| line.split(' '))
+            .filter_map(|cell| cell.split_once('='))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, count)| count.parse::<u64>().unwrap())
+            .sum::<u64>()
+    };
+    for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
             .env("TAM_MAUDE_CACHE_STATS", "1")
@@ -305,51 +292,43 @@ fn native_and_proved_only_fall_back_where_the_contract_export_gives_up() {
             "{backend} invoked Maude"
         );
         let (code, stdout, error) = outcome(&output);
-        assert_eq!(code, Some(0), "{backend}: {stdout}\n{error}");
-        let lines: Vec<String> = stdout
-            .lines()
-            .filter(|line| !line.contains("processing time"))
-            .map(|line| line.replace("not used (native)", "not used (proved-only)"))
-            .collect();
-        (lines, String::from_utf8_lossy(&output.stderr).into_owned())
-    };
-    let count = |stderr: &str, key: &str| {
-        stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
-            .flat_map(|line| line.split(' '))
-            .filter_map(|cell| cell.split_once('='))
-            .filter(|(name, _)| *name == key)
-            .map(|(_, count)| count.parse::<u64>().unwrap())
-            .sum::<u64>()
-    };
-    let only_gave_up = |stderr: &str| {
-        let gave_up = count(stderr, "maude_variants_proved_gave_up");
-        assert!(gave_up > 0, "{stderr}");
+        assert_ne!(code, Some(0), "{backend}: {stdout}\n{error}");
+        assert!(!stdout.contains("verified"), "{backend}: {stdout}");
+        assert!(!stdout.contains("falsified"), "{backend}: {stdout}");
+        for part in [
+            "error: Maude error: native algebra backend failed: no in-process route lists the \
+             variants of "
+                .to_owned(),
+            format!(
+                " on --algebra-backend={backend}: the proved export of Maude's variant listings \
+                 gave up: the equations are not AC-coherent"
+            ),
+            "No incomplete set of variants was used; --algebra-backend=maude computes them with \
+             Maude"
+                .to_owned(),
+        ] {
+            assert!(error.contains(&part), "{backend}: {part}: {error}");
+        }
+        let all = String::from_utf8_lossy(&output.stderr);
+        let warning = all
+            .find("AC Coherence Warning")
+            .unwrap_or_else(|| panic!("{backend}: {all}"));
+        assert!(warning < all.find("error:").unwrap(), "{backend}: {all}");
+        let gave_up = count(&all, "maude_variants_proved_gave_up");
+        assert!(gave_up > 0, "{backend}: {all}");
         assert_eq!(
-            count(stderr, "maude_variants_proved_gave_up_incoherent"),
+            count(&all, "maude_variants_proved_gave_up_incoherent"),
             gave_up,
-            "{stderr}"
+            "{backend}: {all}"
         );
         for key in [
             "maude_variants_proved",
             "maude_variants_refused",
             "maude_variants_declined",
         ] {
-            assert_eq!(count(stderr, key), 0, "{key}: {stderr}");
+            assert_eq!(count(&all, key), 0, "{backend}: {key}: {all}");
         }
-    };
-    let (native, stderr) = prove("native");
-    only_gave_up(&stderr);
-    assert!(
-        native
-            .iter()
-            .any(|line| line.contains("possible (exists-trace): verified (3 steps)")),
-        "{native:?}"
-    );
-    let (proved_only, stderr) = prove("proved-only");
-    only_gave_up(&stderr);
-    assert_eq!(native, proved_only);
+    }
 }
 
 /// On proved-only the constraint solver takes no normal-form verdict from
@@ -412,16 +391,16 @@ fn proved_only_takes_no_normal_form_verdict_from_rust() {
     }
 }
 
-/// Rules whose variants no specialised solver covers: a destructor or an
-/// inverse above an exponentiation or an exclusive-or of two received
-/// messages. The contract export of Maude's listings lists their families,
+/// Rules whose variants the retired specialised solvers did not cover: a
+/// destructor or an inverse above an exponentiation or an exclusive-or of
+/// two received messages. The contract export of Maude's listings lists their families,
 /// and the proofs are those of the Maude backend. Where it gives up (here
 /// after one question), no in-process route lists them: the run stops with
 /// an error that names the term and the backend and points at the Maude
 /// backend, without asking Maude, and nothing reaches stdout.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn rule_variants_beyond_the_solvers_come_from_the_contract_export_or_stop_the_run() {
+fn rule_variants_come_from_the_contract_export_or_stop_the_run() {
     for theory in [
         include_str!("fixtures/native_folded_decryption.spthy"),
         include_str!("fixtures/native_folded_projection.spthy"),
@@ -532,7 +511,7 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     // Two rules for the same redex give distinct irreducible observations:
     // the equations are not confluent, the checker rejects the family the
     // contract export of Maude's listings lists on the premise that they
-    // are, and no specialised solver covers the query.
+    // are, and the session stops.
     let fixture = Fixture::new(&SIMPLE.replace(
         "rule Emit:",
         "functions: pick/1\nequations: pick(<x,y>) = x, pick(<x,y>) = y\n\nrule Pick:\n  [In(x)] --[ Seen(pick(x)) ]-> []\n\nrule Emit:",
@@ -545,7 +524,7 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     for part in [
         "no in-process route lists the variants of LIST(x, pick(x)) on \
          --algebra-backend=proved-only: the certificate checker did not accept the listing",
-        "(the equations may not be convergent or AC-coherent)",
+        "the equations may not be convergent or AC-coherent)",
         "--algebra-backend=maude computes them with Maude",
     ] {
         assert!(stderr.contains(part), "{stderr}");
@@ -706,7 +685,6 @@ fn protocol_can_select_the_shared_witness_branch_without_maude() {
 fn stdout_is_the_same_for_one_worker_and_for_many() {
     for theory in [
         include_str!("fixtures/native_dh_agreement.spthy"),
-        include_str!("fixtures/native_ac_marker_trace.spthy"),
         include_str!("fixtures/native_shared_exponent.spthy"),
         include_str!("fixtures/native_user_equations_pairing.spthy"),
         include_str!("fixtures/lean_unification.spthy"),
@@ -850,8 +828,8 @@ fn native_prints_what_proved_only_prints_without_maude() {
 /// `f(s(x)) = s(f(x))` lacks the finite variant property, so no search for
 /// a complete family of the variants of `f(x)` ends. On both backends the
 /// contract export of Maude's listings gives up when its fuel (here a small
-/// one, and no bound on its questions) runs out of layers, and says so; no
-/// specialised solver covers the query, so the run fails with an error that
+/// one, and no bound on its questions) runs out of layers, and says so, so
+/// the run fails with an error that
 /// names the term and the backend, says why the export gave up and points
 /// at the Maude backend, without using an incomplete family or asking Maude.
 /// The Subterm Convergence warning of the equation is printed on stderr
@@ -881,7 +859,7 @@ fn variants_without_a_finite_family_stop_the_run_with_an_error() {
                 "no in-process route lists the variants of LIST(x, f(x), f(x)) on \
                  --algebra-backend={backend}: the proved export of Maude's variant listings \
                  ran out of fuel or work, as it does on equations without the finite variant \
-                 property, and no specialised solver covers it."
+                 property. No incomplete set of variants was used"
             ),
             "No incomplete set of variants was used; --algebra-backend=maude computes them \
              with Maude"

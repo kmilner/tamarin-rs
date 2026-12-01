@@ -633,7 +633,7 @@ fn read_normal_form(packet: &Packet, reply: &MatchRows, input: &LNTerm) -> Resul
     if reply.copy_row(0, 1, &mut words)? != words.len() {
         return Err(Error::InvalidStatus(255));
     }
-    let result = packet.read_term(&words, packet.theory()?.nat())?;
+    let result = packet.read_term(&words)?;
     let scope = crate::lterm::frees(input);
     if crate::lterm::frees(&result)
         .iter()

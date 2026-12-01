@@ -100,9 +100,8 @@ nothing).
   table it is the theory author's premise (see [Convergence](#convergence)).
   Where that export gives up
   (for example, its fuel or work bound ran out, the equations are not
-  AC-coherent, or an observation is a kind-level product), native's own
-  variant solvers propose a family, which it uses only once the proved
-  certificate checker has accepted it, as proved-only does.
+  AC-coherent, or an observation is a kind-level product), the run stops
+  with an error (below): no other route lists a family of variants.
 - **`proved-only`** answers every question that reaches the backend with
   proved code: it runs none of the Rust front ends the other two backends
   put before their engine, and the constraint solver sends it every
@@ -119,18 +118,17 @@ nothing).
   normalization and the existence of a unifier have proved exports of their
   own. Variants go first to the same proved generator of Maude's listings;
   on a table the certifier below did not accept, its family is used only
-  once the certificate checker has accepted it. Where the export gives up
-  or is not asked (a rewrite table with a name constant), proved-only's own
-  variant solvers propose a family and the checker decides it; where none
-  of them covers the query, the run stops with an error.
+  once the certificate checker has accepted it. Where the export gives up,
+  is not asked (a rewrite table with a name constant) or the checker
+  refuses its family, the run stops with an error.
   `TAM_RS_NATIVE_REFERENCE=unify` turns off the certified use of native's
   unifiers.
 
 On the 451 theories of the regression corpus (November 2026) native and
 proved-only print what the Maude backend prints on all but one,
 `native_ac_marker_trace`, whose equation is not AC-coherent. There Maude's
-listing misses a variant, the export gives up, and both Lean backends find a
-trace the Maude run does not (`scripts/backend_gate/verdict_exceptions.tsv`).
+listing misses a variant, the export gives up, and both Lean backends stop
+with the error below (`scripts/backend_gate/pending.tsv`).
 Native is faster than proved-only on theories with many unification
 queries.
 
@@ -156,10 +154,12 @@ csf26-ac models with `unionUD(add(x, y)) = x`. With `add` AC, that equation
 gives `unionUD(a + b)` the two normal forms `a` and `b`, so the equations are
 not convergent and no certifier can accept them.
 
-A variant query that neither the proved export of Maude's listings nor
-one of the specialised solvers answers stops the run on native and
-proved-only, with an error that names the term and the backend, says why
-the export did not answer, and points at `--algebra-backend=maude`. Without
+A variant query that the proved export of Maude's listings does not answer
+stops the run on native and proved-only, with an error that names the term
+and the backend, says why the export did not answer (for instance that the
+equations are not AC-coherent), and points at `--algebra-backend=maude`;
+where the equations have a name constant, which no backend supports yet,
+it says so instead. Without
 the finite variant property no complete set of variants exists, so the
 export gives up (after 1024 narrowing layers, `TAM_RS_MAUDE_VARIANTS_FUEL`)
 and the run stops in that way, after printing on stderr the theory's Subterm
@@ -429,8 +429,7 @@ facts and the timepoints of guards, equality of terms in canonical form,
 the rules built from variants and the pipeline around a protocol rule's
 variants, and the variants a theory supplies itself.
 
-Code that only proposes is not trusted. This covers native's own variant
-solvers, the factoring that
+Code that only proposes is not trusted. This covers the factoring that
 lists native's family of unifiers for the unify check on proved-only, and
 the names proposed for the witnesses of a unifier
 (`unifier_presentation.rs`). Their output is used only once a proved check

@@ -39,8 +39,8 @@ pub enum Origin {
     /// native, a unification whose delayed equations a proved export (the
     /// port of Maude's unification, or the total unifier where that gave up)
     /// answered, composed in Rust with the Maude backend's free unifier.
-    /// No family of variants has this origin: one that a Rust solver
-    /// proposed is used only after the certificate checker accepted it.
+    /// No family of variants has this origin: every one is the contract
+    /// export's.
     NativeRust,
     /// Rust that the Maude backend and native run before consulting an
     /// algebra engine: free unification, the normal-form check and
@@ -52,9 +52,6 @@ pub enum Origin {
 /// How native or proved-only obtained a family of variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantRoute {
-    /// A specialised Rust solver proposed the family and the certificate
-    /// checker accepted it.
-    Proposer,
     /// On native and proved-only, the contract export of Maude's listings
     /// (`tamarin_theory_maude_variants`) listed the family, which is
     /// complete without a run of the certificate checker.
@@ -97,7 +94,7 @@ pub enum SolverAnswer {
 
 const COMMANDS: usize = 4;
 const ORIGINS: usize = 5;
-const ROUTES: usize = 2;
+const ROUTES: usize = 1;
 const SOLVER_ANSWERS: usize = 9;
 
 /// Fresh answers and cache hits, by command and by the origin of the answer.
@@ -270,8 +267,7 @@ impl Provenance {
                     .any(|n| n.load(Ordering::Relaxed) != 0)
                     .then(|| {
                         format!(
-                            "[VARIANT_ROUTES] proposer={} proved_maude_listing={}",
-                            self.route(VariantRoute::Proposer),
+                            "[VARIANT_ROUTES] proved_maude_listing={}",
                             self.route(VariantRoute::ProvedMaudeListing),
                         )
                     }),

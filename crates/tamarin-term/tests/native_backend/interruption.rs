@@ -203,10 +203,10 @@ fn a_runaway_reduction_stops_at_its_work_bound() {
     assert!(h.check_backend_status().is_err());
 }
 
-/// `LIST(x*y, x*inv(y))` over Diffie-Hellman exponents. The join solver
-/// proposes 247 variants, and the certificate checker does not finish them:
-/// the cost is inside the unifications of its narrowing layers (stopped
-/// after 900 s at 7.7 GB when nothing interrupted it).
+/// `LIST(x*y, x*inv(y))` over Diffie-Hellman exponents. The retired join
+/// solver proposed 247 variants, which the certificate checker did not
+/// finish (stopped after 900 s at 7.7 GB when nothing interrupted it); the
+/// contract export of Maude's listings narrows it for a long time too.
 fn joint_product_and_quotient() -> LNTerm {
     use tamarin_term::builtin::{inv, mult};
     use tamarin_term::term::f_app_list;
@@ -224,41 +224,43 @@ fn exponents() -> MaudeHandle {
 }
 
 #[test]
-fn a_runaway_variant_check_stops_when_its_request_is_cancelled() {
+fn a_runaway_variant_listing_stops_when_its_request_is_cancelled() {
     let h = exponents();
     let query = joint_product_and_quotient();
     let (result, latency) = cancelled(|| h.variants(&query));
     assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
-    eprintln!("variant check: returned {latency:?} after cancellation");
+    eprintln!("variant listing: returned {latency:?} after cancellation");
     // Cancellation is not a failure of the session.
     h.check_backend_status().unwrap();
     let small = tamarin_term::builtin::mult(variable("x"), variable("y"));
     assert!(!h.variants(&small).unwrap().is_empty());
 }
 
+/// Out of its work bound the contract export gives up, and since no other
+/// route lists the variants the session stops with an error that says so.
 #[test]
-fn a_runaway_variant_check_stops_at_its_search_bound() {
+fn a_runaway_variant_listing_stops_the_session_at_its_work_bound() {
     let mut h = exponents();
-    h.set_variant_check_search(1 << 18);
+    h.set_maude_variants_work(1 << 18);
     let started = Instant::now();
     let error = h.variants(&joint_product_and_quotient()).unwrap_err();
     let elapsed = started.elapsed();
     let message = error.to_string();
     assert!(
-        message.contains("out of budget")
-            && message.contains("variant check")
-            && message.contains("TAM_RS_VARIANT_CHECK_SEARCH"),
+        message.contains("no in-process route lists the variants of")
+            && message.contains("ran out of fuel or work")
+            && message.contains("--algebra-backend=maude"),
         "{message}"
     );
     assert!(elapsed < 4 * PROMPT, "stopped after {elapsed:?}");
-    eprintln!("variant check: stopped by the search bound after {elapsed:?}");
-    // The family was not certified, so the session cannot publish a result.
+    eprintln!("variant listing: stopped by the work bound after {elapsed:?}");
+    // No family was listed, so the session cannot publish a result.
     assert!(h.check_backend_status().is_err());
 }
 
-/// `mult('c',w,w,y)` over Diffie-Hellman exponents has no specialised solver,
-/// so the contract export of Maude's listings searches for its variants. A
+/// `mult('c',w,w,y)` over Diffie-Hellman exponents: the contract export of
+/// Maude's listings searches for its variants. A
 /// folding proposer that answered it before took minutes per call, the cost
 /// inside the unifications of a product with a repeated variable, and a
 /// fuzzing run found it deaf to its cancellation. A cancelled request stops

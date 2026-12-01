@@ -8,12 +8,13 @@ use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
 /// An identity table that finds values through a hash map.
+#[cfg(test)]
 pub(crate) type IdentityTable<K> = Table<K, 0>;
 
 /// An identity table that finds a value by comparing it with each stored
 /// value in turn while it holds at most `LINEAR` values: for a few values
 /// with a cheap equality that is faster than hashing. The ids are those of
-/// an [`IdentityTable`], the position of the first equal value.
+/// a table that hashes every value, the position of the first equal value.
 pub(crate) type ShortIdentityTable<K, const LINEAR: usize> = Table<K, LINEAR>;
 
 #[derive(Clone)]
