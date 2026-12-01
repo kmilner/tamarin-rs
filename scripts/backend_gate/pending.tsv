@@ -7,5 +7,10 @@
 # finishes within the limits fails the gate as XPASS until the line is
 # removed, so this file cannot outlive the defect it records.
 #
+# native_ac_marker_trace is listed for a different reason, and for good: its
+# equations are not AC-coherent, and stopping with an error is what the
+# in-process backends are meant to do on it. Its entry goes only if they come
+# to support such equations.
+#
 # Format: <theory, as in the list><TAB><reason>
 ../../crates/tamarin-prover/tests/fixtures/native_ac_marker_trace.spthy	merge is AC with merge(red,red) = red, which is not AC-coherent: the contract export of Maude's variant listings gives up on every request and no other in-process route lists variants, so proved-only stops with "no in-process route lists the variants of ...: the equations are not AC-coherent" (crates/tamarin-prover/tests/native_backend.rs, the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error); Maude's listing misses a variant here, so its verdicts are not the reference either
