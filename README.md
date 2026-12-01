@@ -249,8 +249,10 @@ not proved:
     compared with the term (`MaudeHandle::is_normal_form`): on a certified
     table the reply is the unique normal form, so the comparison decides;
     on any other table it is an irreducible reduct, so an equal reply
-    proves the term normal and a different one refutes it on the premise
-    that the equations are convergent. A refusal is an error, never
+    proves the term normal and a different one refutes it, since a
+    reduction from an irreducible term only rearranges it modulo AC and C;
+    neither verdict needs the premise that the equations are convergent.
+    A refusal is an error, never
     "normal". What stays Rust there is which subterms are asked, Tamarin's
     definition, read from the signature's irreducible symbols, and
     `SubstNfChecker`'s rule that a term the substitution leaves unchanged

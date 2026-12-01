@@ -56,7 +56,10 @@ pub(crate) enum Normality {
     /// or is not (false) the term.
     Certified(bool),
     /// The reply of the single-path export on any other table is (true) or
-    /// is not (false) the term.
+    /// is not (false) the term. Either verdict is proved without the premise
+    /// that the table is convergent: the reply is an irreducible reduct of
+    /// the term (`theoryPathReduce_correct`), and a reduct of an irreducible
+    /// term is that term modulo AC and C (`normal_reduces_equiv`).
     Path(bool),
     /// As [`Reduced::Undecided`].
     Undecided,
