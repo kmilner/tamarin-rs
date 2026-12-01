@@ -557,6 +557,53 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     );
 }
 
+/// An equation with a name constant: the contract export of Maude's listings
+/// does not take a table that has a name, and the Maude backend cannot load
+/// such a module either. The run stops with an error that says so, and does
+/// not send the user to `--algebra-backend=maude`.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn a_name_constant_in_the_equations_stops_the_run_without_pointing_at_maude() {
+    let fixture = Fixture::new(
+        "theory NamedEquation begin\n\
+         functions: f/2\n\
+         equations: f(x, ~'c') = x\n\
+         rule R: [In(x)] --[ Seen(f(x, ~'c')) ]-> []\n\
+         lemma seen: exists-trace \"Ex z #i. Seen(z) @ i\"\n\
+         end\n",
+    );
+    for backend in ["native", "proved-only"] {
+        let output = fixture
+            .command_on(backend)
+            .arg("--prove")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(
+            !fixture.dir.join("called").exists(),
+            "{backend} invoked Maude"
+        );
+        let (code, stdout, stderr) = outcome(&output);
+        assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+        assert!(output.stdout.is_empty(), "{backend}: {stdout}");
+        assert!(
+            stderr.contains(&format!(
+                "no in-process route lists the variants of LIST(x, f(x, ~'c')) on \
+                 --algebra-backend={backend}: the equations have a name constant"
+            )),
+            "{backend}: {stderr}"
+        );
+        assert!(
+            stderr.contains("no algebra backend supports name constants in equations yet"),
+            "{backend}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("--algebra-backend=maude"),
+            "{backend}: {stderr}"
+        );
+    }
+}
+
 /// The installation self-test compares against a Maude installation, so
 /// proved-only refuses it before probing anything. Interactive mode is
 /// supported: `crates/tamarin-server/tests/routes_native_backend.rs` and
