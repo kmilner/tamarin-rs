@@ -1123,7 +1123,12 @@ prints, once per theory, on stderr:
 
 `crates/tamarin-prover/tests/lean_unification.rs` pins all of this: an
 uncertified user-equation theory prints the line exactly once, a theory of
-built-ins prints none, and the Maude backend prints none.
+built-ins prints none, and the Maude backend prints none. The uncertified
+theory of these tests and of `native_backend.rs` is the fixture
+`native_user_equations_pairing.spthy`. Its trapdoor commitment alone would be
+certified; its `dup(x) = twice(x, x)`, which copies a variable and so does not
+decrease the certifier's termination weight, keeps the table refused at every
+depth.
 
 ### The AC coherence warning
 

@@ -1,17 +1,21 @@
 theory UserEquationsAndPairing
 begin
 functions: g0/1, g1/1, g2/1, g3/1, g4/1, g5/1, a/0, b/0,
-  commit/3, open/2, fake/4
+  commit/3, open/2, fake/4, dup/1, twice/2
 equations [convergent]:
   g0(x) = g1(x), g1(x) = g2(x), g2(x) = g3(x),
   g3(x) = g4(x), g4(x) = g5(x), g5(a) = fst(<b,a>),
-  // A trapdoor commitment. The last two rules make it convergent. The
-  // certifier refuses the table at every depth, so the answers on this
-  // theory are assumed, not proved.
+  // A trapdoor commitment. The last two rules make it convergent, and the
+  // certifier accepts it from depth 64.
   open(commit(m,r,td), r) = m,
   commit(m2, fake(m1,r,td,m2), td) = commit(m1,r,td),
   open(commit(m1,r,td), fake(m1,r,td,m2)) = m2,
-  fake(m1, fake(m,r,td,m1), td, m2) = fake(m,r,td,m2)
+  fake(m1, fake(m,r,td,m1), td, m2) = fake(m,r,td,m2),
+  // A rule that copies its variable. It is convergent too, but the
+  // certifier proves termination by a weight that each rule must decrease
+  // without copying a variable, so it refuses the table at every depth, and
+  // the answers on this theory are assumed, not proved.
+  dup(x) = twice(x, x)
 
 rule Observe:
   [ In(x) ] --[ Seen(x,g0(x)) ]-> []
