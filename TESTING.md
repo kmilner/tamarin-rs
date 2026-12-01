@@ -1130,6 +1130,22 @@ certified; its `dup(x) = twice(x, x)`, which copies a variable and so does not
 decrease the certifier's termination weight, keeps the table refused at every
 depth.
 
+The certifier is asked at depth 4 and, for a table it refused, again at 16
+and at 384 (`CERTIFIER_RETRY_DEPTHS` in
+`crates/tamarin-term/src/lean_unification/whole/reduction.rs`). On the 451
+theories of the corpus list it refuses 15 tables: the 13 csf26-ac models
+with `unionUD(add(x, y)) = x`, which gives `unionUD(a + b)` the two normal
+forms `a` and `b` under the AC operator `add`, and the two fixtures
+`native_ac_marker_trace` and `native_user_equations_pairing`. The trapdoor
+commitments of regression/diff/issue223 and post17/okamoto_eligibility are
+accepted at 384 (they are from 48 and 64), the malleable commitment of
+esorics23-bluetooth/models/ble at 384 (from 352), and
+regression/trace/issue216 at 16. The trapdoor verdicts need a
+tamarin-algebra whose frontier search drops the successors with a reducible
+input and whose pairwise check charges 2 for a variable that cannot branch;
+`a_trapdoor_commitment_is_certified_on_the_retry_ladder` (`reduction.rs`)
+pins them.
+
 ### The AC coherence warning
 
 The wellformedness report's "AC Coherence Warning" (upstream PR 992) is

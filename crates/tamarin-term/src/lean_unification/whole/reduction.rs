@@ -127,11 +127,17 @@ pub(crate) fn user_rules(sig: &MaudeSig) -> Vec<RRule<LNTerm>> {
 
 /// Rewrite depth requested from the certifier.
 const CERTIFIER_DEPTH: u64 = 4;
-/// Rewrite depth of the second request, made for a table the certifier
-/// refused at [`CERTIFIER_DEPTH`]. The verdict is sound at every depth, and
-/// a rule whose normal forms lie deeper than the first depth (a chain of
-/// rules, or a right side that another rule rewrites) is accepted only here.
-const CERTIFIER_RETRY_DEPTH: u64 = 16;
+/// Rewrite depths of the further requests, each made only for a table the
+/// certifier refused at every depth before it. The verdict is sound at every
+/// depth. A rule whose normal forms lie deeper than the first depth (a chain
+/// of rules, or a right side that another rule rewrites) is accepted from 16.
+/// Left sides that nest defined symbols are accepted from about 64 for a
+/// trapdoor commitment and from 352 for the 8-ary malleable commitment of
+/// the Bluetooth model; at 384 the trapdoor of regression/diff/issue223 takes
+/// no longer than at 64 (11 to 13 ms), so one request serves both. A table
+/// refused at the last depth costs all three requests: at most 5 ms on the
+/// corpus.
+const CERTIFIER_RETRY_DEPTHS: [u64; 2] = [16, 384];
 /// Initial rewrite depth of the single-path exports, doubled on request.
 const PATH_DEPTH: u64 = 1 << 16;
 
@@ -203,8 +209,13 @@ impl ReductionTable {
             };
             packet.equations.extend([lhs, rhs]);
         }
-        let certified =
-            certify(&packet, CERTIFIER_DEPTH)? || certify(&packet, CERTIFIER_RETRY_DEPTH)?;
+        let mut certified = certify(&packet, CERTIFIER_DEPTH)?;
+        for depth in CERTIFIER_RETRY_DEPTHS {
+            if certified {
+                break;
+            }
+            certified = certify(&packet, depth)?;
+        }
         Ok(Some(Self {
             packet,
             certified,
@@ -810,6 +821,65 @@ mod tests {
             .merge(hash_maude_sig());
         assert!(!sig.rrules().is_empty());
         assert!(session_table(&sig).certified());
+    }
+
+    /// A trapdoor commitment beside pairing: `open(commit(m,r,td),r) = m`,
+    /// `commit(m2,fake(m1,r,td,m2),td) = commit(m1,r,td)`,
+    /// `open(commit(m1,r,td),fake(m1,r,td,m2)) = m2` and
+    /// `fake(m1,fake(m,r,td,m1),td,m2) = fake(m,r,td,m2)`. Its left sides nest
+    /// defined symbols; the certifier accepts the table at depth 64, not at
+    /// 16, and so at the last of [`CERTIFIER_RETRY_DEPTHS`]. Without the last
+    /// rule the table is not confluent and stays refused at every depth of
+    /// the ladder.
+    #[test]
+    fn a_trapdoor_commitment_is_certified_on_the_retry_ladder() {
+        use crate::function_symbols::{Constructability, NoEqSym, Privacy};
+        use crate::rewriting::RRule;
+        use crate::subterm_rule::rrule_to_ctxt_st_rule;
+        use crate::term::f_app_no_eq;
+        let sym = |name: &[u8], arity| {
+            NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
+        };
+        let (commit, open, fake) = (sym(b"commit", 3), sym(b"open", 2), sym(b"fake", 4));
+        let v = |name: &str| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
+        let (m, m1, m2, r, td) = (v("m"), v("m1"), v("m2"), v("r"), v("td"));
+        let app = |f: NoEqSym, args: &[&LNTerm]| {
+            f_app_no_eq(f, args.iter().map(|t| (*t).clone()).collect())
+        };
+        let faked = app(fake, &[&m1, &r, &td, &m2]);
+        let rules = [
+            RRule::new(app(open, &[&app(commit, &[&m, &r, &td]), &r]), m.clone()),
+            RRule::new(
+                app(commit, &[&m2, &faked, &td]),
+                app(commit, &[&m1, &r, &td]),
+            ),
+            RRule::new(
+                app(open, &[&app(commit, &[&m1, &r, &td]), &faked]),
+                m2.clone(),
+            ),
+            RRule::new(
+                app(fake, &[&m1, &app(fake, &[&m, &r, &td, &m1]), &td, &m2]),
+                app(fake, &[&m, &r, &td, &m2]),
+            ),
+        ];
+        let table = |count: usize| {
+            let mut sig = pair_maude_sig();
+            sig.st_fun_syms.extend([commit, open, fake]);
+            for rule in &rules[..count] {
+                sig.st_rules.insert(rrule_to_ctxt_st_rule(rule).unwrap());
+            }
+            session_table(&sig.refresh())
+        };
+        let convergent = table(4);
+        assert!(convergent.certified());
+        assert!(!convergent.certifies(CERTIFIER_DEPTH).unwrap());
+        assert!(!convergent.certifies(16).unwrap());
+        assert!(convergent.certifies(64).unwrap());
+        let unjoined = table(3);
+        assert!(!unjoined.certified());
+        for depth in CERTIFIER_RETRY_DEPTHS {
+            assert!(!unjoined.certifies(depth).unwrap(), "depth {depth}");
+        }
     }
 
     /// The table sends the rules of the file and of the rule-carrying

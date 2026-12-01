@@ -150,6 +150,11 @@ every Maude run does, and says so once per theory on stderr:
 The Maude backend, which has no certifier, never prints the line, and
 `--quiet` drops it. Standard output is the same with and without it.
 
+On the example corpus the certifier accepts every table but those of the 13
+csf26-ac models with `unionUD(add(x, y)) = x`. With `add` AC, that equation
+gives `unionUD(a + b)` the two normal forms `a` and `b`, so the equations are
+not convergent and no certifier can accept them.
+
 On such a table, a variant query that the export of Maude's listings and
 the specialised solvers do not answer goes to a folding search that relies
 on the author's word that the equations also have the finite variant
