@@ -4822,7 +4822,7 @@ fn root_exclusion_checks_every_equation_and_every_child() {
 }
 
 #[test]
-fn observed_projection_preserves_shared_slots_under_nested_ac() {
+fn open_projection_variants_preserve_shared_slots_under_nested_ac() {
     use crate::builtin::pair;
     use crate::function_symbols::{Constructability, NoEqSym, Privacy};
     use crate::lean_unification::{Outcome, RuleTable};
@@ -4855,16 +4855,14 @@ fn observed_projection_preserves_shared_slots_under_nested_ac() {
     let sig = sig.refresh();
     let query = application(var("x", 12), var("y", 16));
     let table = RuleTable::new(&sig).unwrap();
-    let arms = table
-        .observed_application_variants(&query)
-        .unwrap()
-        .unwrap();
-    let [base, split] = arms.as_slice() else {
-        panic!("missing arm: {arms:?}")
+    let Outcome::Complete(family) = table.variants(&query).unwrap() else {
+        panic!("no family")
     };
-    assert_eq!(base.value, query);
-    assert!(base.bindings.is_empty());
-    let [(vx, first), (vy, second)] = split.bindings.as_slice() else {
+    let [base, split] = family.as_slice() else {
+        panic!("missing member: {family:?}")
+    };
+    assert!(base.is_empty());
+    let [(vx, first), (vy, second)] = split.as_slice() else {
         panic!("missing binding")
     };
     assert_eq!(
@@ -4874,23 +4872,20 @@ fn observed_projection_preserves_shared_slots_under_nested_ac() {
             LVar::new("y", LSort::Msg, 16)
         )
     );
-    assert_ne!(&split.value, second);
+    // The value of the application is the shared slot below AC and at the
+    // free position of the pair.
+    let Term::App(_, args) = first else {
+        panic!("not a pair: {first}")
+    };
+    let value = args[1].clone();
+    assert_ne!(&value, second);
     assert_eq!(
         *first,
-        pair(
-            union(split.value.clone(), second.clone()),
-            split.value.clone()
-        )
+        pair(union(value.clone(), second.clone()), value.clone())
     );
-    for t in [&split.value, second] {
+    for t in [&value, second] {
         assert!(matches!(t, Term::Lit(Lit::Var(v)) if v.idx > 16));
     }
-    assert_eq!(
-        table
-            .observed_application_variants(&application(a.clone(), a.clone()))
-            .unwrap(),
-        None
-    );
     // Repeated independent results require the general tuple contract.
     assert_eq!(
         table
@@ -4908,11 +4903,8 @@ fn observed_projection_preserves_shared_slots_under_nested_ac() {
         },
     ));
     assert_eq!(
-        RuleTable::new(&overlap)
-            .unwrap()
-            .observed_application_variants(&query)
-            .unwrap(),
-        None
+        RuleTable::new(&overlap).unwrap().variants(&query).unwrap(),
+        Outcome::Unsupported
     );
 }
 

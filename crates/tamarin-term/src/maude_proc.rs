@@ -34,15 +34,6 @@ use tamarin_utils::cancellation;
 
 const PROMPT: &[u8] = b"Maude> ";
 
-/// A single open application result and the argument bindings used to obtain
-/// it. Range variables are shared between the bindings and the result. A
-/// branch is scoped to the query. Rename both together in any larger scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApplicationVariant {
-    pub bindings: Vec<(crate::lterm::LVar, LNTerm)>,
-    pub value: LNTerm,
-}
-
 /// Errors that can arise from the Maude bridge.
 #[derive(Debug)]
 pub enum MaudeError {
@@ -2209,71 +2200,6 @@ impl MaudeHandle {
         self.caches
             .maude_ranks
             .get_or_init(|| crate::maude_ranks::MaudeRanks::new(&self.sig))
-    }
-
-    /// Narrow one free application on distinct message variables and retain
-    /// its normal result. Unsupported inputs use the caller's ordinary path.
-    ///
-    /// Proved-only uses the proposed bindings only after the Lean
-    /// certificate checker accepted them as a complete set of variants of
-    /// the application, and takes each value from the proved reducer.
-    pub fn observed_application_variants(
-        &self,
-        application: &LNTerm,
-    ) -> Result<Option<Vec<ApplicationVariant>>, MaudeError> {
-        self.check_backend_status()?;
-        cancellation::check()?;
-        // The Maude backend lists these variants with `get variants`, which
-        // native hands to the same checked route as proved-only.
-        #[cfg(feature = "lean-unification")]
-        if !self.backend.uses_maude()
-            && let Some(table) = self.native_rules()
-        {
-            let arms = table
-                .observed_application_variants(application)
-                .map_err(|e| self.lean_error(e))?;
-            return arms
-                .map(|arms| self.checked_application_variants(application, arms))
-                .transpose();
-        }
-        let _ = application;
-        Ok(None)
-    }
-
-    #[cfg(feature = "lean-unification")]
-    fn checked_application_variants(
-        &self,
-        application: &LNTerm,
-        mut arms: Vec<ApplicationVariant>,
-    ) -> Result<Vec<ApplicationVariant>, MaudeError> {
-        let certified = {
-            let family: Vec<_> = arms.iter().map(|arm| arm.bindings.clone()).collect();
-            let (origin, cached) = self.checked_family(application, &family)?;
-            if cached {
-                let tally = &self.caches.provenance;
-                tally.record_cached(Asked::Variants, origin);
-            } else {
-                self.caches.provenance.record(Asked::Variants, origin);
-            }
-            origin == Origin::Proved
-        };
-        for arm in &mut arms {
-            let bindings = crate::subst::Subst::from_list(arm.bindings.clone());
-            let value = self.reduce(&crate::subst::apply_vterm(&bindings, application.clone()))?;
-            // A certified table has one normal form, so the proposal must
-            // have named it. On any other table the reducer's reduct is used.
-            if certified && value != arm.value {
-                return Err(self.caches.fail(|| {
-                    NativeFailure::Runtime(format!(
-                        "variants not certified: the proposed value {} of {application} \
-                         is not its normal form {value}",
-                        arm.value
-                    ))
-                }));
-            }
-            arm.value = value;
-        }
-        Ok(arms)
     }
 
     /// Start a new Maude process and load the theory module for `sig`,

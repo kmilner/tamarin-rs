@@ -8,7 +8,6 @@ use super::{
 use crate::function_symbols::{nat_one_sym, FunSym};
 use crate::lean_identity::IdentityTable;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_proc::ApplicationVariant;
 use crate::rewriting::RRule;
 use crate::term::{map_lits, Term};
 use crate::vterm::{vars_vterm_in_order, Lit};
@@ -184,32 +183,6 @@ impl NarrowingRule {
             })
             .collect();
         Ok((images, first))
-    }
-
-    /// The caller observes one application value alongside its argument images.
-    /// Its action may copy the conclusion after the answer has been chosen.
-    pub(super) fn observed_variants(
-        &self,
-        application: &LNTerm,
-        args: &[LNTerm],
-    ) -> Result<Option<Vec<ApplicationVariant>>, Error> {
-        let RuleResult::Slot(slot) = self.result else {
-            return Ok(None);
-        };
-        let Some(vars) = self.open_arguments(args) else {
-            return Ok(None);
-        };
-        let (images, first) = self.open_images(&vars)?;
-        Ok(Some(vec![
-            ApplicationVariant {
-                bindings: Vec::new(),
-                value: application.clone(),
-            },
-            ApplicationVariant {
-                bindings: vars.into_iter().zip(images).collect(),
-                value: Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, first + slot))),
-            },
-        ]))
     }
 
     fn ground_variants(

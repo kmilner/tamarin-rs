@@ -1003,19 +1003,7 @@ pub fn destruction_rules_no_eq(
             let concfact = kd_fact(f_app_no_eq(*f, vec![]));
             Rule::new(info, vec![], vec![concfact.clone()], vec![concfact])
         };
-        // The bindings of native's application variants are a complete
-        // family of variants of the generic rule's terms, listed and numbered
-        // as `get variants` lists them, so they go through the ordinary
-        // pipeline in place of that query: the rules get the variable names
-        // the Maude backend gives them, which the subsumption test of
-        // `minimize_intruder_rules` depends on. Only `None` selects the query.
-        let variants = match maude.observed_application_variants(&base.conclusions[0].terms()[0])? {
-            Some(arms) => {
-                let family = arms.into_iter().map(|arm| arm.bindings).collect();
-                variants_intruder_with(maude, &|s| s, &base, Some(family))?
-            }
-            None => variants_intruder(maude, &base)?,
-        };
+        let variants = variants_intruder(maude, &base)?;
         generated.extend(decompose_not_subterm(FunSym::NoEq(*f), &variants));
     }
     minimize_intruder_rules(maude, generated)?
@@ -1163,7 +1151,7 @@ pub fn variants_intruder(
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     // HS hardcodes `minimizeVariants = id` for every call except the BP
     // `em` destructor (`variantsIntruder hnd id True diff ...`).
-    variants_intruder_with(maude, &|s| s, ru, None)
+    variants_intruder_with(maude, &|s| s, ru)
 }
 
 /// Core of `variantsIntruder` parameterised by the `minimizeVariants`
@@ -1189,11 +1177,8 @@ fn variants_intruder_with(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
-    // A complete family of variants of the rule's terms that the caller
-    // already holds, in place of the `get variants` query.
-    family: Option<Vec<Vec<(LVar, LNTerm)>>>,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
-    let candidates = intruder_variant_candidates(maude, minimize_variants, ru, family)?;
+    let candidates = intruder_variant_candidates(maude, minimize_variants, ru)?;
     let produced = screen_intruder_variants(ru, candidates);
     dedup_intruder_variants(maude, produced)
 }
@@ -1210,7 +1195,6 @@ fn intruder_variant_candidates(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
-    family: Option<Vec<Vec<(LVar, LNTerm)>>>,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     use tamarin_term::lterm::frees;
     use tamarin_term::subst::{apply_vterm, Subst};
@@ -1232,14 +1216,10 @@ fn intruder_variant_candidates(
     let packed_frees = frees(&packed);
 
     // HS computes the variants purely, so a failed backend aborts.
-    let raw_substs = match family {
-        Some(family) => family,
-        None => maude.variants(&packed)?,
-    };
+    let raw_substs = maude.variants(&packed)?;
 
     // `removeRenamings` is HS's reply conversion, which Maude's replies have
-    // had already; the in-process backends' families and a family the
-    // caller holds have not.
+    // had already; the in-process backends' families have not.
     let cleaned: Vec<LNSubstVFresh> = raw_substs
         .into_iter()
         .map(|pairs| {
@@ -1721,7 +1701,7 @@ fn bp_variants_intruder(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
-    let variants = variants_intruder_with(maude, &bp_em_minimize_variants, ru, None)?;
+    let variants = variants_intruder_with(maude, &bp_em_minimize_variants, ru)?;
     Ok(variants.into_iter().map(bp_em_premise_to_ku).collect())
 }
 
@@ -1801,7 +1781,7 @@ pub fn intruder_rule_candidates(
         // `bpVariantsIntruder`, the other three through `variantsIntruder`.
         let em = bp && index == 1;
         let minimize: &MinimizeVariants = if em { &bp_em_minimize_variants } else { &|s| s };
-        let candidates = intruder_variant_candidates(maude, minimize, destr, None)?;
+        let candidates = intruder_variant_candidates(maude, minimize, destr)?;
         let screened = screen_intruder_variants(destr, candidates);
         if em {
             all.extend(screened.into_iter().map(bp_em_premise_to_ku));
