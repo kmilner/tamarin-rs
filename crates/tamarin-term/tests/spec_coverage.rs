@@ -475,6 +475,22 @@ fn public_backend_meets_generated_coverage_floor() {
         }
         .unwrap();
         let coverage = report.entry((theory, op)).or_insert_with(Coverage::default);
+        if (theory, op) == ("markers", "variants") {
+            // `merge(red, red) = red` without its AC extension is not
+            // AC-coherent: the contract export of Maude's listings gives up
+            // on every variants request, no other in-process route lists
+            // one, and the session stops with an error that says why.
+            let stopped = exercise(&h, op, check, &ts);
+            assert!(
+                matches!(&stopped, Err(MaudeError::NativeFailure(reason))
+                    if reason.starts_with(tamarin_term::maude_proc::VARIANTS_UNSUPPORTED)
+                        && reason.contains("the equations are not AC-coherent")),
+                "{line}: {stopped:?}"
+            );
+            assert!(h.check_backend_status().is_err(), "{line}");
+            coverage.required += 1;
+            continue;
+        }
         match exercise(&h, op, check, &ts) {
             Ok(arms) => {
                 if matches!(theory, "bp" | "nat")

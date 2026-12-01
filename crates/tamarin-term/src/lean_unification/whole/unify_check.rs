@@ -254,7 +254,7 @@ fn read_family(
     rows: &[Vec<u64>],
     witnesses: &[Vec<LVar>],
 ) -> Result<Option<Substitutions>, Error> {
-    let theory = packet.theory()?;
+    packet.theory()?;
     let first = packet.variables.len() as u64;
     let mut family: Substitutions = Vec::with_capacity(witnesses.len());
     for row in rows {
@@ -282,7 +282,7 @@ fn read_family(
         if tokens == [0, *id, *s] {
             continue;
         }
-        let read = packet.read_image(tokens, theory.nat(), |kind, v, aux| {
+        let read = packet.read_image(tokens, |kind, v, aux| {
             let at = v.checked_sub(first).ok_or(Error::InvalidVariable(v))?;
             let var = *names.get(at as usize).ok_or(Error::InvalidVariable(v))?;
             if kind == 0 && sort_word(var.sort) == aux {

@@ -331,80 +331,6 @@ fn pairing_variants_preserve_correlations_and_freshness_without_maude() {
     h.check_backend_status().unwrap();
 }
 
-#[test]
-fn pairing_adapter_rejects_queries_outside_the_proven_fragment() {
-    use tamarin_term::builtin::{fst, pair, snd};
-    use tamarin_term::function_symbols::{pair_sym, FunSym};
-    use tamarin_term::lean_unification::{pairing_variants, Error, Outcome};
-    use tamarin_term::term::f_app_list;
-    let sig = pair_maude_sig();
-    let x = variable("x");
-    let y = variable("y"); // same index, different full identity
-    let rejected = [
-        f_app_list(vec![x.clone(), fst(y)]),
-        f_app_list(vec![fst(x.clone()), snd(x.clone())]),
-        fst(fst(x.clone())),
-        Term::Lit(Lit::Var(LVar::new("natural", LSort::Nat, 0))),
-        Term::Lit(Lit::Con(tamarin_term::lterm::Name::new(
-            tamarin_term::lterm::NameTag::Nat,
-            "1",
-        ))),
-        fst(Term::Lit(Lit::Var(LVar::new("x", LSort::Pub, 0)))),
-        pair(
-            x.clone(),
-            Term::Lit(Lit::Var(LVar::new("n", LSort::Node, 0))),
-        ),
-        Term::App(FunSym::NoEq(pair_sym()), vec![x].into()),
-    ];
-    for query in rejected {
-        assert_eq!(
-            pairing_variants(&sig, &query).unwrap(),
-            Outcome::Unsupported,
-            "{query:?}"
-        );
-    }
-    let mut extended = sig.clone();
-    extended.enable_diff = true;
-    assert_eq!(
-        pairing_variants(&extended, &pub_term("a")).unwrap(),
-        Outcome::Unsupported
-    );
-    let last_representable = fst(Term::Lit(Lit::Var(LVar::new(
-        "x",
-        LSort::Msg,
-        u64::MAX - 2,
-    ))));
-    assert!(matches!(
-        pairing_variants(&sig, &last_representable).unwrap(),
-        Outcome::Complete(_)
-    ));
-    let too_large = fst(Term::Lit(Lit::Var(LVar::new(
-        "x",
-        LSort::Msg,
-        u64::MAX - 1,
-    ))));
-    assert_eq!(
-        pairing_variants(&sig, &too_large),
-        Err(Error::FreshVariableOverflow)
-    );
-    // The contract export numbers the command's variables itself, and the
-    // Maude backend's decoder gives the witnesses indices no query variable
-    // has, so the variants of the query are listed. Where the export gives up
-    // (here after one question), the pairing solver's overflow is a failure
-    // of the session.
-    let h =
-        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
-    assert_eq!(h.variants(&too_large).unwrap().len(), 2);
-    h.check_backend_status().unwrap();
-    let mut h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    h.set_maude_variants_work(1);
-    assert!(matches!(
-        h.variants(&too_large),
-        Err(MaudeError::NativeFailure(_))
-    ));
-    assert!(h.check_backend_status().is_err());
-}
-
 /// A native runtime failure ends the session for every handle that shares
 /// its caches. A cancelled call does not.
 #[test]
@@ -482,35 +408,6 @@ fn pairing_multiset_variants_cover_constructor_queries_without_maude() {
     h.check_backend_status().unwrap();
 }
 
-#[test]
-fn union_variant_gate_rejects_undeclared_or_malformed_operators() {
-    use tamarin_term::function_symbols::FunSym;
-    use tamarin_term::lean_unification::{pairing_variants, Outcome};
-    let sig = pair_maude_sig().merge(mset_maude_sig());
-    let union = sum(variable("x"), pub_term("a"));
-    assert_eq!(
-        pairing_variants(&pair_maude_sig(), &union).unwrap(),
-        Outcome::Unsupported
-    );
-    for invalid in [
-        Term::App(FunSym::Ac(AcSym::Union), vec![].into()),
-        Term::App(FunSym::Ac(AcSym::Union), vec![pub_term("a")].into()),
-        f_app_ac(AcSym::Xor, vec![pub_term("a"), pub_term("b")]),
-        sum(variable("x"), tamarin_term::builtin::fst(variable("y"))),
-    ] {
-        assert_eq!(
-            pairing_variants(&sig, &invalid).unwrap(),
-            Outcome::Unsupported
-        );
-    }
-    let mut extra_equations = sig.clone();
-    extra_equations.enable_xor = true;
-    assert_eq!(
-        pairing_variants(&extra_equations, &union).unwrap(),
-        Outcome::Unsupported
-    );
-}
-
 /// A reflexive conjunction has the identity as its only unifier, whether or
 /// not an operand's sort lets it split into a product.
 #[test]
@@ -561,64 +458,6 @@ fn reflexive_ac_conjunctions_have_only_the_identity_and_repeat_from_the_memo() {
     };
     assert!(h.unify(&[different]).unwrap().is_empty());
     h.check_backend_status().unwrap();
-}
-
-#[test]
-fn declared_free_and_ac_extensions_use_the_generic_constructor_contract() {
-    use tamarin_term::builtin::{fst, pair};
-    use tamarin_term::function_symbols::{
-        AcFctSym, Constructability, FunSym, NdcState, NoEqSym, Privacy,
-    };
-    use tamarin_term::lean_unification::{pairing_variants, Outcome};
-    use tamarin_term::maude_sig::{hash_maude_sig, sym_enc_maude_sig};
-    use tamarin_term::term::f_app_list;
-    let wrap = NoEqSym::new(b"wrap", 1, Privacy::Private, Constructability::Constructor);
-    let combine = AcFctSym::new(
-        b"combine",
-        Privacy::Public,
-        Constructability::Constructor,
-        NdcState::NotNdc,
-    );
-    let mut sig = pair_maude_sig().merge(hash_maude_sig());
-    sig.st_fun_syms.insert(wrap);
-    sig.st_ac_fun_syms.insert(combine);
-    // Deliberately leave derived caches stale: admission reads declarations.
-    let child = f_app_ac(AcSym::AcFct(combine), vec![variable("x"), pub_term("a")]);
-    let term = Term::App(FunSym::NoEq(wrap), vec![child.clone()].into());
-    let query = f_app_list(vec![term.clone(), child.clone(), variable("x")]);
-    assert_eq!(
-        pairing_variants(&sig, &query).unwrap(),
-        Outcome::Complete(vec![vec![]])
-    );
-    let h =
-        MaudeHandle::start_with_backend(MISSING, sig.clone().refresh(), AlgebraBackend::ProvedOnly)
-            .unwrap();
-    assert_eq!(h.reduce(&fst(pair(term.clone(), child))).unwrap(), term);
-    for bad in [
-        Term::App(FunSym::NoEq(wrap), vec![].into()),
-        Term::App(
-            FunSym::NoEq(wrap.with_destructor()),
-            vec![pub_term("a")].into(),
-        ),
-        Term::App(
-            FunSym::Ac(AcSym::AcFct(combine)),
-            vec![pub_term("a")].into(),
-        ),
-        Term::App(
-            FunSym::Ac(AcSym::AcFct(combine.with_ndc(NdcState::IsNdc))),
-            vec![pub_term("a"), pub_term("b")].into(),
-        ),
-    ] {
-        assert_eq!(pairing_variants(&sig, &bad).unwrap(), Outcome::Unsupported);
-    }
-    assert_eq!(
-        pairing_variants(&pair_maude_sig(), &term).unwrap(),
-        Outcome::Unsupported
-    );
-    assert_eq!(
-        pairing_variants(&sig.merge(sym_enc_maude_sig()), &term).unwrap(),
-        Outcome::Unsupported
-    );
 }
 
 #[test]

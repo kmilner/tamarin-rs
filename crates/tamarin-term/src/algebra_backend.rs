@@ -17,8 +17,10 @@
 //! are Lean exports that carry whole-command theorems; a unification may
 //! instead be answered with native's family where a proved export certifies
 //! it. Its families of variants come from the contract export of Maude's
-//! listings, whose family is complete by its theorem on a canonical table,
-//! or are used only after the Lean certificate checker accepted them. It
+//! listings, whose family is complete by its theorem on a canonical table;
+//! on a table the certifier did not accept it is used only after the Lean
+//! certificate checker accepted it. Where the export does not answer, the
+//! session stops. It
 //! runs none of the Rust front ends of the Maude backend. The Rust encoding
 //! of requests and replies and the C/Lean runtime boundary remain trusted
 //! code.
@@ -27,9 +29,8 @@
 //! backend, whose Rust front ends answer most requests, and hands each
 //! request that backend would send to Maude to the Lean library instead: the
 //! port of Maude's unification algorithm, the matcher and normalizer
-//! proved-only uses, and the contract export of Maude's variant listings,
-//! behind which native's own variant solvers propose families for the
-//! certificate checker.
+//! proved-only uses, and the contract export of Maude's variant listings.
+//! Where that export does not answer a variants request, the session stops.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgebraBackend {

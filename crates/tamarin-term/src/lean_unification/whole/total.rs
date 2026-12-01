@@ -420,7 +420,6 @@ fn read_named(
                         .ok_or(Error::InvalidVariable(*key))?;
                     let (image, actual) = packet.read_image_on(
                         tokens,
-                        nat,
                         |kind, id, aux| {
                             let Some(Target::Name(hint, idx)) = table.get(&(id, aux)).copied()
                             else {
@@ -662,7 +661,7 @@ impl Unifiers {
             }
             view.bindings.push((var, single));
             if images(&var) {
-                let (image, _) = self.packet.read_image(tokens, self.nat, |kind, id, aux| {
+                let (image, _) = self.packet.read_image(tokens, |kind, id, aux| {
                     names
                         .get(&(id, aux))
                         .filter(|_| kind == 0)
@@ -1258,7 +1257,7 @@ pub(crate) fn matches(
         let stored = memo.matches.lock().unwrap().get(words).cloned();
         count_match_lookup(memo, stored.is_some());
         if let Some(reply) = stored {
-            return decode(&packet, &reply, theory.nat(), &keys).map(Outcome::Complete);
+            return decode(&packet, &reply, &keys).map(Outcome::Complete);
         }
     }
     initialize()?;
@@ -1279,7 +1278,7 @@ pub(crate) fn matches(
         reply_words(&reply)
     })?;
     drop(rows);
-    let answers = decode(&packet, &reply, theory.nat(), &keys)?;
+    let answers = decode(&packet, &reply, &keys)?;
     // Only a reply that decoded is kept.
     if let Some((memo, words)) = request {
         let mut stored = memo.matches.lock().unwrap();
@@ -1372,17 +1371,15 @@ impl Packet {
     pub(super) fn read_image(
         &self,
         tokens: &[u64],
-        nat: bool,
         variable: impl FnMut(u64, u64, u64) -> Result<LVar, Error>,
     ) -> Result<(LNTerm, Option<LSort>), Error> {
-        self.read_image_on(tokens, nat, variable, &mut Vec::new())
+        self.read_image_on(tokens, variable, &mut Vec::new())
     }
 
     /// [`Self::read_image`] on a stack the caller keeps for the next image.
     fn read_image_on(
         &self,
         tokens: &[u64],
-        nat: bool,
         mut variable: impl FnMut(u64, u64, u64) -> Result<LVar, Error>,
         stack: &mut Vec<(LNTerm, Option<LSort>)>,
     ) -> Result<(LNTerm, Option<LSort>), Error> {
@@ -1407,8 +1404,9 @@ impl Packet {
                 }
                 _ => {
                     let (f, arity, s) = self
-                        .symbols
-                        .decode(k, id, nat)
+                        .theory
+                        .as_ref()
+                        .and_then(|theory| theory.decode(k, id))
                         .ok_or(Error::InvalidStatus(255))?;
                     if aux != arity as u64 {
                         return Err(Error::InvalidStatus(255));
@@ -1448,11 +1446,9 @@ impl Packet {
             .ok_or(Error::InvalidVariable(id))
     }
 
-    pub(super) fn read_term(&self, words: &[u64], nat: bool) -> Result<LNTerm, Error> {
-        self.read_image(words, nat, |kind, id, aux| {
-            self.input_variable(kind, id, aux)
-        })
-        .map(|(t, _)| t)
+    pub(super) fn read_term(&self, words: &[u64]) -> Result<LNTerm, Error> {
+        self.read_image(words, |kind, id, aux| self.input_variable(kind, id, aux))
+            .map(|(t, _)| t)
     }
 }
 
@@ -1482,7 +1478,7 @@ impl<'a> Arm<'a> {
         }
     }
 
-    fn binding(&mut self, packet: &Packet, words: &[u64], nat: bool) -> Result<(), Error> {
+    fn binding(&mut self, packet: &Packet, words: &[u64]) -> Result<(), Error> {
         let [key, expected, tokens @ ..] = words else {
             return Err(Error::InvalidStatus(255));
         };
@@ -1493,9 +1489,8 @@ impl<'a> Arm<'a> {
         if sort_word(var.sort) != *expected {
             return Err(Error::InvalidStatus(255));
         }
-        let (term, actual) = packet.read_image(tokens, nat, |kind, id, aux| {
-            packet.input_variable(kind, id, aux)
-        })?;
+        let (term, actual) =
+            packet.read_image(tokens, |kind, id, aux| packet.input_variable(kind, id, aux))?;
         let slot = self
             .bindings
             .get_mut(*key as usize)
@@ -1538,12 +1533,7 @@ pub(super) fn header(reply: &MatchRows) -> Result<u64, Error> {
     Ok(word[0])
 }
 
-fn decode(
-    packet: &Packet,
-    reply: &[u64],
-    nat: bool,
-    keys: &FxHashSet<LVar>,
-) -> Result<Substitutions, Error> {
+fn decode(packet: &Packet, reply: &[u64], keys: &FxHashSet<LVar>) -> Result<Substitutions, Error> {
     let mut rows = rows_of(reply);
     if rows.next() != Some(Some(&[1])) {
         return Err(Error::InvalidStatus(255));
@@ -1562,7 +1552,7 @@ fn decode(
             current
                 .as_mut()
                 .ok_or(Error::InvalidStatus(255))?
-                .binding(packet, row, nat)?;
+                .binding(packet, row)?;
         }
     }
     if let Some(arm) = current {
@@ -1604,10 +1594,10 @@ mod tests {
             vec![0, 2, 0, 1, 2, 0, 1, 2, 2, 2, 2],          // id 2 of another kind
             vec![0, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 4, 2, 3], // wrong arity
         ] {
-            assert!(arm.binding(&packet, &malformed, false).is_err());
+            assert!(arm.binding(&packet, &malformed).is_err());
         }
-        arm.binding(&packet, &[1, 2, 0, 1, 2], false).unwrap();
-        arm.binding(&packet, &[0, 2, 0, 1, 2, 0, 1, 2, 4, 2, 2], false)
+        arm.binding(&packet, &[1, 2, 0, 1, 2]).unwrap();
+        arm.binding(&packet, &[0, 2, 0, 1, 2, 0, 1, 2, 4, 2, 2])
             .unwrap();
         let mut answers = Vec::new();
         arm.finish(&packet, &mut answers).unwrap();
@@ -1620,17 +1610,13 @@ mod tests {
             )]]
         );
         let mut incomplete = Arm::new(2, &keys);
-        incomplete
-            .binding(&packet, &[0, 2, 0, 1, 2], false)
-            .unwrap();
-        assert!(incomplete
-            .binding(&packet, &[0, 2, 0, 1, 2], false)
-            .is_err());
+        incomplete.binding(&packet, &[0, 2, 0, 1, 2]).unwrap();
+        assert!(incomplete.binding(&packet, &[0, 2, 0, 1, 2]).is_err());
         assert!(incomplete.finish(&packet, &mut answers).is_err());
         // A variable outside the keys must keep its own value.
         let mut moved = Arm::new(2, &keys);
-        moved.binding(&packet, &[0, 2, 0, 1, 2], false).unwrap();
-        moved.binding(&packet, &[1, 2, 0, 0, 2], false).unwrap();
+        moved.binding(&packet, &[0, 2, 0, 1, 2]).unwrap();
+        moved.binding(&packet, &[1, 2, 0, 0, 2]).unwrap();
         assert!(moved.finish(&packet, &mut answers).is_err());
     }
 }

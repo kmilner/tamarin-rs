@@ -63,8 +63,9 @@ fn request_term(packet: &Packet, rows: &[&[u64]], node: u64) -> LNTerm {
         }
         [kind, id, children @ ..] => {
             let (f, _, _) = packet
-                .symbols
-                .decode(*kind, *id, false)
+                .theory
+                .as_ref()
+                .and_then(|theory| theory.decode(*kind, *id))
                 .expect("an application row names an operator");
             assert!(matches!(
                 (kind, f),
@@ -425,12 +426,7 @@ fn library_reading(tables: &[u64], nat: bool, reply: &[u64]) -> Vec<u64> {
 /// `[key, sort, tokens]` binds the variable in row `key` of the request, and a
 /// token of kind `5 + sort` is the variable with that sort, the index in its
 /// second word and the name hint its third word identifies.
-fn named_members(
-    packet: &Packet,
-    labels: &Labels,
-    read: &[u64],
-    nat: bool,
-) -> Option<Substitutions> {
+fn named_members(packet: &Packet, labels: &Labels, read: &[u64]) -> Option<Substitutions> {
     let mut rows = rows_of(read);
     if rows.next()?? != [1] {
         return None;
@@ -443,7 +439,7 @@ fn named_members(
         };
         let var = packet.variables.get(*key)?;
         let (image, actual) = packet
-            .read_image(tokens, nat, |kind, id, hint| {
+            .read_image(tokens, |kind, id, hint| {
                 let Hint(name) = labels.hints.get(hint).ok_or(Error::InvalidVariable(id))?;
                 let sort = sort(kind.checked_sub(5).ok_or(Error::InvalidVariable(id))?)?;
                 Ok(LVar {
@@ -465,7 +461,7 @@ fn named_members(
 fn readings_agree(family: &Unifiers, labels: &Labels, tables: &[u64]) -> Option<Substitutions> {
     let ours = read_named(&family.packet, labels, &family.reply, tables, family.nat);
     let theirs = library_reading(tables, family.nat, &family.reply);
-    let theirs = named_members(&family.packet, labels, &theirs, family.nat);
+    let theirs = named_members(&family.packet, labels, &theirs);
     assert_eq!(
         ours.as_ref().ok(),
         theirs.as_ref(),
@@ -580,7 +576,7 @@ fn the_reader_of_a_named_family_agrees_with_the_library() {
                 {
                     let theirs = library_reading(&tables, family.nat, &other);
                     assert_eq!(
-                        named_members(&family.packet, &labels, &theirs, family.nat),
+                        named_members(&family.packet, &labels, &theirs),
                         Some(ours),
                         "{theory}: {other:?} through {tables:?}"
                     );
