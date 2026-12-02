@@ -1,10 +1,10 @@
 //! Complete valued families under an inert AC constructor.
 use super::super::{canonical_small_ac_answers, valued_variant_rows};
 use crate::algebra_backend::AlgebraBackend;
+use crate::algebra_session::AlgebraSession;
 use crate::builtin::{fst, msg_var, pair, snd};
 use crate::function_symbols::AcSym;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::{mset_maude_sig, pair_maude_sig};
 use crate::term::{f_app_ac, f_app_list};
 use tamarin_test_support::require_maude_path;
@@ -161,7 +161,7 @@ fn inert_product_cannot_share_an_operand_with_two_possible_normal_values() {
     // different products. Repeated slots do not justify choosing one value.
     let product = f_app_ac(AcSym::Union, vec![choose.clone(), choose]);
     let query = f_app_list(vec![product, x]);
-    assert!(crate::maude_proc::unsupported_variants(
+    assert!(crate::algebra_session::unsupported_variants(
         &native.variants(&query)
     ));
 }

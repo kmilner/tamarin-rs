@@ -8,9 +8,9 @@
 mod alignment;
 
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::LNTerm;
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::term::Term;
 #[cfg(test)]
 use tamarin_term::{lterm::LVar, subst::Subst, vterm::var_term};

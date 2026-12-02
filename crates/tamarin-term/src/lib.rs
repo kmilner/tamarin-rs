@@ -18,7 +18,7 @@
 //! - [`subterm_rule`] ← `Term.SubtermRule`
 //! - [`positions`] ← `Term.Positions` (AC-aware position math)
 //! - [`maude_sig`] ← `Term.Maude.Signature`
-//! - [`maude_proc`] ← `Term.Maude.Process` (the algebra session: spawns and
+//! - [`algebra_session`] ← `Term.Maude.Process` (the algebra session: spawns and
 //!   drives the Maude subprocess, or on native and proved-only answers
 //!   through `lean_unification`; AC unification, matching, normalization
 //!   and variants)
@@ -26,10 +26,10 @@
 //!   `Term.Maude.{Parser, ...}` (Maude reply parsing, term printing,
 //!   and the LNTerm↔Maude conversion context)
 //! - [`unification`] ← `Term.Unification` — **non-AC fragment only**
-//!   (AC unification goes to the algebra backend via [`maude_proc`])
+//!   (AC unification goes to the algebra backend via [`algebra_session`])
 //! - [`macro_expand`] ← `Term.Macro`
 //! - [`subsumption`] ← `Term.Subsumption`
-//! - [`norm`] ← `Term.Rewriting.Norm` (normalizes through [`maude_proc`])
+//! - [`norm`] ← `Term.Rewriting.Norm` (normalizes through [`algebra_session`])
 //! - [`intern`] ← (no HS analog) global write-once intern pools for
 //!   symbol/variable names
 //! - [`tags`] ← the lemma and fact tag enums of `Items/LemmaItem.hs` and
@@ -52,6 +52,7 @@
 
 pub mod algebra_backend;
 pub mod algebra_provenance;
+pub mod algebra_session;
 pub mod apply;
 pub mod bind;
 pub mod builtin;
@@ -67,7 +68,6 @@ pub mod lterm;
 pub mod macro_expand;
 pub mod maude_parse;
 pub mod maude_print;
-pub mod maude_proc;
 #[cfg(feature = "lean-unification")]
 pub(crate) mod maude_ranks;
 pub mod maude_sig;

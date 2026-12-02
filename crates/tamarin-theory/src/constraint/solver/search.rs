@@ -13,7 +13,7 @@
 //! deadline (`TAM_PROVE_DEADLINE_MS`, see `ProofTimeLimit`).
 
 use std::collections::BTreeMap;
-use tamarin_term::maude_proc::OwnedPooledMaude;
+use tamarin_term::algebra_session::OwnedPooledMaude;
 use tamarin_utils::cancellation;
 pub use tamarin_utils::cancellation::CancellationGuard as ProofCancellationGuard;
 
@@ -1293,7 +1293,7 @@ mod tests {
     /// hide that error and skip every maude-backed test in this file.
     fn ctx() -> Option<ProofContext> {
         let path = require_maude_path()?;
-        let h = tamarin_term::maude_proc::AlgebraSession::start(&path, pair_maude_sig())
+        let h = tamarin_term::algebra_session::AlgebraSession::start(&path, pair_maude_sig())
             .unwrap_or_else(|e| {
                 panic!(
                     "maude at {path} failed to start: {e:?} — every maude-backed \
@@ -1346,9 +1346,9 @@ mod tests {
     fn search_pool(
         ctx: &ProofContext,
         size: usize,
-    ) -> std::sync::Arc<tamarin_term::maude_proc::MaudePool> {
+    ) -> std::sync::Arc<tamarin_term::algebra_session::MaudePool> {
         std::sync::Arc::new(
-            tamarin_term::maude_proc::MaudePool::new(
+            tamarin_term::algebra_session::MaudePool::new(
                 &require_maude_path().unwrap(),
                 (*ctx.algebra.maude_sig()).clone(),
                 size,

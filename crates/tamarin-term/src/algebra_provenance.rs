@@ -1,7 +1,7 @@
 //! Which component produced each algebra answer of a session.
 //!
 //! The tallies by [`Origin`] measure how much of the answers of the backend
-//! handle ([`crate::maude_proc::AlgebraSession`]) rest on a whole-command
+//! handle ([`crate::algebra_session::AlgebraSession`]) rest on a whole-command
 //! theorem. Classification is conservative: an answer assembled in Rust from
 //! several checked kernels counts as native Rust, not as proved.
 //!

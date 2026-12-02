@@ -30,8 +30,8 @@
 
 use std::collections::BTreeSet;
 
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{LNTerm, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::pretty::pretty_nterm;
 
 use crate::pretty_hpj::{self as hpj, Doc};

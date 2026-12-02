@@ -5677,13 +5677,12 @@ mod pool;
 pub use pool::{MaudeLease, MaudePool, OwnedPooledMaude, PooledMaude};
 
 #[cfg(test)]
-#[path = "maude_proc_tests.rs"]
 mod tests;
 
 #[cfg(all(test, feature = "lean-unification"))]
-#[path = "lean_unification_integration_tests.rs"]
+#[path = "algebra_session/lean_unification_integration_tests.rs"]
 mod lean_integration_tests;
 
 #[cfg(all(test, feature = "lean-unification"))]
-#[path = "lean_ac_feasibility_tests.rs"]
+#[path = "algebra_session/lean_ac_feasibility_tests.rs"]
 mod ac_feasibility_tests;

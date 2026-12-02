@@ -462,7 +462,7 @@ fn stalled_maude_startup_is_cancelled_when_the_batch_finishes_or_fails() {
 
 fn check_stalled_startup(real: &str, restart: bool, fail: bool) {
     use std::sync::Arc;
-    use tamarin_term::maude_proc::{AlgebraSession, MaudePool, SessionCaches};
+    use tamarin_term::algebra_session::{AlgebraSession, MaudePool, SessionCaches};
     use tamarin_theory::prove::{ProverSession, ProverSessionOptions};
 
     let input = r#"theory T begin

@@ -42,7 +42,7 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
         assert!(matches!(
             h.reduce(&input),
             Err(AlgebraError::UnsupportedOperation(
-                tamarin_term::maude_proc::UNCERTIFIED_TABLE
+                tamarin_term::algebra_session::UNCERTIFIED_TABLE
             ))
         ));
         assert_eq!(h.stats().norm_count, 0);

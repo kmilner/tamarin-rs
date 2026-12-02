@@ -43,10 +43,10 @@
 //! pipeline of the same theories is kept under `cfg(test)` as the
 //! differential reference for the structural builders (see the tests).
 
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::apply::Apply;
 use tamarin_term::function_symbols::{FunSym, NdcState, Privacy};
 use tamarin_term::lterm::{BVar, HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;

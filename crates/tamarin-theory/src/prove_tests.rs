@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::constraint::solver::search::{NodeStatus, ProofStatus};
-use tamarin_term::maude_proc::AlgebraSession;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::maude_sig::{pair_maude_sig, MaudeSig};
 use tamarin_test_support::require_maude_path;
 
@@ -412,7 +412,7 @@ fn proof_work_is_admitted_to_free_workers() {
             &maude,
         );
         let pool = pool_size.map(|size| {
-            let pool = tamarin_term::maude_proc::MaudePool::new(
+            let pool = tamarin_term::algebra_session::MaudePool::new(
                 &path,
                 pair_maude_sig(),
                 size,
@@ -1213,7 +1213,7 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
     let branching = |pool: bool| {
         let mut ctx = ProofContext::new(maude().unwrap(), Vec::new());
         if pool {
-            let pool = tamarin_term::maude_proc::MaudePool::new(
+            let pool = tamarin_term::algebra_session::MaudePool::new(
                 &path,
                 pair_maude_sig(),
                 1,
@@ -1539,7 +1539,7 @@ fn xorr_contradiction_system() -> crate::constraint::system::System {
 
 #[test]
 fn a_cancelled_maude_call_stays_a_cancellation() {
-    use tamarin_term::maude_proc::AlgebraError;
+    use tamarin_term::algebra_session::AlgebraError;
     assert!(matches!(
         ProveError::maude("last-node unification", AlgebraError::Cancelled),
         ProveError::Cancelled
@@ -1558,7 +1558,7 @@ fn a_cancelled_maude_call_stays_a_cancellation() {
 #[test]
 fn an_in_process_failure_is_not_reported_as_a_maude_error() {
     use tamarin_term::algebra_backend::AlgebraBackend;
-    use tamarin_term::maude_proc::AlgebraError;
+    use tamarin_term::algebra_session::AlgebraError;
     let failure = || AlgebraError::NativeFailure {
         backend: AlgebraBackend::ProvedOnly,
         reason: "boom".into(),

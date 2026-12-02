@@ -726,7 +726,7 @@ fn a_reply_is_read_only_through_tables_that_name_all_of_it() {
 /// of its free unifier. Requests with AC or C operators are among them.
 #[test]
 fn a_free_request_is_named_by_the_library_as_the_maude_backend_names_it() {
-    let free = crate::maude_proc::solved_by_free_unifier;
+    let free = crate::algebra_session::solved_by_free_unifier;
     let plain = |eqs: &[Equal<LNTerm>]| {
         eqs.iter().all(|e| {
             [&e.lhs, &e.rhs]
@@ -828,7 +828,7 @@ fn a_request_is_solved_by_the_free_unifier_only_where_no_ac_terms_meet() {
         (vec![eq(pair(v("z"), v("y")), pair(sum(), v("c")))], false),
     ] {
         assert_eq!(
-            crate::maude_proc::solved_by_free_unifier(&eqs),
+            crate::algebra_session::solved_by_free_unifier(&eqs),
             alone,
             "{eqs:?}"
         );

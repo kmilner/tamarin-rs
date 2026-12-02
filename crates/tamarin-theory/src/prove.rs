@@ -12,7 +12,7 @@ use crate::constraint::system::SourceKind;
 use crate::guarded::{formula_to_guarded, Guarded};
 use crate::theory::OpenProtoRule;
 use std::sync::Arc;
-use tamarin_term::maude_proc::AlgebraSession;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_utils::cancellation;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +50,8 @@ impl From<crate::tools::equation_store::AddEqsError> for ProveError {
 
 /// A cancelled algebra query is a cancelled proof, never a backend failure.
 /// Call sites that name their context use [`ProveError::maude`].
-impl From<tamarin_term::maude_proc::AlgebraError> for ProveError {
-    fn from(error: tamarin_term::maude_proc::AlgebraError) -> Self {
+impl From<tamarin_term::algebra_session::AlgebraError> for ProveError {
+    fn from(error: tamarin_term::algebra_session::AlgebraError) -> Self {
         Self::maude("", error)
     }
 }
@@ -102,14 +102,14 @@ impl ProveError {
     /// A failed algebra call made for `context`. A cancelled call stays a
     /// cancellation instead of becoming a backend error, and a failure of an
     /// in-process backend is not reported as a Maude error.
-    pub(crate) fn maude(context: &str, error: tamarin_term::maude_proc::AlgebraError) -> Self {
+    pub(crate) fn maude(context: &str, error: tamarin_term::algebra_session::AlgebraError) -> Self {
         let message = if context.is_empty() {
             error.to_string()
         } else {
             format!("{context}: {error}")
         };
         match error {
-            tamarin_term::maude_proc::AlgebraError::Cancelled => ProveError::Cancelled,
+            tamarin_term::algebra_session::AlgebraError::Cancelled => ProveError::Cancelled,
             error if error.in_process() => ProveError::InProcess(message),
             _ => ProveError::Maude(message),
         }
@@ -583,7 +583,7 @@ struct PreparedLemma {
 
 /// Frontend policy for one shared prover session.
 pub struct ProverSessionOptions {
-    pub maude_pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    pub maude_pool: Option<std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     pub cli_heuristic: CliHeuristic,
     pub cut: crate::constraint::solver::context::CutStrategy,
     pub ndc_cache: Option<IntrRuleCache>,
@@ -1021,7 +1021,7 @@ impl ProverSession {
     /// intruder rules.
     pub fn build(
         theory: &crate::closed_theory::ClosedTheory,
-        algebra: tamarin_term::maude_proc::AlgebraSession,
+        algebra: tamarin_term::algebra_session::AlgebraSession,
         options: ProverSessionOptions,
     ) -> Result<Self, ProveError> {
         let theory = theory.clone();
@@ -1335,7 +1335,7 @@ fn lemma_context_and_system(
 pub fn prove_lemma(
     theory: std::sync::Arc<crate::theory::Theory>,
     lemma_name: &str,
-    algebra: tamarin_term::maude_proc::AlgebraSession,
+    algebra: tamarin_term::algebra_session::AlgebraSession,
     proof_bound: usize,
 ) -> Result<ProofNode, ProveError> {
     let lemma = theory

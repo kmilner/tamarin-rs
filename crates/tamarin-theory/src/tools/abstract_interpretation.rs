@@ -28,9 +28,9 @@
 
 use std::collections::BTreeSet;
 
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{avoid, rename, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::{f_app, Term};

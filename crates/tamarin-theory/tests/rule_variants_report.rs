@@ -7,7 +7,7 @@
 //! `wf_rule_variants` divergence fixture.
 
 use tamarin_parser::parse_theory;
-use tamarin_term::maude_proc::AlgebraSession;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_test_support::require_maude_path;
 use tamarin_theory::tools::rule_variants::populate_rule_variants;
 

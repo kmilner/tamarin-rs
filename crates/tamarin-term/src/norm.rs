@@ -6,9 +6,9 @@
 //! match st-rule LHSes that need AC matching; the pure one counts those as
 //! not matching.
 
+use crate::algebra_session::{AlgebraError, AlgebraSession};
 use crate::function_symbols::{AcSym, FunSym, NoEqSym};
 use crate::lterm::LNTerm;
-use crate::maude_proc::{AlgebraError, AlgebraSession};
 use crate::maude_sig::MaudeSig;
 use crate::term::Term;
 

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tamarin_term::maude_proc::AlgebraSession;
+use tamarin_term::algebra_session::AlgebraSession;
 
 #[allow(dead_code)]
 pub fn corpus_root() -> PathBuf {

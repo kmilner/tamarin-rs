@@ -5,9 +5,9 @@
 //! "Subterm Convergence Warning" over the elaborated signature's subterm-rule
 //! Set — and HS `acCoherenceReport`, the "AC Coherence Warning".
 
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{bounds_var_idx, frees, sort_of_lnterm, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::MaudeSig;
 use tamarin_term::norm::norm;
 use tamarin_term::pretty::pretty_nterm;

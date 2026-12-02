@@ -1126,7 +1126,7 @@ fn some_inst_system(
 /// decides that a match does not exist, so proved-only leaves it to the
 /// matcher (`AlgebraBackend::may_settle_matches_in_rust`).
 pub(super) fn source_goal_may_match(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     source: &crate::constraint::constraints::Goal,
     live: &crate::constraint::constraints::Goal,
 ) -> bool {

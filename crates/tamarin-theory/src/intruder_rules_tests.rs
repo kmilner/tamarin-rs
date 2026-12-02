@@ -199,10 +199,10 @@ fn construction_rules_emit_one_rule_per_public_constructor() {
 /// this file, so this function panics instead.
 fn maude_handle_for(
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> Option<tamarin_term::maude_proc::AlgebraSession> {
+) -> Option<tamarin_term::algebra_session::AlgebraSession> {
     let path = require_maude_path()?;
     Some(
-        tamarin_term::maude_proc::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
+        tamarin_term::algebra_session::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  pin here would otherwise skip silently"
@@ -211,7 +211,7 @@ fn maude_handle_for(
     )
 }
 
-fn maude_handle() -> Option<tamarin_term::maude_proc::AlgebraSession> {
+fn maude_handle() -> Option<tamarin_term::algebra_session::AlgebraSession> {
     maude_handle_for(tamarin_term::maude_sig::pair_maude_sig())
 }
 

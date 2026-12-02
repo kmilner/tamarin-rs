@@ -351,7 +351,7 @@ pub struct IntruderVariantsCertificate {
 pub fn certify_intruder_variant_rules(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
-) -> Result<IntruderVariantsCertificate, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<IntruderVariantsCertificate, tamarin_term::algebra_session::AlgebraError> {
     certify(file, rules).map_err(CertifyFailure::into_error)
 }
 
@@ -360,22 +360,22 @@ enum CertifyFailure {
     /// The rules were compared and are not the ones built from the proved
     /// variants, or the answers they were compared with were not all
     /// proved. The same rules get the same verdict again.
-    Refused(tamarin_term::maude_proc::AlgebraError),
+    Refused(tamarin_term::algebra_session::AlgebraError),
     /// The session did not answer: a backend error, a bound that ran out,
     /// or a cancellation. Nothing was decided about the rules.
-    Unanswered(tamarin_term::maude_proc::AlgebraError),
+    Unanswered(tamarin_term::algebra_session::AlgebraError),
 }
 
 impl CertifyFailure {
-    fn into_error(self) -> tamarin_term::maude_proc::AlgebraError {
+    fn into_error(self) -> tamarin_term::algebra_session::AlgebraError {
         match self {
             Self::Refused(error) | Self::Unanswered(error) => error,
         }
     }
 }
 
-impl From<tamarin_term::maude_proc::AlgebraError> for CertifyFailure {
-    fn from(error: tamarin_term::maude_proc::AlgebraError) -> Self {
+impl From<tamarin_term::algebra_session::AlgebraError> for CertifyFailure {
+    fn from(error: tamarin_term::algebra_session::AlgebraError) -> Self {
         Self::Unanswered(error)
     }
 }
@@ -388,7 +388,7 @@ fn certify(
         intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
         same_intruder_rule_up_to_renaming,
     };
-    use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
+    use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
     let algebra = AlgebraSession::start_for_tamarin_theory(
         "",
         file.signature(),
@@ -624,8 +624,8 @@ pub(crate) fn require_certified(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
     backend: tamarin_term::algebra_backend::AlgebraBackend,
-) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
-    use tamarin_term::maude_proc::AlgebraError;
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
+    use tamarin_term::algebra_session::AlgebraError;
     if backend.may_supply_variants_in_rust() {
         return Ok(());
     }

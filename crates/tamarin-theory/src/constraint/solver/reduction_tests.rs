@@ -11,7 +11,7 @@ fn ctx() -> Option<ProofContext> {
     // A maude that resolved but will not start is the same misconfiguration
     // as a dangling MAUDE_PATH: swallowing it with `.ok()?` would silently
     // skip every maude-backed test in this file, so fail loudly instead.
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, pair_maude_sig())
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, pair_maude_sig())
         .unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
@@ -1035,7 +1035,7 @@ fn insert_atom_ignores_a_syntactic_atom() {
 }
 
 /// A `NameTag::Node` constant reaches the eq-store as itself.  It is the tag
-/// Maude mints for a skolemised timepoint (maude_proc.rs).
+/// Maude mints for a skolemised timepoint (algebra_session.rs).
 #[test]
 fn insert_atom_eq_keeps_the_node_name_tag() {
     let Some(ctx) = ctx() else { return };

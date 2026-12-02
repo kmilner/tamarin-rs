@@ -103,7 +103,7 @@ impl MaudeSig {
     pub fn st_lhs_all_ac_c_free(&self) -> bool {
         self.st_rules
             .iter()
-            .all(|r| crate::maude_proc::term_ac_c_free(&r.lhs))
+            .all(|r| crate::algebra_session::term_ac_c_free(&r.lhs))
     }
 
     /// Algebraic operator declarations from the active flags and source symbols.

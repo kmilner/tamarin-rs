@@ -1119,7 +1119,7 @@ const IRREDUCIBLE_RULES: &str = "theory IrreducibleRules\nbegin\n\
 fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols() {
     use tamarin_term::algebra_backend::AlgebraBackend;
     use tamarin_term::algebra_provenance::{Command, Origin, VariantRoute};
-    use tamarin_term::maude_proc::AlgebraSession;
+    use tamarin_term::algebra_session::AlgebraSession;
     use tamarin_theory::theory::TheoryItem;
 
     let load = |backend| {
@@ -1385,9 +1385,9 @@ fn proved_only_notes_the_variants_a_theory_supplies() {
 #[test]
 fn an_answer_on_the_convergence_premise_is_not_proved() {
     use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::AlgebraSession;
     use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
     use tamarin_term::lterm::{LSort, LVar};
-    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::rewriting::RRule;
     use tamarin_term::subterm_rule::rrule_to_ctxt_st_rule;
     use tamarin_term::term::f_app_no_eq;

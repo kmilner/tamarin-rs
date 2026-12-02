@@ -62,6 +62,7 @@ pub(crate) mod imp {
     use std::time::{Duration, Instant};
 
     use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
     use tamarin_term::builtin;
     use tamarin_term::function_symbols::{
         nat_one_sym, AcFctSym, AcSym, CSym, Constructability, FunSym, NdcState, NoEqSym, Privacy,
@@ -69,7 +70,6 @@ pub(crate) mod imp {
     use tamarin_term::lterm::{
         fresh_term, pub_term, sort_compare, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar, NameTag,
     };
-    use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
     use tamarin_term::maude_sig::{
         asym_enc_maude_sig, hash_maude_sig, pair_maude_sig, signature_maude_sig, sym_enc_maude_sig,
         MaudeSig,

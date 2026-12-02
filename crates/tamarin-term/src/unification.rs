@@ -9,7 +9,7 @@
 //!
 //! `unify_lterm_factored` (HS `unifyLTermFactored`) solves the non-AC
 //! fragment and returns the residual AC/C equations, which callers
-//! (`maude_proc.rs`, `equation_store.rs`) send to the active algebra backend,
+//! (`algebra_session.rs`, `equation_store.rs`) send to the active algebra backend,
 //! as HS sends them to Maude via `unifyViaMaude`. Native cancellation also
 //! reuses this factorer when removing common AC children exposes free
 //! equations.

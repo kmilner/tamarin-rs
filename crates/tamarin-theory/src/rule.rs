@@ -883,10 +883,10 @@ pub(crate) fn rule_facts(r: &IntrRuleAC) -> impl Iterator<Item = &LNFact> {
 ///     Just eqs' -> any isRenamingPerRule (unifs eqs' hnd)
 /// ```
 pub fn equal_rule_up_to_renaming_ignoring_names(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -947,10 +947,10 @@ pub fn equal_rule_up_to_renaming_ignoring_names(
 ///                 else return False
 /// ```
 pub fn equal_rule_up_to_renaming(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     Ok(r1.info == r2.info && equal_rule_up_to_renaming_ignoring_names(algebra, r1, r2)?)
 }
 
@@ -965,10 +965,10 @@ pub fn equal_rule_up_to_renaming(
 /// `r2` is renamed apart from `r1` first, so rules that merely share
 /// variable identities do not compare equal by accident.
 pub fn equal_duplicate_rule_up_to_renaming(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     let r2_apart = tamarin_term::lterm::rename_avoiding(r2.clone(), r1);
     equal_rule_up_to_renaming_ignoring_names(algebra, r1, &r2_apart)
 }
@@ -996,10 +996,10 @@ pub fn equal_duplicate_rule_up_to_renaming(
 /// BOTH rules) and applying it to both rules, `r2`'s premises are a SET
 /// subset of `r1`'s premises — i.e. the peer `r2` subsumes `r1`.
 pub fn equal_subset_rule_up_to_renaming(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -1050,7 +1050,7 @@ pub fn equal_subset_rule_up_to_renaming(
 // `unifyLNFactEqs`, `unifiableLNFacts`.
 // =============================================================================
 
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 
 /// The term equations of fact equations, or `None` when a pair differs in tag

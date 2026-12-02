@@ -214,11 +214,11 @@ fn complete_solve(
 /// exist and their rule instances do not unify, so they are distinct in every
 /// model.
 pub(crate) fn non_unifiable_nodes(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     rules: &crate::constraint::system::NodeRuleMap<'_>,
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     match (rules.get(i), rules.get(j)) {
         (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(algebra, a, b)?),
         _ => Ok(false),
@@ -463,7 +463,7 @@ fn apply_formula_atom_changes(
 /// purely, so a failed backend is an error, never "unknown".
 fn partial_atom_valuation_with(
     sys: &crate::constraint::system::System,
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     ab_adj: &crate::constraint::system::PrebuiltAdj,
     node_rule: &tamarin_utils::FastMap<
         &crate::constraint::constraints::NodeId,
@@ -728,7 +728,7 @@ fn insert_implied_formulas_pass(
 /// guards. For each consistent assignment that binds all universal
 /// vars, instantiate the body and add to `new_formulas`.
 pub(crate) fn try_match_all_guards(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     action_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
@@ -749,7 +749,7 @@ pub(crate) fn try_match_all_guards(
         vars.iter().map(|v| (v.name, v.idx)).collect();
 
     fn rec(
-        algebra: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::algebra_session::AlgebraSession,
         vars: &[tamarin_term::lterm::LVar],
         pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
         guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
@@ -931,7 +931,7 @@ fn atom_has_unbound_pattern_var(
 /// HS `matchAction` (Guarded.hs) for one guard against one system action:
 /// the matchers binding the universal's variables (`pattern_vars`).
 fn match_atom_via_session(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     g_fact: &crate::fact::LNFact,
@@ -987,7 +987,7 @@ fn match_atom_via_session(
 /// (`pattern_vars`) bind, and only an AC problem goes to Maude. Returns each
 /// matcher's bindings of those variables.
 fn match_skolemized(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     pairs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)>,
 ) -> Result<

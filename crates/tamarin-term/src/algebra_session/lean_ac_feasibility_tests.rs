@@ -7,10 +7,10 @@
 
 use crate::algebra_backend::AlgebraBackend;
 use crate::algebra_provenance::{Command, Origin};
+use crate::algebra_session::AlgebraSession;
 use crate::builtin::msg_var;
 use crate::function_symbols::AcSym;
 use crate::lterm::LNTerm;
-use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::mset_maude_sig;
 use crate::rewriting::Equal;
 use crate::term::f_app_ac;

@@ -2,9 +2,9 @@
 
 use crate::algebra_backend::AlgebraBackend;
 use crate::algebra_provenance::{Command, Origin};
+use crate::algebra_session::AlgebraSession;
 use crate::function_symbols::{AcSym, FunSym};
 use crate::lterm::{pub_term, LNTerm, LSort, LVar};
-use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::{mset_maude_sig, MaudeSig};
 use crate::rewriting::Equal;
 use crate::term::{f_app_ac, Term};
@@ -76,9 +76,9 @@ fn packed_unification_uses_one_substitution_across_nested_coordinates() {
 #[test]
 fn packed_shape_clashes_preserve_the_full_query_for_both_operations() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraError;
     use crate::lean_unification::test_support::{match_modulo_attributes, unify_modulo_attributes};
     use crate::lean_unification::Outcome;
-    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::pair_maude_sig;
     use crate::term::f_app_list as pack;
 
@@ -523,7 +523,7 @@ fn ground_equality_does_not_apply_xor_cancellation_equations() {
 
 #[test]
 fn undeclared_symbols_and_natural_literals_are_errors_on_both_backends() {
-    use crate::maude_proc::AlgebraError;
+    use crate::algebra_session::AlgebraError;
     let Some(path) = require_maude_path() else {
         return;
     };
@@ -2960,8 +2960,8 @@ fn orbit_identity_preserves_correlations_with_a_free_alias_row() {
 
 #[test]
 fn undeclared_or_malformed_reflexive_rows_are_unsupported_on_native() {
+    use crate::algebra_session::AlgebraError;
     use crate::builtin::{hash, pair};
-    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::pair_maude_sig;
     // The reflexive roots do not excuse the terms from validation.
     let atom = pub_term("a");
@@ -4273,7 +4273,7 @@ fn incoherent_rule_variants_stop_the_session_with_the_reason() {
     let q = f_app_list(observations.to_vec());
     let stopped = h.variants(&q);
     assert!(
-        crate::maude_proc::unsupported_variants(&stopped),
+        crate::algebra_session::unsupported_variants(&stopped),
         "{stopped:?}"
     );
     assert!(
@@ -4297,7 +4297,7 @@ fn incoherent_rule_variants_stop_the_session_with_the_reason() {
     premise.reduce(&query).unwrap();
     let refused = premise.variants(&f_app_list(vec![query]));
     assert!(
-        crate::maude_proc::unsupported_variants(&refused),
+        crate::algebra_session::unsupported_variants(&refused),
         "{refused:?}"
     );
 }
@@ -4420,10 +4420,10 @@ fn native_oracle_binary_msg_cancellation_recognizes_renamed_rules_and_checks_par
         AlgebraBackend::ProvedOnly,
     )
     .unwrap();
-    assert!(crate::maude_proc::unsupported_variants(
+    assert!(crate::algebra_session::unsupported_variants(
         &changed_native.variants(&open)
     ));
-    assert!(crate::maude_proc::unsupported_variants(
+    assert!(crate::algebra_session::unsupported_variants(
         &changed_native.variants(&specialized)
     ));
     let changed_oracle =
@@ -5492,9 +5492,9 @@ fn reference_unification_preserves_joint_orientations_and_aliases() {
 #[test]
 fn reference_unifiability_validates_even_reflexive_roots() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraError;
     use crate::builtin::hash;
     use crate::lean_unification::{test_support::unify_modulo_attributes, Outcome};
-    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::MaudeSig;
 
     let sig = MaudeSig::default();

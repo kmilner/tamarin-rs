@@ -7,8 +7,8 @@
 //! subterms, ask Maude for the variants of the abstracted terms, compose and
 //! normalise them, then `simpDisjunction` the result.
 
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession, MaudePool};
 use tamarin_term::lterm::{LNTerm, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool};
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;

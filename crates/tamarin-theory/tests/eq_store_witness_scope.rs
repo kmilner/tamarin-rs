@@ -12,9 +12,9 @@
 //! one more inverse.
 
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::builtin::{exp, inv, mult};
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::dh_maude_sig;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;

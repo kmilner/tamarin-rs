@@ -5,9 +5,9 @@
 //! Cheap necessary conditions prune action selections before the exact AC match.
 
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{frees, rename_avoiding, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;

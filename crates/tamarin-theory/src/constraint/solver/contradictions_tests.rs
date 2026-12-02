@@ -50,8 +50,8 @@ fn non_injective_fact_witness_emitted() {
         ConcIdx, IntrRuleACInfo, PremIdx, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleACInst,
         RuleAttributes, RuleInfo,
     };
+    use tamarin_term::algebra_session::AlgebraSession;
     use tamarin_term::builtin::msg_var;
-    use tamarin_term::maude_proc::AlgebraSession;
 
     // Build the rule instances.
     let inj_tag = FactTag::Proto(Multiplicity::Linear, "Inj", 1);
@@ -141,10 +141,10 @@ fn non_injective_fact_witness_emitted() {
 /// content-based `Hash`/`Eq` rather than `Arc` identity.
 #[test]
 fn nf_memo_agrees_with_unmemoized_verdicts() {
+    use tamarin_term::algebra_session::AlgebraSession;
     use tamarin_term::builtin::{fresh_var, hash, msg_var, mult, pair, xor};
     use tamarin_term::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
     use tamarin_term::lterm::LNTerm;
-    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::rewriting::RRule;
     use tamarin_term::term::f_app_acfct;
 

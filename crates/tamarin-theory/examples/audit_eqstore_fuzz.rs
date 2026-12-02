@@ -43,6 +43,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::builtin;
 use tamarin_term::function_symbols::{
     AcFctSym, AcSym, CSym, Constructability, FunSym, NdcState, Privacy,
@@ -50,7 +51,6 @@ use tamarin_term::function_symbols::{
 use tamarin_term::lterm::{
     fresh_term, pub_term, sort_compare, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar, NameTag,
 };
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{hash_maude_sig, pair_maude_sig, MaudeSig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::apply_vterm;
@@ -715,7 +715,7 @@ impl Ctx {
     }
     fn maude<T>(
         &mut self,
-        f: impl FnOnce(&AlgebraSession) -> Result<T, tamarin_term::maude_proc::AlgebraError>,
+        f: impl FnOnce(&AlgebraSession) -> Result<T, tamarin_term::algebra_session::AlgebraError>,
     ) -> Result<T, String> {
         let h = self.oracle[self.cur].as_ref().unwrap();
         f(h).map_err(|e| e.to_string())

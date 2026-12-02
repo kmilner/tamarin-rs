@@ -1682,7 +1682,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   nothing), which must be the family proposed. The names of the range
   variables steer only the numbering of later witnesses and the printed
   names. The tests `unify_check::tests::*` and `certified_unifiers::*` (in
-  `maude_proc_tests.rs`) hold the rows, the read-back, the verdicts (a
+  `algebra_session/tests.rs`) hold the rows, the read-back, the verdicts (a
   member whose literal reading is a unifier and whose fresh reading is not
   is refused), the fallbacks and the interruption of the export to that,
   and
@@ -1780,7 +1780,7 @@ or cannot take a request, the total unifier above answers instead
 (`maude_port=`, `maude_port_gave_up=` and `maude_port_declined=` in
 `TAM_MAUDE_CACHE_STATS=1` count the three; in the corpus runs of November
 2026 only the first was nonzero). `native_lists_maudes_*` in
-`crates/tamarin-term/src/lean_unification_integration_tests.rs` compare the
+`crates/tamarin-term/src/algebra_session/lean_unification_integration_tests.rs` compare the
 answers with the Maude backend's.
 
 On the native and proved-only backends a variants query, which the Maude
@@ -1861,9 +1861,9 @@ single runs).
 
 | test | what it holds the code to |
 | --- | --- |
-| `maude_listing::*` in `crates/tamarin-term/src/maude_proc_tests.rs` | the export's listing is taken without the checker and kept for the session; out of work (bound 1) the export gives up and the native session stops, with the reason |
+| `maude_listing::*` in `crates/tamarin-term/src/algebra_session/tests.rs` | the export's listing is taken without the checker and kept for the session; out of work (bound 1) the export gives up and the native session stops, with the reason |
 | `maude_variants::tests` in `crates/tamarin-term/src/lean_unification/whole/maude_variants.rs` | the export's replies parse to the substitutions of a captured Maude reply; out of fuel or work the export gives up and says its search ran out; a term outside the theory is not sent; a cancelled request stops the export within 2 s |
-| `maude_listing::proved_only_*` in `crates/tamarin-term/src/maude_proc_tests.rs` | proved-only takes the export's listing without the checker, the listing native takes, and keeps it for the session; on an uncertified table it takes it once the checker accepts it, and where the checker refuses it (a member dropped) the session stops; where the export gives up (bound 1) the session stops with the reason, without running the checker |
+| `maude_listing::proved_only_*` in `crates/tamarin-term/src/algebra_session/tests.rs` | proved-only takes the export's listing without the checker, the listing native takes, and keeps it for the session; on an uncertified table it takes it once the checker accepts it, and where the checker refuses it (a member dropped) the session stops; where the export gives up (bound 1) the session stops with the reason, without running the checker |
 | `native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_many_variants` in `crates/tamarin-prover/tests/lean_unification.rs` | `sp14/TAK1`, whose rule variants native and proved-only used to list in another order, prints on each what the Maude backend prints; the export answers every variants request and the checker runs on none |
 | `the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error` in `crates/tamarin-prover/tests/native_backend.rs` | on `native_ac_marker_trace` the export gives up as not AC-coherent on every request; native and proved-only stop with an error that says so and points at the Maude backend, after the AC Coherence warning |
 | `the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run` in `crates/tamarin-prover/tests/native_backend.rs` | on an uncertified table proved-only's families are the export's, checked and counted as assumed; a checker out of its work bound stops the run with the checker's reason |
