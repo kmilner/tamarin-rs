@@ -1549,8 +1549,8 @@ first-match search of the bag matcher, the selection of basis solutions and
 the answers built from them, the frontier of the component search and the
 partition fallback). Nothing proves that every long loop asks: a call that
 is slow somewhere else still returns only when it is done. The other
-interruptible exports have bounds of their own: the variant checker and the
-folding search (see "Variant check budget"), the contract export of Maude's
+interruptible exports have bounds of their own: the variant checker (see
+"Variant check budget"), the contract export of Maude's
 listings (`TAM_RS_MAUDE_VARIANTS_WORK`), and the unify check
 (see "What Rust does with a unifier"). Matching (`theory_match`,
 `theory_match_exists`), table certification and the proposer of a unifier's

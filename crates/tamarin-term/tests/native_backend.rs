@@ -369,8 +369,8 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
         LSort::Msg,
         u64::MAX - 1,
     ))));
-    // The contract export gives up after one question and the pairing
-    // solver's fresh variables overflow.
+    // The contract export gives up after one question, and no other
+    // in-process route lists variants.
     h.set_maude_variants_work(1);
     assert!(matches!(
         h.variants(&too_large),

@@ -1,6 +1,6 @@
 theory Idempotence begin
-/* Idempotence over AC with its coherence extension. No specialised solver
-   covers it and the certifier does not accept the table. */
+/* Idempotence over AC with its coherence extension. The certifier does not
+   accept the table. */
 functions: merge/2 [AC]
 equations [convergent]: merge(x, x) = x, merge(x, merge(x, r)) = merge(x, r)
 rule Join: [In(x), In(y)] --[ Joined(merge(x, y)) ]-> [Out(merge(x, y))]

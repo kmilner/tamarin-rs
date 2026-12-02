@@ -1,7 +1,5 @@
-//! Queries that no specialised variant solver covers. The contract export
-//! of Maude's listings lists the family. Before it existed a folding
-//! proposer listed them, and before that these calls went to the checked
-//! variants export and did not return.
+//! Queries whose family the contract export of Maude's listings lists, with
+//! as many members as Maude does.
 use super::*;
 use tamarin_term::algebra_provenance::{Command, Origin};
 use tamarin_term::builtin::{emap, exp, fst, inv, mult, sdec, xor};
@@ -11,7 +9,7 @@ use tamarin_term::subst::{apply_vterm, Subst};
 /// The number of members is the one Maude 3.5.1 lists for the query in the
 /// same module.
 #[test]
-fn the_contract_export_lists_the_variants_no_specialised_solver_covers() {
+fn the_contract_export_lists_the_variants_maude_lists() {
     let [w, x, y, z] = ["w", "x", "y", "z"].map(variable);
     let dh = || pair_maude_sig().merge(dh_maude_sig());
     let cases = [

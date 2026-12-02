@@ -698,10 +698,11 @@ enum MaudeVariants {
 
 #[cfg(feature = "lean-unification")]
 impl MaudeVariants {
-    /// Count a request that the backend's own route answers.
+    /// Count a request that no family of the contract export answers: one
+    /// the checker refused or the export did not take.
     fn count(&self, stats: &MaudeCacheStats) {
         let counter = match self {
-            // Counted among the export's give-ups.
+            // Counted where the export's reply is recorded.
             Self::Proved(..) | Self::GaveUp => return,
             Self::Refused => &stats.maude_variants_refused,
             Self::Declined | Self::Named => &stats.maude_variants_declined,
