@@ -92,17 +92,6 @@ pub fn node_role(n: &GNode) -> Option<&str> {
     }
 }
 
-/// Group nodes by role.  Mirror of `groupNodesByRole`.
-pub fn group_nodes_by_role<'a>(nodes: &'a [GNode]) -> BTreeMap<String, Vec<&'a GNode>> {
-    let mut by_role: BTreeMap<String, Vec<&'a GNode>> = BTreeMap::new();
-    for n in nodes {
-        if let Some(r) = node_role(n) {
-            by_role.entry(r.to_string()).or_default().push(n);
-        }
-    }
-    by_role
-}
-
 /// `extractBaseName name` returns `Just base` when `name = base_<digits>`.
 /// Mirror of `extractBaseName` (GraphRepr.hs).
 pub fn extract_base_name(name: &str) -> Option<String> {

@@ -50,8 +50,8 @@ use crate::theory::ProcessDef;
 /// it. The item walk inserts a definition only after elaborating its body.
 pub type ProcessDefMap = BTreeMap<String, ProcessDef>;
 
-/// `convert_process` with process-definition resolution.  Identical to
-/// `convert_process` for every node except `Call`, which is inlined here.
+/// Convert a parser process with process-definition resolution
+/// (`convert_process_with`): every `Call` is inlined here.
 pub fn convert_process_with_defs(
     proc: &p::Process,
     defs: &ProcessDefMap,

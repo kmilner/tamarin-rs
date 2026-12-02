@@ -318,14 +318,6 @@ impl<'a> Lexer<'a> {
         Some((s.to_owned(), save))
     }
 
-    /// Peek an identifier without consuming.
-    pub fn peek_identifier(&mut self) -> Option<String> {
-        let save = self.clone();
-        let id = self.identifier();
-        *self = save;
-        id
-    }
-
     /// Parse a natural number literal (decimal only).
     ///
     /// Haskell `T.natural spthy` (Token.hs) is Parsec's `natural`, which also
