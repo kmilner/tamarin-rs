@@ -5,6 +5,7 @@ use super::*;
 use crate::lterm::{LSort, LVar};
 use crate::maude_sig::pair_maude_sig;
 use crate::vterm::Lit;
+use std::process::{Command, Stdio};
 
 use tamarin_test_support::require_maude_path;
 
