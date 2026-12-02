@@ -264,7 +264,7 @@ pub fn blank_times(s: &str) -> String {
 /// Blank the two fields that a captured page cannot share with a test run.
 /// The first field is the theory's load time.  The second field is the
 /// theory's origin path.  The oracle serves `./<fixture>` out of its own work
-/// directory (see `tests/capture_haskell_fixtures.sh`).  The harness loads the
+/// directory (see `scripts/capture_server_refs.sh`).  The harness loads the
 /// fixture by absolute path.
 #[allow(dead_code)]
 pub fn blank_load_stamp(s: &str, fixture: &str) -> String {

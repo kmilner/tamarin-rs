@@ -76,6 +76,6 @@ fn haskell_captures_match_oracle_source() {
         fields.get("patch_series_sha256"),
         Some(&patch_fingerprint.as_str()),
         "Haskell captures were produced with a different patch series; \
-         regenerate them with tests/capture_haskell_fixtures.sh"
+         regenerate them with scripts/capture_server_refs.sh"
     );
 }

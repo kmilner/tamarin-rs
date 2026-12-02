@@ -362,7 +362,7 @@ are available.
 content type and comparison mode (bytes, load stamp blanked, version banner
 blanked, `contains:`, `redirect`, or a documented `diverge`). Rows below a
 `SERVE` line run in order against one fresh server on both sides.
-`tests/capture_haskell_fixtures.sh` replays the table against the pinned
+`scripts/capture_server_refs.sh` replays the table against the pinned
 oracle and rewrites `tests/fixtures/haskell-responses/`; `server_responses.rs`
 replays it against the port. Adding a server pin is "add a row, re-run the
 capture".

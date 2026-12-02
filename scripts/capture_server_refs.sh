@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Capture the Haskell `tamarin-prover interactive` server's responses for
-# every row of `tests/fixtures/server_responses.tsv`, the table that
-# `tests/server_responses.rs` replays against the port.
+# every row of `crates/tamarin-server/tests/fixtures/server_responses.tsv`,
+# the table that `crates/tamarin-server/tests/server_responses.rs` replays
+# against the port.
 #
 # Usage:
-#   ./tests/capture_haskell_fixtures.sh [PORT]
+#   scripts/capture_server_refs.sh [PORT]
 #
 # Default port: 18901.
 #
@@ -28,9 +29,10 @@
 #     same capture must get the same bytes from the oracle.  A
 #     `diverge:<other>` row's body must differ from `<other>`.
 #
-# Output: one file per named capture under tests/fixtures/haskell-responses/,
+# Output: one file per named capture under
+# crates/tamarin-server/tests/fixtures/haskell-responses/,
 # plus `oracle_rev`, the submodule revision and patch series they were
-# captured from.  `tests/capture_provenance.rs` checks both identities, so a
+# captured from.  `crates/tamarin-server/tests/capture_provenance.rs` checks both identities, so a
 # source change that forgets to re-run this script fails the suite instead of
 # silently pinning the port to a stale oracle.  The directory is replaced as a
 # whole, so it holds exactly the captures the table names.
@@ -40,9 +42,10 @@ set -euo pipefail
 PORT="${1:-18901}"
 BASE="http://127.0.0.1:${PORT}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-RES_DIR="${SCRIPT_DIR}/fixtures/haskell-responses"
-TABLE="${SCRIPT_DIR}/fixtures/server_responses.tsv"
+ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+FIXTURES="${ROOT}/crates/tamarin-server/tests/fixtures"
+RES_DIR="${FIXTURES}/haskell-responses"
+TABLE="${FIXTURES}/server_responses.tsv"
 
 [ -r "$ROOT/scripts/gate_common.sh" ] || {
   echo "error: missing scripts/gate_common.sh" >&2
@@ -116,12 +119,12 @@ wait_for_server() {
 }
 
 # serve <line> <theory>: one fresh oracle serving <theory> (workspace-relative,
-# or a bare name under tests/fixtures/) as its only theory.
+# or a bare name under crates/tamarin-server/tests/fixtures/) as its only theory.
 serve() {
   local line=$1 theory=$2 src workdir
   case "$theory" in
     */*) src="${ROOT}/${theory}" ;;
-    *) src="${SCRIPT_DIR}/fixtures/${theory}" ;;
+    *) src="${FIXTURES}/${theory}" ;;
   esac
   [ -f "$src" ] || fail "$line" "theory $src missing"
   stop_server

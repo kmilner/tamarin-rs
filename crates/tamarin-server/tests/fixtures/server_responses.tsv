@@ -1,6 +1,6 @@
 # The server-response table: one HTTP request per row, replayed against the
 # port by tests/server_responses.rs and against the pinned Haskell server by
-# tests/capture_haskell_fixtures.sh, which writes the captures under
+# scripts/capture_server_refs.sh, which writes the captures under
 # haskell-responses/.  Add a row, re-run the capture, commit both.
 #
 # SERVE <theory> [config...]
