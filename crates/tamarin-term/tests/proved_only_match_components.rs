@@ -10,7 +10,7 @@ use tamarin_term::rewriting::Equal;
 use tamarin_term::term::f_app_ac;
 use tamarin_term::vterm::var_term as v;
 
-fn native() -> AlgebraSession {
+fn proved_only() -> AlgebraSession {
     let sig = mset_maude_sig()
         .merge(nat_maude_sig())
         .merge(bp_maude_sig())
@@ -85,8 +85,8 @@ fn independent_ac_commutative_and_free_rows_preserve_shared_subject_names() {
         if reversed {
             rows.reverse();
         }
-        assert_eq!(native().match_eqs(&rows).unwrap(), expected);
-        assert!(native().has_match_eqs(&rows).unwrap());
+        assert_eq!(proved_only().match_eqs(&rows).unwrap(), expected);
+        assert!(proved_only().has_match_eqs(&rows).unwrap());
         let scoped: Vec<_> = rows
             .iter()
             .map(|e| eq(e.rhs.clone(), e.lhs.clone()))
@@ -96,7 +96,9 @@ fn independent_ac_commutative_and_free_rows_preserve_shared_subject_names() {
             .into_iter()
             .collect();
         assert_eq!(
-            native().match_eqs_skolemize_both(&scoped, &names).unwrap(),
+            proved_only()
+                .match_eqs_skolemize_both(&scoped, &names)
+                .unwrap(),
             expected
         );
     }
@@ -112,7 +114,7 @@ fn mixed_ac_heads_decide_without_materializing_the_cartesian_family() {
         add((3..13).map(n).collect()),
         add((0..3).map(n).collect()),
     ));
-    assert!(native().has_match_eqs(&rows).unwrap());
+    assert!(proved_only().has_match_eqs(&rows).unwrap());
 }
 
 #[test]
@@ -141,11 +143,11 @@ fn product_preserves_all_choices_and_conflicting_shared_captures_refute() {
         }
     }
     expected.sort();
-    assert_eq!(native().match_eqs(&rows).unwrap(), expected);
+    assert_eq!(proved_only().match_eqs(&rows).unwrap(), expected);
     rows.push(eq(a.clone(), v(x)));
     // The two weighted rows force x to be the frozen p, so x cannot be a.
-    assert!(!native().has_match_eqs(&rows).unwrap());
-    assert!(native().match_eqs(&rows).unwrap().is_empty());
+    assert!(!proved_only().has_match_eqs(&rows).unwrap());
+    assert!(proved_only().match_eqs(&rows).unwrap().is_empty());
 }
 
 #[test]
@@ -158,7 +160,7 @@ fn component_witnesses_do_not_require_enumerating_the_product() {
         rows.push(eq(emap(a.clone(), b.clone()), emap(p, q)));
     }
     // Sixteen independent commutative orientations have 65,536 full arms.
-    assert!(native().has_match_eqs(&rows).unwrap());
+    assert!(proved_only().has_match_eqs(&rows).unwrap());
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn first_match_agrees_with_maude_on_shared_identities_and_ambiguous_orientations
     };
     let sig = bp_maude_sig();
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
-    let native = native();
+    let proved_only = proved_only();
     let [x, y, p, q] = keys();
     let i = LVar::new("i", LSort::Node, 0);
     let orient = eq(emap(v(y), v(p)), emap(v(x), v(y)));
@@ -180,16 +182,16 @@ fn first_match_agrees_with_maude_on_shared_identities_and_ambiguous_orientations
         oracle.first_match_eqs(&rows).unwrap(),
         Some(expected.clone())
     );
-    assert_eq!(native.first_match_eqs(&rows).unwrap(), Some(expected));
+    assert_eq!(proved_only.first_match_eqs(&rows).unwrap(), Some(expected));
     rows.push(eq(v(p), v(x)));
     assert!(oracle.match_eqs(&rows).unwrap().is_empty());
     assert_eq!(oracle.first_match_eqs(&rows).unwrap(), None);
-    assert_eq!(native.first_match_eqs(&rows).unwrap(), None);
+    assert_eq!(proved_only.first_match_eqs(&rows).unwrap(), None);
 
     let ambiguous = [orient];
     let alternatives = oracle.match_eqs(&ambiguous).unwrap();
     assert_eq!(alternatives.len(), 2);
-    for h in [&oracle, &native] {
+    for h in [&oracle, &proved_only] {
         assert_eq!(
             h.first_match_eqs(&ambiguous).unwrap().as_ref(),
             alternatives.iter().min()
@@ -210,20 +212,20 @@ fn first_match_agrees_with_maude_on_shared_identities_and_ambiguous_orientations
         let answers = oracle.match_eqs(&rows).unwrap();
         assert_eq!(answers.len(), 2);
         assert_eq!(answers.iter().min(), Some(&expected));
-        for h in [&oracle, &native] {
+        for h in [&oracle, &proved_only] {
             assert_eq!(h.first_match_eqs(&rows).unwrap().as_ref(), Some(&expected));
         }
         rows.reverse();
     }
     // Proved-only answered every request through the proved matcher.
     use tamarin_term::algebra_provenance::{Command, Origin};
-    let tally = native.provenance();
+    let tally = proved_only.provenance();
     assert_eq!(
         tally.total(Command::Match),
         tally.fresh(Command::Match, Origin::Proved) + tally.cached(Command::Match, Origin::Proved)
     );
     assert!(tally.fresh(Command::Match, Origin::Proved) >= 5);
-    assert_eq!(native.stats().match_count, 0);
+    assert_eq!(proved_only.stats().match_count, 0);
 }
 
 #[test]
@@ -233,31 +235,35 @@ fn nested_conjunctions_share_captures_and_preserve_the_scoped_rigid_variable() {
     let [x, y, p, _] = keys();
     let subject = f_app_list(vec![f_app_list(vec![v(y), v(p)]), v(y)]);
     let pattern = f_app_list(vec![f_app_list(vec![v(x), v(p)]), v(x)]);
-    let native = native();
+    let proved_only = proved_only();
     let empty = f_app_list(vec![]);
     assert_eq!(
-        native.first_match_eqs(&[eq(empty.clone(), empty)]).unwrap(),
+        proved_only
+            .first_match_eqs(&[eq(empty.clone(), empty)])
+            .unwrap(),
         Some(vec![])
     );
     let rows = [eq(subject.clone(), pattern.clone())];
-    assert!(native.has_match_eqs(&rows).unwrap());
+    assert!(proved_only.has_match_eqs(&rows).unwrap());
     let mut expected = vec![(x, v(y)), (p, v(p))];
     expected.sort();
-    assert_eq!(native.match_eqs(&rows).unwrap(), vec![expected]);
+    assert_eq!(proved_only.match_eqs(&rows).unwrap(), vec![expected]);
     let scope = [(x.name, x.idx)].into_iter().collect();
     let scoped = [eq(pattern.clone(), subject.clone())];
     let expected = vec![vec![(x, v(y))]];
     assert_eq!(
-        match_modulo_attributes(&native.maude_sig(), &scoped, |key| *key == x).unwrap(),
+        match_modulo_attributes(&proved_only.maude_sig(), &scoped, |key| *key == x).unwrap(),
         Outcome::Complete(expected.clone())
     );
     assert_eq!(
-        native.match_eqs_skolemize_both(&scoped, &scope).unwrap(),
+        proved_only
+            .match_eqs_skolemize_both(&scoped, &scope)
+            .unwrap(),
         expected
     );
     let conflict = [eq(
         f_app_list(vec![f_app_list(vec![v(y), v(p)]), v(p)]),
         pattern,
     )];
-    assert!(!native.has_match_eqs(&conflict).unwrap());
+    assert!(!proved_only.has_match_eqs(&conflict).unwrap());
 }

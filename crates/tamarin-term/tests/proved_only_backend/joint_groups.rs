@@ -50,10 +50,10 @@ fn certified_dh_xor_reduction_crosses_both_groups_and_the_checked_depth() {
             AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         assert_eq!(maude.reduce(&input).unwrap(), want);
     }
-    let native =
+    let proved_only =
         AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert_eq!(native.reduce(&input).unwrap(), want);
-    assert_eq!(native.stats().norm_count, 0);
+    assert_eq!(proved_only.reduce(&input).unwrap(), want);
+    assert_eq!(proved_only.stats().norm_count, 0);
 }
 
 /// The query has a kind-level product (a Node beside the XOR summands). Maude
@@ -93,11 +93,11 @@ fn kind_level_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node_on_maude(
         assert_eq!(seen, [true, true]);
         assert_eq!(maude.reduce(&mask).unwrap(), want);
     }
-    let native =
+    let proved_only =
         AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    assert_eq!(native.reduce(&mask).unwrap(), want);
-    let refused = native.variants(&query);
+    assert_eq!(proved_only.reduce(&mask).unwrap(), want);
+    let refused = proved_only.variants(&query);
     assert!(unsupported_variants(&refused), "{refused:?}");
-    assert_eq!(native.stats().var_count, 0);
-    assert_eq!(native.stats().norm_count, 0);
+    assert_eq!(proved_only.stats().var_count, 0);
+    assert_eq!(proved_only.stats().norm_count, 0);
 }

@@ -64,7 +64,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE_DIR = os.path.join(REPO, "scripts", "backend_gate")
 BACKENDS = ("maude", "proved-only")
-NATIVE = "proved-only"
+PROVED_ONLY = "proved-only"
 
 # `  name (all-traces): verified (12 steps)` in the summary of summaries.
 LEMMA = re.compile(
@@ -276,7 +276,7 @@ class Gate:
                 return json.load(handle)
         os.makedirs(os.path.dirname(base), exist_ok=True)
         timeout = self.args.timeout
-        if backend == NATIVE and theory.relative in self.pending:
+        if backend == PROVED_ONLY and theory.relative in self.pending:
             timeout = min(timeout, self.args.pending_timeout)
         argv = self.command(theory, backend)
         code, seconds, rss, timed_out = self.capper.run(
@@ -311,8 +311,8 @@ class Gate:
             again = {}
             for theory in self.theories:
                 ref = self.records[(theory.key, "maude")][0]
-                native = self.records[(theory.key, NATIVE)][0]
-                timed = ref["rc"] == 0 and native["rc"] == 0
+                proved_only = self.records[(theory.key, PROVED_ONLY)][0]
+                timed = ref["rc"] == 0 and proved_only["rc"] == 0
                 if timed and ref["seconds"] > self.args.min_ref_seconds:
                     for backend in BACKENDS:
                         again[(theory.key, backend)] = [
@@ -363,38 +363,38 @@ class Gate:
         rows = []
         for theory in self.theories:
             ref = self.records[(theory.key, "maude")][0]
-            native = self.records[(theory.key, NATIVE)][0]
+            proved_only = self.records[(theory.key, PROVED_ONLY)][0]
             pending = self.pending.get(theory.relative)
             excepted = self.exceptions.get(theory.relative, {})
-            ref_s, native_s = self.best(theory, "maude"), self.best(theory, NATIVE)
+            ref_s, proved_only_s = self.best(theory, "maude"), self.best(theory, PROVED_ONLY)
 
-            def row(status, detail="", ref_s=ref_s, native_s=native_s, theory=theory):
-                rows.append((status, theory.relative, ref_s, native_s, detail))
+            def row(status, detail="", ref_s=ref_s, proved_only_s=proved_only_s, theory=theory):
+                rows.append((status, theory.relative, ref_s, proved_only_s, detail))
 
-            if native["rc"] != 0:
+            if proved_only["rc"] != 0:
                 with open(
-                    self.record_path(theory, NATIVE, 0) + ".err", encoding="utf-8", errors="replace"
+                    self.record_path(theory, PROVED_ONLY, 0) + ".err", encoding="utf-8", errors="replace"
                 ) as handle:
                     if NO_LEAN in handle.read():
                         die(f"{self.args.bin} was built without the lean-unification feature (--no-default-features)")
             if ref["rc"] != 0:
                 status = "REF_FAIL_OK" if self.args.allow_ref_failures else "REF_FAIL"
-                native_end = "finished" if native["rc"] == 0 else self.failure_of(native)
-                row(status, f"Maude: {self.failure_of(ref)}; proved-only: {native_end}")
+                proved_only_end = "finished" if proved_only["rc"] == 0 else self.failure_of(proved_only)
+                row(status, f"Maude: {self.failure_of(ref)}; proved-only: {proved_only_end}")
                 continue
-            if native["rc"] != 0:
-                reason = self.failure_of(native)
+            if proved_only["rc"] != 0:
+                reason = self.failure_of(proved_only)
                 if pending:
                     row("XFAIL", f"{reason} (pending: {pending})")
                 else:
                     row("NATIVE_FAIL", reason)
                 continue
 
-            ref_rows, native_rows = self.results(theory, "maude"), self.results(theory, NATIVE)
+            ref_rows, proved_only_rows = self.results(theory, "maude"), self.results(theory, PROVED_ONLY)
             ref_verdicts = [r[:3] for r in ref_rows]
-            native_verdicts = [r[:3] for r in native_rows]
-            if ref_verdicts != native_verdicts:
-                differing = self.differences(ref_verdicts, native_verdicts)
+            proved_only_verdicts = [r[:3] for r in proved_only_rows]
+            if ref_verdicts != proved_only_verdicts:
+                differing = self.differences(ref_verdicts, proved_only_verdicts)
                 unexplained = [
                     f"{name}: Maude {a}, proved-only {b}"
                     for name, a, b in differing
@@ -417,10 +417,10 @@ class Gate:
                 verdict_note = ""
 
             slow = (
-                ref_s > self.args.min_ref_seconds and native_s > self.args.max_ratio * ref_s
+                ref_s > self.args.min_ref_seconds and proved_only_s > self.args.max_ratio * ref_s
             )
             if slow:
-                detail = f"{native_s / ref_s:.2f}x Maude over {len(self.records[(theory.key, NATIVE)])} runs"
+                detail = f"{proved_only_s / ref_s:.2f}x Maude over {len(self.records[(theory.key, PROVED_ONLY)])} runs"
                 if pending:
                     row("XFAIL", f"{detail} (pending: {pending})")
                 else:
@@ -431,7 +431,7 @@ class Gate:
                 continue
             steps = [
                 f"{a[0]} {a[3]}/{b[3]}"
-                for a, b in zip(ref_rows, native_rows)
+                for a, b in zip(ref_rows, proved_only_rows)
                 if a[3] != b[3]
             ]
             note = verdict_note
@@ -446,13 +446,13 @@ class Gate:
         return rows
 
     @staticmethod
-    def differences(ref, native):
+    def differences(ref, proved_only):
         """(lemma, Maude verdict, native verdict) for every row that differs."""
         ref_map = {(name, kind): verdict for name, kind, verdict in ref}
-        native_map = {(name, kind): verdict for name, kind, verdict in native}
+        proved_only_map = {(name, kind): verdict for name, kind, verdict in proved_only}
         out = []
-        for slot in dict.fromkeys(list(ref_map) + list(native_map)):
-            a, b = ref_map.get(slot, "absent"), native_map.get(slot, "absent")
+        for slot in dict.fromkeys(list(ref_map) + list(proved_only_map)):
+            a, b = ref_map.get(slot, "absent"), proved_only_map.get(slot, "absent")
             if a != b:
                 out.append((slot[0], a, b))
         if not out:
@@ -485,30 +485,30 @@ def report(gate, rows, elapsed):
 
     with open(os.path.join(args.out, "summary.tsv"), "w", encoding="utf-8") as handle:
         handle.write("status\ttheory\tmaude_s\tnative_s\tratio\tdetail\n")
-        for status, name, ref_s, native_s, detail in rows:
-            ratio = f"{native_s / ref_s:.2f}" if ref_s and native_s else "-"
-            handle.write(f"{status}\t{name}\t{seconds(ref_s)}\t{seconds(native_s)}\t{ratio}\t{detail}\n")
+        for status, name, ref_s, proved_only_s, detail in rows:
+            ratio = f"{proved_only_s / ref_s:.2f}" if ref_s and proved_only_s else "-"
+            handle.write(f"{status}\t{name}\t{seconds(ref_s)}\t{seconds(proved_only_s)}\t{ratio}\t{detail}\n")
 
     print(f"\n=== backend gate: {len(gate.theories)} theories, proved-only against Maude ===")
     print(f"{'status':<16}{'maude':>8}{'native':>8}{'ratio':>7}  theory")
     shown = rows if args.verbose else [r for r in rows if r[0] not in ("OK", "OK_STEPS")]
-    for status, name, ref_s, native_s, detail in sorted(shown, key=lambda r: order.index(r[0])):
-        ratio = f"{native_s / ref_s:.2f}" if ref_s and native_s else "-"
-        print(f"{status:<16}{seconds(ref_s):>8}{seconds(native_s):>8}{ratio:>7}  {name}")
+    for status, name, ref_s, proved_only_s, detail in sorted(shown, key=lambda r: order.index(r[0])):
+        ratio = f"{proved_only_s / ref_s:.2f}" if ref_s and proved_only_s else "-"
+        print(f"{status:<16}{seconds(ref_s):>8}{seconds(proved_only_s):>8}{ratio:>7}  {name}")
         if detail:
             print(f"{'':<16}{detail}")
 
     timed = [(n / r, name, r, n) for _, name, r, n, _ in rows
              if r and n and r > args.min_ref_seconds]
     ref_total = sum(r for _, _, r, n, _ in rows if r and n)
-    native_total = sum(n for _, _, r, n, _ in rows if r and n)
+    proved_only_total = sum(n for _, _, r, n, _ in rows if r and n)
     print("\n=== SUMMARY ===")
     print(f"both finished: {sum(1 for _, _, r, n, _ in rows if r and n)}"
-          f"   Maude total {ref_total:.1f}s   proved-only total {native_total:.1f}s")
+          f"   Maude total {ref_total:.1f}s   proved-only total {proved_only_total:.1f}s")
     print(f"timing rule: native <= {args.max_ratio:g}x Maude where Maude > "
           f"{args.min_ref_seconds:g}s, minimum of {args.runs} run(s); it applied to {len(timed)} theories")
-    for ratio, name, ref_s, native_s in sorted(timed, reverse=True)[:5]:
-        print(f"  {ratio:5.2f}x  Maude {ref_s:.2f}s  proved-only {native_s:.2f}s  {name}")
+    for ratio, name, ref_s, proved_only_s in sorted(timed, reverse=True)[:5]:
+        print(f"  {ratio:5.2f}x  Maude {ref_s:.2f}s  proved-only {proved_only_s:.2f}s  {name}")
     print("  ".join(f"{status}={counts[status]}" for status in order if counts[status]))
     failed = {status: counts[status] for status in FAILING if counts[status]}
     for status, count in failed.items():

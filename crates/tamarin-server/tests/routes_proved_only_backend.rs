@@ -40,7 +40,7 @@ async fn server(theory: &str, backend: AlgebraBackend) -> TestServer {
     .await
 }
 
-fn native_backend_is_built() -> bool {
+fn proved_only_backend_is_built() -> bool {
     AlgebraBackend::ProvedOnly.validate().is_ok()
 }
 
@@ -151,11 +151,11 @@ fn proved_lemmas(theory: &str) -> usize {
 }
 
 async fn compare_backends(theory: &str, lemma: &str, exact: bool) {
-    if !native_backend_is_built() {
+    if !proved_only_backend_is_built() {
         return;
     }
-    let native = session(&server(theory, AlgebraBackend::ProvedOnly).await, lemma).await;
-    let finished = &native.last().expect("responses").1;
+    let proved_only = session(&server(theory, AlgebraBackend::ProvedOnly).await, lemma).await;
+    let finished = &proved_only.last().expect("responses").1;
     assert!(proved_lemmas(finished) > 0, "{finished}");
     assert!(!finished.contains("by sorry"), "{finished}");
 
@@ -163,19 +163,23 @@ async fn compare_backends(theory: &str, lemma: &str, exact: bool) {
         return;
     }
     let maude = session(&server(theory, AlgebraBackend::Maude).await, lemma).await;
-    assert_eq!(native.len(), maude.len());
-    for ((label, native), (_, maude)) in native.iter().zip(&maude) {
+    assert_eq!(proved_only.len(), maude.len());
+    for ((label, proved_only), (_, maude)) in proved_only.iter().zip(&maude) {
         if exact {
-            assert_eq!(native, maude, "{label}");
+            assert_eq!(proved_only, maude, "{label}");
         } else {
-            assert_eq!(without_indices(native), without_indices(maude), "{label}");
+            assert_eq!(
+                without_indices(proved_only),
+                without_indices(maude),
+                "{label}"
+            );
         }
     }
 }
 
 /// Diffie-Hellman: the two backends answer every request byte for byte.
 #[tokio::test(flavor = "multi_thread")]
-async fn native_session_on_a_diffie_hellman_theory_matches_maude() {
+async fn proved_only_session_on_a_diffie_hellman_theory_matches_maude() {
     compare_backends(
         &corpus_theory("cav13/DH_example.spthy"),
         "Accept_Secret",
@@ -186,7 +190,7 @@ async fn native_session_on_a_diffie_hellman_theory_matches_maude() {
 
 /// XOR: the same proofs up to the numbering of variables.
 #[tokio::test(flavor = "multi_thread")]
-async fn native_session_on_an_xor_theory_matches_maude_up_to_numbering() {
+async fn proved_only_session_on_an_xor_theory_matches_maude_up_to_numbering() {
     compare_backends(&corpus_theory("features/xor/CRxor.spthy"), "alive", false).await;
 }
 
@@ -194,8 +198,8 @@ async fn native_session_on_an_xor_theory_matches_maude_up_to_numbering() {
 /// which initialises its own Lean thread state. Every one must answer, and
 /// each must answer what the same request answers alone.
 #[tokio::test(flavor = "multi_thread")]
-async fn concurrent_native_requests_each_complete() {
-    if !native_backend_is_built() {
+async fn concurrent_proved_only_requests_each_complete() {
+    if !proved_only_backend_is_built() {
         return;
     }
     let theory = corpus_theory("features/xor/CRxor.spthy");
@@ -253,8 +257,8 @@ async fn futures_all<F: std::future::Future<Output = String>>(
 /// and proves under the author's convergence premise, as it does in batch
 /// mode; a raw session would refuse the table.
 #[tokio::test(flavor = "multi_thread")]
-async fn native_session_proves_under_uncertified_user_equations() {
-    if !native_backend_is_built() {
+async fn proved_only_session_proves_under_uncertified_user_equations() {
+    if !proved_only_backend_is_built() {
         return;
     }
     let theory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -272,7 +276,7 @@ async fn native_session_proves_under_uncertified_user_equations() {
 /// instead of answering from a best-effort session.
 #[test]
 fn proved_only_needs_the_lean_library() {
-    if native_backend_is_built() {
+    if proved_only_backend_is_built() {
         return;
     }
     let cfg = {

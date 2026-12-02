@@ -532,7 +532,7 @@ fn rule_variants_come_from_the_contract_export_or_stop_the_run() {
 
 #[cfg(feature = "lean-unification")]
 #[test]
-fn native_parse_only_never_probes_or_starts_maude() {
+fn proved_only_parse_only_never_probes_or_starts_maude() {
     let fixture = Fixture::new(SIMPLE);
     let output = fixture.run(&["--parse-only"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -718,11 +718,11 @@ fn a_name_constant_in_the_equations_is_one_name_on_every_route() {
 
 /// The installation self-test compares against a Maude installation, so
 /// proved-only refuses it before probing anything. Interactive mode is
-/// supported: `crates/tamarin-server/tests/routes_native_backend.rs` and
+/// supported: `crates/tamarin-server/tests/routes_proved_only_backend.rs` and
 /// `scripts/interactive_backend_check.sh` drive it.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn native_installation_self_test_is_explicitly_rejected_without_probing() {
+fn proved_only_installation_self_test_is_explicitly_rejected_without_probing() {
     let fixture = Fixture::new(SIMPLE);
     let output = fixture.command().arg("test").output().unwrap();
     assert!(!fixture.dir.join("called").exists());
@@ -733,7 +733,7 @@ fn native_installation_self_test_is_explicitly_rejected_without_probing() {
 
 #[cfg(not(feature = "lean-unification"))]
 #[test]
-fn native_mode_requires_the_lean_feature_before_probing() {
+fn proved_only_mode_requires_the_lean_feature_before_probing() {
     let fixture = Fixture::new(SIMPLE);
     let output = fixture.run(&["--prove"]);
     assert!(!output.status.success());

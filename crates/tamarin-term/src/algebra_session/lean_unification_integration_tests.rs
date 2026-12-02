@@ -12,7 +12,7 @@ use crate::vterm::Lit;
 use std::sync::atomic::Ordering;
 use tamarin_test_support::require_maude_path;
 
-fn native_session(sig: MaudeSig) -> AlgebraSession {
+fn proved_only_session(sig: MaudeSig) -> AlgebraSession {
     AlgebraSession::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly).unwrap()
 }
 
@@ -21,7 +21,7 @@ fn handles() -> Option<(AlgebraSession, AlgebraSession)> {
     let path = require_maude_path()?;
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
-    Some((native_session(mset_maude_sig()), oracle))
+    Some((proved_only_session(mset_maude_sig()), oracle))
 }
 
 fn sum(atoms: &[usize]) -> LNTerm {
@@ -499,7 +499,7 @@ fn ground_equality_does_not_apply_xor_cancellation_equations() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let lean = native_session(crate::maude_sig::xor_maude_sig());
+    let lean = proved_only_session(crate::maude_sig::xor_maude_sig());
     let oracle = AlgebraSession::start_with_backend(
         &path,
         crate::maude_sig::xor_maude_sig(),
@@ -544,7 +544,7 @@ fn undeclared_symbols_and_natural_literals_are_errors_on_both_backends() {
             AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         assert!(oracle.unify(&undeclared).is_err());
         // The unsupported request latches the native session.
-        let native = native_session(sig);
+        let native = proved_only_session(sig);
         assert!(matches!(
             native.unify(&undeclared),
             Err(AlgebraError::UnsupportedOperation(_))
@@ -1207,7 +1207,7 @@ fn independent_side_binding_keeps_its_subject_rigid() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let native = native_session(mset_maude_sig());
+    let native = proved_only_session(mset_maude_sig());
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     let x = LVar::new("x", LSort::Msg, 0);
@@ -1672,7 +1672,7 @@ fn cancellation_agrees_with_maude_under_ground_instances_of_the_free_variable() 
     let Some(path) = require_maude_path() else {
         return;
     };
-    let native = native_session(mset_maude_sig());
+    let native = proved_only_session(mset_maude_sig());
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     let x = LVar::new("x", LSort::Msg, 7);
@@ -1731,7 +1731,7 @@ fn ground_branch_filter_matches_maude_for_both_sided_equations() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let native = native_session(mset_maude_sig());
+    let native = proved_only_session(mset_maude_sig());
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     let v = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 9)));
@@ -1781,7 +1781,7 @@ fn shared_offset_agrees_with_maude_modulo_per_answer_witness_names() {
         return;
     };
     let sig = mset_maude_sig().merge(crate::maude_sig::pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let atoms = [
         pub_term("a"),
@@ -2007,7 +2007,7 @@ fn common_children_residuals_match_maude_in_sorted_conjunctions() {
     let sig = mset_maude_sig()
         .merge(pair_maude_sig())
         .merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let variable = |name, sort| Term::Lit(Lit::Var(LVar::new(name, sort, 5)));
     let (u, v, w) = (
@@ -2136,7 +2136,7 @@ fn rigid_allocation_agrees_with_maude_after_factoring_and_reversing_the_query() 
         .merge(nat_maude_sig())
         .merge(crate::maude_sig::hash_maude_sig())
         .merge(crate::maude_sig::pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let mut count = 0;
     for (symbol, sort, atom) in [
@@ -2188,7 +2188,7 @@ fn persistent_offsets_agree_with_maude_and_keep_ambient_variables_shared() {
     let sig = mset_maude_sig()
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 5)));
     let sum = |x, y| f_app_ac(AcSym::Union, vec![x, y]);
@@ -2235,7 +2235,7 @@ fn dependent_allocation_keeps_the_same_witness_inside_every_rigid_factor() {
     let sig = mset_maude_sig()
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let var = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 5)));
     let (x, y, z, alias) = (var("x"), var("y"), var("z"), var("alias"));
@@ -2284,7 +2284,7 @@ fn commutative_branches_agree_with_maude_in_the_original_query_scope() {
         .merge(mset_maude_sig())
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(signature.clone());
+    let native = proved_only_session(signature.clone());
     let oracle =
         AlgebraSession::start_with_backend(&path, signature, AlgebraBackend::Maude).unwrap();
     let var = |name, sort| Term::Lit(Lit::Var(LVar::new(name, sort, 17)));
@@ -2390,7 +2390,7 @@ fn cancellation_exposing_commutative_roots_agrees_with_maude() {
         .merge(dh_maude_sig())
         .merge(pair_maude_sig())
         .merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 17)));
     let sum = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
@@ -2740,7 +2740,7 @@ fn binary_ac_with_two_fresh_factors_uses_sorted_simultaneous_orientations() {
         .merge(dh_maude_sig())
         .merge(pair_maude_sig())
         .merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |n, s| Term::Lit(Lit::Var(LVar::new(n, s, 0)));
     let (f, g, x, y) = (
@@ -2796,7 +2796,7 @@ fn reflexive_conjunctions_and_one_differing_row_agree_with_maude() {
         .merge(dh_maude_sig())
         .merge(pair_maude_sig())
         .merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |name, sort| Term::Lit(Lit::Var(LVar::new(name, sort, 42)));
     let ac = |terms: Vec<LNTerm>| Term::App(FunSym::Ac(AcSym::Union), terms.into());
@@ -2870,7 +2870,7 @@ fn ground_contradiction_decides_a_conjunction_with_open_equations() {
         .merge(dh_maude_sig())
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let sum = |x, y| f_app_ac(AcSym::Union, vec![x, y]);
@@ -2915,7 +2915,7 @@ fn orbit_identity_preserves_correlations_with_a_free_alias_row() {
         .merge(bp_maude_sig())
         .merge(dh_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let x = LVar::new("n", LSort::Msg, 5);
     let y = LVar::new("n", LSort::Fresh, 5);
@@ -2984,7 +2984,7 @@ fn undeclared_or_malformed_reflexive_rows_are_unsupported_on_native() {
             vec![atom.clone()].into(),
         ),
     ] {
-        let native = native_session(pair_maude_sig());
+        let native = proved_only_session(pair_maude_sig());
         assert!(
             matches!(
                 native.unify(&reflexive(term.clone())),
@@ -2996,7 +2996,7 @@ fn undeclared_or_malformed_reflexive_rows_are_unsupported_on_native() {
     }
     // Sharing is no obstacle: this declared term has 4096 leaves. A node
     // variable below a free symbol is a term of the wire module as well.
-    let native = native_session(pair_maude_sig());
+    let native = proved_only_session(pair_maude_sig());
     for term in [shared, pair(node, atom)] {
         assert_eq!(
             canonical_variants(native.unify(&reflexive(term)).unwrap()),
@@ -3016,7 +3016,7 @@ fn homogeneous_basis_answers_match_maude_up_to_branch_and_witness_renaming() {
         return;
     };
     let sig = mset_maude_sig();
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let vars = ["x", "y", "z", "w"].map(|n| LVar::new(n, LSort::Msg, 0));
     let side = |xs: &[usize]| {
@@ -3163,7 +3163,7 @@ fn abstract_operands_reconcile_complete_branches_against_maude() {
         .merge(dh_maude_sig());
     sig.st_ac_fun_syms.insert(other);
     let sig = sig.refresh();
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let node = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Node, u64::MAX)));
@@ -3351,7 +3351,7 @@ fn free_row_beside_a_matrix_matches_maude_on_the_full_request() {
         return;
     };
     let sig = mset_maude_sig().merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let [key, outsider, x, y] = ["key", "x", "u", "v"].map(|name| LVar::new(name, LSort::Msg, 0));
     let term = |v| Term::Lit(Lit::Var(v));
@@ -3387,7 +3387,7 @@ fn ground_ac_split_agrees_with_maude_on_partially_grounded_conjunctions() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let native = native_session(mset_maude_sig());
+    let native = proved_only_session(mset_maude_sig());
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     let v = |s| Term::Lit(Lit::Var(LVar::new(s, LSort::Msg, 0)));
@@ -3430,7 +3430,7 @@ fn ground_unification_propagates_open_constructor_matches_in_either_orientation(
         return;
     };
     let sig = mset_maude_sig().merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let v = |s| Term::Lit(Lit::Var(LVar::new(s, LSort::Msg, 0)));
     let u = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
@@ -3483,7 +3483,7 @@ fn partially_grounded_conjunction_with_closed_compounds_agrees_with_maude() {
         return;
     };
     let sig = mset_maude_sig().merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let var = |s| Term::Lit(Lit::Var(LVar::new(s, LSort::Msg, 0)));
     let compound = |s| hash(pub_term(s));
@@ -3516,7 +3516,7 @@ fn nested_ground_split_keeps_bindings_from_before_constructor_decomposition() {
         return;
     };
     let sig = mset_maude_sig().merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let var = |s| Term::Lit(Lit::Var(LVar::new(s, LSort::Msg, 0)));
     let sum = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
@@ -3553,7 +3553,7 @@ fn rigid_raw_ground_match_compares_with_the_maude_wire() {
     };
     let oracle =
         AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
-    let native = native_session(mset_maude_sig());
+    let native = proved_only_session(mset_maude_sig());
     let (a, b, c) = (pub_term("a"), pub_term("b"), pub_term("c"));
     let raw = |args: Vec<LNTerm>| Term::App(FunSym::Ac(AcSym::Union), args.into());
     let nested = |tail| raw(vec![c.clone(), raw(vec![tail, a.clone()])]);
@@ -3591,7 +3591,7 @@ fn dh_intruder_product_unifiers_match_ordinary_maude_including_mixed_sorts() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let native = native_session(dh_maude_sig());
+    let native = proved_only_session(dh_maude_sig());
     let oracle =
         AlgebraSession::start_with_backend(&path, dh_maude_sig(), AlgebraBackend::Maude).unwrap();
     let var = |i, s| Term::Lit(Lit::Var(LVar::new("x", s, i)));
@@ -3664,7 +3664,7 @@ fn rejects_inverse_factor_against_an_unsplittable_nonce_and_free_constructor() {
     let sig = dh_maude_sig()
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let fresh = |i| Term::Lit(Lit::Var(LVar::new("x", LSort::Fresh, i)));
     let msg = |i| Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, i)));
@@ -3701,7 +3701,7 @@ fn two_indivisible_factors_constrain_the_remaining_shared_ac_equation() {
     let sig = dh_maude_sig()
         .merge(hash_maude_sig())
         .merge(pair_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let fresh = |i| Term::Lit(Lit::Var(LVar::new("f", LSort::Fresh, i)));
     let msg = |i| Term::Lit(Lit::Var(LVar::new("m", LSort::Msg, i)));
@@ -3727,7 +3727,7 @@ fn wide_ac_pivot_preserves_each_rigid_occurrence_and_the_shared_remainder() {
         return;
     };
     let sig = mset_maude_sig().merge(hash_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let var = |name| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let product = |a| f_app_ac(AcSym::Union, a);
@@ -4728,7 +4728,7 @@ fn native_oracle_staged_cancellation_and_guarded_ac_contexts() {
         (renamed, custom),
     ] {
         let signature = signature.merge(pair_maude_sig());
-        let native = native_session(signature.clone());
+        let native = proved_only_session(signature.clone());
         let oracle =
             AlgebraSession::start_with_backend(&path, signature, AlgebraBackend::Maude).unwrap();
         let x = Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, 2)));
@@ -4841,7 +4841,7 @@ fn native_oracle_nested_cancellation_shares_normal_values_and_images() {
         (xor_maude_sig().merge(hash_maude_sig()), AcSym::Xor),
         (custom_signature, custom),
     ] {
-        let native = native_session(signature.clone());
+        let native = proved_only_session(signature.clone());
         let reference =
             AlgebraSession::start_with_backend(&path, signature, AlgebraBackend::Maude).unwrap();
         let x = Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, 7)));
@@ -5268,7 +5268,7 @@ fn public_full_unifiers_keep_all_five_covering_distributions() {
 fn wide_homogeneous_system_under_a_commutative_root_is_unifiable() {
     use crate::builtin::emap;
     let var = |i| Term::Lit(Lit::Var(LVar::new("v", LSort::Msg, i)));
-    let native = native_session(mset_maude_sig().merge(crate::maude_sig::bp_maude_sig()));
+    let native = proved_only_session(mset_maude_sig().merge(crate::maude_sig::bp_maude_sig()));
     let wide = f_app_ac(AcSym::Union, (0..33).map(var).collect());
     let rhs = f_app_ac(AcSym::Union, vec![var(33), var(34)]);
     let qs = [Equal {
@@ -5285,7 +5285,7 @@ fn independent_commutative_rows_list_every_combination_of_orientations() {
     use crate::builtin::emap;
     let var = |i| Term::Lit(Lit::Var(LVar::new("v", LSort::Msg, i)));
     let sig = mset_maude_sig().merge(crate::maude_sig::bp_maude_sig());
-    let native = native_session(sig.clone());
+    let native = proved_only_session(sig.clone());
     let qs: Vec<_> = (0..13)
         .map(|i| Equal {
             lhs: emap(var(2 * i), var(2 * i + 1)),
@@ -5328,7 +5328,7 @@ mod large_match {
 
     #[test]
     fn ac_match_lists_every_split_of_ten_atoms_over_three_variables() {
-        let h = native_session(mset_maude_sig());
+        let h = proved_only_session(mset_maude_sig());
         let pattern = f_app_ac(
             AcSym::Union,
             vec![variable("x"), variable("y"), variable("z")],
@@ -5349,7 +5349,7 @@ mod large_match {
     fn open_match_lists_every_choice_of_the_compound_factor() {
         use crate::builtin::hash;
         use crate::maude_sig::hash_maude_sig;
-        let h = native_session(mset_maude_sig().merge(hash_maude_sig()));
+        let h = proved_only_session(mset_maude_sig().merge(hash_maude_sig()));
         let u = |xs| f_app_ac(AcSym::Union, xs);
         // Each of the nine choices of H(x) leaves eight factors for two variables.
         let eq = Equal {
@@ -5367,7 +5367,7 @@ mod large_match {
             .merge(bp_maude_sig())
             .merge(dh_maude_sig())
             .merge(pair_maude_sig());
-        let h = native_session(sig);
+        let h = proved_only_session(sig);
         let mut p = pub_term("end");
         let mut t = p.clone();
         // Twelve independent binary choices all succeed.
@@ -5391,7 +5391,7 @@ mod large_match {
         let sig = mset_maude_sig()
             .merge(hash_maude_sig())
             .merge(pair_maude_sig());
-        let h = native_session(sig);
+        let h = proved_only_session(sig);
         let mut pattern = pub_term("end");
         let mut subject = pattern.clone();
         for i in 0..18 {
@@ -5530,7 +5530,7 @@ fn native_pair(sig: MaudeSig) -> (AlgebraSession, AlgebraSession) {
     let native =
         AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::Native)
             .unwrap();
-    (native, native_session(sig))
+    (native, proved_only_session(sig))
 }
 
 fn unify_tally(handle: &AlgebraSession, origin: Origin) -> (u64, u64) {
