@@ -1,6 +1,8 @@
 //! Query-level differential fuzzer: proved-only algebra backend vs Maude.
 //!
-//! Untracked audit tool. Build (from the tamarin-rs root):
+//! An audit tool run by hand; no CI job runs it. The wire tests
+//! (`src/lean_unification/whole/wire_tests.rs`) include it for its query
+//! generator. Build (from the tamarin-rs root):
 //!   cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' \
 //!     build --profile ci -p tamarin-term --example audit_fuzz
 //!
