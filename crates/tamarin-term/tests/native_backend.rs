@@ -3502,11 +3502,11 @@ mod simplex_feasibility;
 #[path = "native_backend/checked_reduction.rs"]
 mod checked_reduction;
 
-#[path = "native_backend/checked_variants.rs"]
-mod checked_variants;
+#[path = "native_backend/user_equation_variants.rs"]
+mod user_equation_variants;
 
-#[path = "native_backend/folded_variants.rs"]
-mod folded_variants;
+#[path = "native_backend/contract_export_variants.rs"]
+mod contract_export_variants;
 
 #[path = "native_backend/bilinear_certificate.rs"]
 mod bilinear_certificate;
