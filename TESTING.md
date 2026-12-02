@@ -1450,10 +1450,17 @@ The checker runs under two bounds, and it can be cancelled.
 The search bound is what stops a family whose cost is inside the unifier,
 which the charge does not see. The 247-member family of
 `LIST(x*x.1, x*inv(x.1))` has a charge of only 1958, and a check of it did
-not finish in 900 s (7.7 GB) when it could not be interrupted;
-`interruption::a_runaway_variant_check_stops_when_its_request_is_cancelled`
-and `..._stops_at_its_search_bound` hold it to a prompt stop on
-cancellation and at a search bound of 2^20.
+not finish in 900 s (7.7 GB) when it could not be interrupted. The tests
+that held that check to a prompt stop on cancellation and at a search bound
+of 2^20 checked a family of a retired solver and went with it. On the path
+that reaches the checker now (proved-only, a table the certifier refuses),
+`the_variant_checkers_search_bound_stops_the_run_and_the_default_does_not`
+in `crates/tamarin-prover/tests/native_backend.rs` runs the fixture
+`native_user_equations_pairing` with a bound of one step, which stops the
+run with the message above and uses no family, and with the default bound
+and none, which prove the same results; it also checks that a value that is
+not a number is refused. `the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run`
+does the same for the work bound. No test cancels a running check any more.
 
 On a kind-level AC product, one that holds a factor outside the sort of its
 operator (no well-sorted theory produces one, and the corpus has none), the
