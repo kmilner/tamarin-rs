@@ -26,3 +26,11 @@ macro_rules! env_gate {
         *GATE.get_or_init(|| ::std::env::var($name).is_ok())
     }};
 }
+
+/// Whether the algebra session reports its statistics on stderr:
+/// `TAM_ALGEBRA_STATS` is set, or `TAM_MAUDE_CACHE_STATS`, its name from
+/// before the backends other than Maude, which is still read.
+#[inline]
+pub fn algebra_stats() -> bool {
+    crate::env_gate!("TAM_ALGEBRA_STATS") || crate::env_gate!("TAM_MAUDE_CACHE_STATS")
+}

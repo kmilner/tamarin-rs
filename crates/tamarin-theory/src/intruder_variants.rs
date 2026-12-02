@@ -641,8 +641,7 @@ pub(crate) fn require_certified(
         return verdict.clone().map_err(AlgebraError::Other);
     }
     let started = std::time::Instant::now();
-    let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS")
-        || tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS");
+    let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS") || tamarin_utils::algebra_stats();
     let library = algebra_build();
     if intruder_rules_route_with(file, rules, library) == IntruderRulesRoute::BuildCertificate {
         if trace {

@@ -233,7 +233,7 @@ impl Provenance {
     }
 
     /// One line for the solver's own answers, then one line per command the
-    /// handle answered anything of, for `TAM_MAUDE_CACHE_STATS` on `backend`.
+    /// handle answered anything of, for `TAM_ALGEBRA_STATS` on `backend`.
     pub(crate) fn report(&self, backend: crate::algebra_backend::AlgebraBackend) -> Vec<String> {
         let snapshot = self.snapshot();
         let names = ["proved", "assumed", "native_rust", "shared_rust", "maude"];

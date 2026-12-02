@@ -353,7 +353,7 @@ not proved:
     with bilinear pairing, of its own: that reading is refused), the
     embedded text is not the certified one, or the library is another
     build (`-dirty`, `+toolchain:`, `+lake:`, another commit).
-    `TAM_DBG_VARIANTS=1` or `TAM_MAUDE_CACHE_STATS=1` says on stderr which
+    `TAM_DBG_VARIANTS=1` or `TAM_ALGEBRA_STATS=1` says on stderr which
     it did. The certificate is the proved export's run in that test, not
     data a proof checked: the variants are proved by the export's theorem
     (`theoryMaudeVariants_correct`), and the rules built from them and
@@ -409,7 +409,7 @@ not proved:
     and pairing, impossible chains, and the sort checks of `Fr` facts in
     `contradictions.rs`.
 
-  `TAM_MAUDE_CACHE_STATS=1` counts the solver's unifications, normal-form
+  `TAM_ALGEBRA_STATS=1` counts the solver's unifications, normal-form
   verdicts and matches on a line of their own,
   `[ALGEBRA_PROVENANCE] solver (…)`, next to the backend's tallies, which
   see only what reaches the backend. On proved-only its cells for answers
