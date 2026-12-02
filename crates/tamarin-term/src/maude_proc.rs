@@ -549,6 +549,12 @@ pub struct SharedMaudeCaches {
     /// the contract export of Maude's variant listings, built on first use.
     #[cfg(feature = "lean-unification")]
     maude_equations: std::sync::OnceLock<Vec<(MTerm, MTerm)>>,
+    /// The name constants of the session's equations, numbered as the
+    /// rewrite table, the module's equations and every `get variants`
+    /// command of native and proved-only number them
+    /// ([`crate::maude_types::equation_names`]), built on first use.
+    #[cfg(feature = "lean-unification")]
+    equation_names: std::sync::OnceLock<Vec<crate::lterm::Name>>,
     /// What native and proved-only made of each `get variants` command they
     /// sent the contract export of Maude's listings, keyed by the command's
     /// bytes: the reply read, or why the export did not answer. The reply is a function of the command, the module and the
@@ -680,8 +686,10 @@ enum MaudeVariants {
     /// The contract export did not take the request: a term was outside the
     /// theory, or the session has no table.
     Declined,
-    /// The contract export did not take the request because the table has a
-    /// name: the equations have a name constant.
+    /// The contract export was not asked because the rewrite table does not
+    /// number the name constants of the equations as the request does
+    /// ([`crate::lean_unification::VariantsReply::Named`]); a guard that the
+    /// session's table never trips.
     Named,
 }
 
@@ -707,8 +715,8 @@ impl MaudeVariants {
 enum ListingMiss {
     /// The export did not take the request.
     Declined,
-    /// The export did not take the request because the equations have a
-    /// name constant, which no backend supports.
+    /// The export was not asked: the rewrite table does not number the
+    /// name constants of the equations as the request does.
     Named,
     /// The export gave up, for the reason it gave if any.
     GaveUp(Option<crate::lean_unification::GaveUp>),
@@ -730,8 +738,9 @@ impl ListingMiss {
                  (a term outside the theory)"
             }
             Self::Named => {
-                "the equations have a name constant, which the proved export of Maude's \
-                 variant listings does not take"
+                "the rewrite table does not number the name constants of the equations as \
+                 the request does, so the proved export of Maude's variant listings was not \
+                 asked"
             }
             Self::GaveUp(Some(GaveUp::Exhausted)) => {
                 "the proved export of Maude's variant listings ran out of fuel or work, \
@@ -4911,7 +4920,9 @@ impl MaudeHandle {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Err(ListingMiss::Declined));
         }
-        let mut ctx = ConvCtx::new();
+        // The name constants of the equations are the constants the rewrite
+        // table and the module's equations give them.
+        let mut ctx = ConvCtx::with_names(self.equation_names());
         let mt = lterm_to_mterm_global(t, &mut ctx);
         let mut cmd = Vec::new();
         pp_mterm_into(&mt, &mut cmd);
@@ -5030,6 +5041,15 @@ impl MaudeHandle {
         }
     }
 
+    /// The name constants of the session's equations, in the numbering
+    /// [`crate::maude_types::equation_names`] gives them.
+    #[cfg(feature = "lean-unification")]
+    fn equation_names(&self) -> &[crate::lterm::Name] {
+        self.caches
+            .equation_names
+            .get_or_init(|| crate::maude_types::equation_names(&self.sig))
+    }
+
     /// Ask the contract export of Maude's listings for the variants of the
     /// command's term `mt` (of `t`) ([`Self::variants_as_maude`]), with the
     /// fuel [`MAUDE_VARIANTS_FUEL`] and the work bound [`MAUDE_VARIANTS_WORK`].
@@ -5060,6 +5080,7 @@ impl MaudeHandle {
             &table,
             self.maude_ranks(),
             equations,
+            self.equation_names(),
             mt,
             self.reference.maude_variants_fuel,
             self.reference.maude_variants_work,
@@ -5105,10 +5126,14 @@ impl MaudeHandle {
     #[cfg(feature = "lean-unification")]
     fn unsupported_variants(&self, t: &LNTerm, miss: ListingMiss) -> MaudeError {
         let backend = self.backend.name();
-        // The Maude backend cannot load a module with a name constant in
-        // its equations either, so it is not offered there.
+        // The Maude backend numbers the name constants of each equation of
+        // its module on their own, so it is not offered for a theory with
+        // such names.
         let elsewhere = match miss {
-            ListingMiss::Named => "no algebra backend supports name constants in equations yet",
+            ListingMiss::Named => {
+                "this is a bug of tamarin-rs, and the Maude backend does not support name \
+                 constants in equations"
+            }
             _ => "--algebra-backend=maude computes them with Maude",
         };
         self.caches.fail(|| {

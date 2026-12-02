@@ -188,6 +188,14 @@ impl ReductionTable {
     /// when a rule mentions an operator outside the theory.
     pub(crate) fn new(theory: &Arc<Theory>, sig: &MaudeSig) -> Result<Option<Self>, Error> {
         let mut packet = Packet::over(theory);
+        // The name constants of the equations take the ids
+        // `ConvCtx::with_names` gives them, 0 to n-1, so that the contract
+        // export of Maude's listings reads a name of its query as the same
+        // atom as that name in the table (`SessionWire.name`). Every other
+        // request extends this numbering (`Packet::further`).
+        for name in crate::maude_types::equation_names(sig) {
+            packet.names.intern(name).ok_or(Error::InvalidStatus(255))?;
+        }
         for rule in user_rules(sig) {
             cancellation::check().map_err(|_| Error::Cancelled)?;
             let (Some(lhs), Some(rhs)) = (
