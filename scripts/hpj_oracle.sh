@@ -1,6 +1,6 @@
 #!/bin/bash
 # Render a HughesPJ document with the actual `pretty-1.1.3.6` library.
-# `crates/tamarin-theory/src/pretty_hpj.rs` ports that library.  This script
+# `crates/tamarin-utils/src/pretty_hpj.rs` ports that library.  This script
 # lets you derive an HPJ layout expectation instead of capturing it from the
 # port.
 #
@@ -9,7 +9,7 @@
 # you must find a theory that produces the shape.  HPJ is the exception.  The
 # layout engine is an ordinary Haskell library.  GHC 9.6.7 ships exactly the
 # version that the port targets.  A `Doc` expression is three lines long.
-# Therefore each raw combinator pin in `pretty_hpj_tests.rs` costs one compile
+# Therefore each raw combinator pin in `hpj_cases.tsv` costs one compile
 # instead of a search through the corpus.  There is then no reason to write an
 # assertion that only shows that wrapping occurred (`contains('\n')`,
 # `starts_with`).
@@ -259,7 +259,7 @@ expect() {
 }
 
 self_test() {
-    # crates/tamarin-theory/src/pretty_hpj_tests.rs
+    # crates/tamarin-utils/src/hpj_cases.tsv (read by pretty_hpj_tests.rs)
     expect 5 5 'sep [text "aaaaaa", text "bbbbbb"]' \
         '"aaaaaa\nbbbbbb"'
     expect 6 6 'sep [text "aaa", sep [text "bbb", text "ccc"]]' \
@@ -272,8 +272,8 @@ self_test() {
     expect 12 12 \
         'fcat [text "<", text "aaa,", text "bbb,", text "ccc,", text "ddd", text ">"]' \
         '"<aaa,bbb,\nccc,ddd>"'
-    # crates/tamarin-theory/src/pretty_hpj_sep_nb_regression_tests.rs
-    # (nested_sep_disjunct_second_item_column) at width 50 and ribbon 33.
+    # crates/tamarin-utils/src/hpj_cases.tsv
+    # (nested_sep_disjunct_wraps_its_second_item) at width 50 and ribbon 33.
     expect 50 33 \
         'let opp d = text "(" <> d <> text ")"; fa a = sep [text "F.", sep [nest 1 (opp (text a)), text "=>", nest 1 (text "RHS")]]; dj l = sep [text ("Q" ++ l ++ "."), sep [nest 1 (opp (text "DANTE")), text "C", nest 1 (sep [opp (fa (replicate 32 (head "A"))) <> text " &", opp (fa (replicate 32 (head "B")))])]] in text "(" <> sep (punctuate (text " |") [opp (dj "x"), opp (dj "y")]) <> text ")"' \
         '"((Qx.\n   (DANTE)\n  C\n   (F.\n     (AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA)\n    =>\n     RHS) &\n   (F.\n     (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB)\n    =>\n     RHS)) |\n (Qy.\n   (DANTE)\n  C\n   (F.\n     (AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA)\n    =>\n     RHS) &\n   (F.\n     (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB)\n    =>\n     RHS)))"'
