@@ -106,7 +106,9 @@ and non-UTF-8 Unix filenames out of the line-oriented protocol delimiters.
 `gate_common.sh` owns the shared plumbing: the OOM prologue, the three
 environment-line strip policies (`strip_env` removes volatile fields from the generated build stamp and run summary,
 `strip_env_lines` keeps `analyzed:` for the triage tools, `norm` blanks to
-placeholders for the sweeps), `flags_for`/parser-backed dependency hashing/
+placeholders for the sweeps; all three blank the header's `Maude version` line
+by the one rule in `maude_version_line.sed`, which `blank_maude_version` also
+applies to committed captures), `flags_for`/parser-backed dependency hashing/
 `ckey`, `input_content_key`, `binary_sha256`/`hs_fingerprint`/
 `execution_fingerprint`,
 `allowlist_guard` + the gate `filelist`, `rs_stale_check`, `oracle_rev_check`,

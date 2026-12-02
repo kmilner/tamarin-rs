@@ -26,14 +26,17 @@ gate_now_ms() {
 }
 
 GATE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Exported: the normalizers below read files beside this one, also in the
+# per-file workers the gates fork.
+export GATE_COMMON_DIR
 
 # The algebra backend every Rust prover run of the gates names explicitly:
 # native, the default of a build with lean-unification. Its stdout is the
 # Maude backend's but for the theory header's line "Maude version not used
-# (native)" where Maude's names its version, so a comparison that keeps that
-# line (the strip_env slice, the divergence fixtures' stdout) differs from a
-# Haskell capture there. Set RS_ALGEBRA_BACKEND=maude for a binary built with
-# --no-default-features, or to compare such output with a capture. Exported, so that the per-file
+# (native)" where Maude's names its version; every normalizer below blanks
+# that line (maude_version_line.sed), so the comparisons with Haskell
+# captures and the committed reference hashes hold on every backend. Set
+# RS_ALGEBRA_BACKEND=maude for a binary built with --no-default-features. Exported, so that the per-file
 # workers the gates fork read the same value.
 RS_ALGEBRA_BACKEND="${RS_ALGEBRA_BACKEND:-native}"
 export RS_ALGEBRA_BACKEND
@@ -51,14 +54,17 @@ oom_prologue() {
 
 # --- environment-line strip policies -----------------------------------------
 # Three DELIBERATELY different treatments of the volatile prover lines
-# (Git revision / Compiled at / processing time / analyzed). Never unify them:
+# (Git revision / Compiled at / processing time / analyzed). Never unify them.
+# All three blank the header's "Maude version" line the same way, by the one
+# rule in maude_version_line.sed (see blank_maude_version below):
 #
 # strip_env — the GATE policy: drop volatile fields in the generated build
 #   stamp and run summary. Stripping
 #   `analyzed:` on both sides means the content-keyed caches need no
 #   path rewrite when a hit comes from another checkout.
 strip_env() {
-    awk -v slice=normalized -f "$GATE_COMMON_DIR/load_output.awk"
+    awk -v slice=normalized -f "$GATE_COMMON_DIR/load_output.awk" \
+        | sed -E -f "$GATE_COMMON_DIR/maude_version_line.sed"
 }
 # strip_env_lines <file> — the TRIAGE policy: delete only the three lines no
 #   run can reproduce, KEEPING `analyzed:` visible so the stricter triage
@@ -66,7 +72,8 @@ strip_env() {
 #   line the gates ignore. Their caches rewrite the cached `analyzed:` path
 #   to the current invocation's instead.
 strip_env_lines() {
-    grep -v -e '^Git revision:' -e '^Compiled at:' -e '^[[:space:]]*processing time:' "$1"
+    grep -v -e '^Git revision:' -e '^Compiled at:' -e '^[[:space:]]*processing time:' "$1" \
+        | sed -E -f "$GATE_COMMON_DIR/maude_version_line.sed"
 }
 # norm — the SWEEP policy: BLANK the four lines to placeholders on stdin.
 #   A blanked line still pins that the line was printed and where, which is
@@ -74,7 +81,15 @@ strip_env_lines() {
 #   difference between "no evidence" and "weak evidence").
 norm() {
     sed -e 's/^Git revision:.*/GITREV/' -e 's/^Compiled at:.*/COMPILED/' \
-        -e 's/^[[:space:]]*analyzed:.*/ANALYZED/' -e 's/^[[:space:]]*processing time:.*/PTIME/'
+        -e 's/^[[:space:]]*analyzed:.*/ANALYZED/' -e 's/^[[:space:]]*processing time:.*/PTIME/' \
+        | sed -E -f "$GATE_COMMON_DIR/maude_version_line.sed"
+}
+# blank_maude_version — the one rule all three policies above share
+#   (maude_version_line.sed): blank the theory header's "Maude version" line,
+#   in which native and proved-only differ from the Maude backend and the
+#   oracle. For text stored before that rule, such as a committed capture.
+blank_maude_version() {
+    sed -E -f "$GATE_COMMON_DIR/maude_version_line.sed"
 }
 
 # --- theory-load slices --------------------------------------------------------
@@ -725,8 +740,9 @@ input_scope_fingerprint() {
 #   produced by a different oracle binary are all a MISS. KEY FORMAT (shared by
 #   corpus_file_diff.sh, wf_gate.sh, pretty_gate.sh and triage_diff_vs_hs.sh):
 #     <sha256(canonical theory/include/oracle/flags identity)>
-#                     __e<first 12 hex of EXEC_FP>__b<first 12 hex of HS_FP>__out2
-#   out2 confines normalization to the generated trailer and summary.
+#                     __e<first 12 hex of EXEC_FP>__b<first 12 hex of HS_FP>__out3
+#   out2 confined normalization to the generated trailer and summary; out3
+#   also blanks the header's "Maude version" line (maude_version_line.sed).
 ckey() {
     local h fl
     [ -n "${EXEC_FP_SALT:-}" ] || {
@@ -735,7 +751,7 @@ ckey() {
     }
     fl=$(flags_for "$1")
     h=$(input_content_key "$2" "$fl") || return 1
-    printf '%s__e%s__b%s__out2' "$h" "$EXEC_FP_SALT" "$HS_FP_SALT"
+    printf '%s__e%s__b%s__out3' "$h" "$EXEC_FP_SALT" "$HS_FP_SALT"
 }
 
 # --- gate file list ----------------------------------------------------------
