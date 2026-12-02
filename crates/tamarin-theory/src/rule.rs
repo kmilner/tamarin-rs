@@ -886,7 +886,7 @@ pub fn equal_rule_up_to_renaming_ignoring_names(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -950,7 +950,7 @@ pub fn equal_rule_up_to_renaming(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     Ok(r1.info == r2.info && equal_rule_up_to_renaming_ignoring_names(maude, r1, r2)?)
 }
 
@@ -968,7 +968,7 @@ pub fn equal_duplicate_rule_up_to_renaming(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     let r2_apart = tamarin_term::lterm::rename_avoiding(r2.clone(), r1);
     equal_rule_up_to_renaming_ignoring_names(maude, r1, &r2_apart)
 }
@@ -999,7 +999,7 @@ pub fn equal_subset_rule_up_to_renaming(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -1050,7 +1050,7 @@ pub fn equal_subset_rule_up_to_renaming(
 // `unifyLNFactEqs`, `unifiableLNFacts`.
 // =============================================================================
 
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 
 /// The term equations of fact equations, or `None` when a pair differs in tag
@@ -1078,7 +1078,7 @@ fn fact_term_eqs<'a>(
 pub fn unify_ln_fact_eqs(
     maude: &AlgebraSession,
     eqs: &[Equal<LNFact>],
-) -> Result<Vec<Vec<(LVar, LNTerm)>>, MaudeError> {
+) -> Result<Vec<Vec<(LVar, LNTerm)>>, AlgebraError> {
     match fact_term_eqs(eqs.iter().map(|e| (&e.lhs, &e.rhs))) {
         None => Ok(Vec::new()),
         Some(term_eqs) if term_eqs.is_empty() => Ok(vec![Vec::new()]),
@@ -1090,7 +1090,7 @@ pub fn unify_ln_fact_eqs(
 fn unifiable_fact_eqs(
     maude: &AlgebraSession,
     term_eqs: Option<Vec<Equal<LNTerm>>>,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     match term_eqs {
         None => Ok(false),
         Some(eqs) if eqs.is_empty() => Ok(true),
@@ -1104,7 +1104,7 @@ pub fn unifiable_ln_facts(
     maude: &AlgebraSession,
     f1: &LNFact,
     f2: &LNFact,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     unifiable_fact_eqs(maude, fact_term_eqs([(f1, f2)]))
 }
 
@@ -1114,7 +1114,7 @@ pub fn unifiable_rule_ac_insts(
     maude: &AlgebraSession,
     r1: &RuleACInst,
     r2: &RuleACInst,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     if r1 == r2 {
         return Ok(true);
     }

@@ -69,7 +69,7 @@ pub(crate) mod imp {
     use tamarin_term::lterm::{
         fresh_term, pub_term, sort_compare, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar, NameTag,
     };
-    use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+    use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
     use tamarin_term::maude_sig::{
         asym_enc_maude_sig, hash_maude_sig, pair_maude_sig, signature_maude_sig, sym_enc_maude_sig,
         MaudeSig,
@@ -2137,7 +2137,7 @@ pub(crate) mod imp {
             &mut self,
             si: usize,
             q: &str,
-            f: impl FnOnce(&AlgebraSession) -> Result<T, MaudeError>,
+            f: impl FnOnce(&AlgebraSession) -> Result<T, AlgebraError>,
         ) -> (Result<T, String>, u64) {
             if self.maude_only {
                 return (Err("skipped (--maude-only)".into()), 0);
@@ -2184,7 +2184,7 @@ pub(crate) mod imp {
             &mut self,
             si: usize,
             q: &str,
-            f: impl FnOnce(&AlgebraSession) -> Result<T, MaudeError>,
+            f: impl FnOnce(&AlgebraSession) -> Result<T, AlgebraError>,
         ) -> (Result<T, String>, u64) {
             self.ensure(si);
             wd_set(2, q, None);

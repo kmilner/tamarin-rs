@@ -78,7 +78,7 @@ fn packed_shape_clashes_preserve_the_full_query_for_both_operations() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::lean_unification::test_support::{match_modulo_attributes, unify_modulo_attributes};
     use crate::lean_unification::Outcome;
-    use crate::maude_proc::MaudeError;
+    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::pair_maude_sig;
     use crate::term::f_app_list as pack;
 
@@ -148,13 +148,13 @@ fn packed_shape_clashes_preserve_the_full_query_for_both_operations() {
             let h = native(reference);
             assert!(matches!(
                 h.unify(&rows),
-                Err(MaudeError::UnsupportedOperation(_))
+                Err(AlgebraError::UnsupportedOperation(_))
             ));
             assert!(h.check_backend_status().is_err());
             let h = native(reference);
             assert!(matches!(
                 h.match_eqs(&rows),
-                Err(MaudeError::UnsupportedOperation(_))
+                Err(AlgebraError::UnsupportedOperation(_))
             ));
             assert!(h.check_backend_status().is_err());
         }
@@ -523,7 +523,7 @@ fn ground_equality_does_not_apply_xor_cancellation_equations() {
 
 #[test]
 fn undeclared_symbols_and_natural_literals_are_errors_on_both_backends() {
-    use crate::maude_proc::MaudeError;
+    use crate::maude_proc::AlgebraError;
     let Some(path) = require_maude_path() else {
         return;
     };
@@ -547,7 +547,7 @@ fn undeclared_symbols_and_natural_literals_are_errors_on_both_backends() {
         let native = native_session(sig);
         assert!(matches!(
             native.unify(&undeclared),
-            Err(MaudeError::UnsupportedOperation(_))
+            Err(AlgebraError::UnsupportedOperation(_))
         ));
         assert!(native.check_backend_status().is_err());
         assert_eq!(native.provenance().total(Command::Unify), 0);
@@ -2961,7 +2961,7 @@ fn orbit_identity_preserves_correlations_with_a_free_alias_row() {
 #[test]
 fn undeclared_or_malformed_reflexive_rows_are_unsupported_on_native() {
     use crate::builtin::{hash, pair};
-    use crate::maude_proc::MaudeError;
+    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::pair_maude_sig;
     // The reflexive roots do not excuse the terms from validation.
     let atom = pub_term("a");
@@ -2988,7 +2988,7 @@ fn undeclared_or_malformed_reflexive_rows_are_unsupported_on_native() {
         assert!(
             matches!(
                 native.unify(&reflexive(term.clone())),
-                Err(MaudeError::UnsupportedOperation(_))
+                Err(AlgebraError::UnsupportedOperation(_))
             ),
             "{term:?}"
         );
@@ -5494,7 +5494,7 @@ fn reference_unifiability_validates_even_reflexive_roots() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::builtin::hash;
     use crate::lean_unification::{test_support::unify_modulo_attributes, Outcome};
-    use crate::maude_proc::MaudeError;
+    use crate::maude_proc::AlgebraError;
     use crate::maude_sig::MaudeSig;
 
     let sig = MaudeSig::default();
@@ -5514,7 +5514,7 @@ fn reference_unifiability_validates_even_reflexive_roots() {
         handle.set_reference(reference);
         assert!(matches!(
             handle.unifiable(&eqs),
-            Err(MaudeError::UnsupportedOperation(_))
+            Err(AlgebraError::UnsupportedOperation(_))
         ));
         assert!(handle.check_backend_status().is_err());
         assert_eq!(handle.stats().unify_count, 0);

@@ -61,7 +61,7 @@ fn cancelled<T>(call: impl FnOnce() -> T) -> (T, Duration) {
 fn a_runaway_unification_stops_when_its_request_is_cancelled() {
     let h = naturals();
     let (result, latency) = cancelled(|| h.unify(&[wide_sums()]));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("unify: returned {latency:?} after cancellation");
     // Cancellation is not a failure of the session, and nothing was stored:
@@ -92,7 +92,7 @@ fn a_runaway_unifiability_decision_stops_when_its_request_is_cancelled() {
         rhs: side(&[&x, &x, &x, &x, &z, &z, &z, &z, &z, &w]),
     };
     let (result, latency) = cancelled(|| h.unifiable(std::slice::from_ref(&eq)));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("unifiable: returned {latency:?} after cancellation");
     h.check_backend_status().unwrap();
@@ -178,7 +178,7 @@ fn a_runaway_reduction_stops_when_its_request_is_cancelled() {
     assert_eq!(h.reduce(&narrow).unwrap(), narrow);
     let wide = unselected(64);
     let (result, latency) = cancelled(|| h.reduce(&wide));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("reduce: returned {latency:?} after cancellation");
     h.check_backend_status().unwrap();
@@ -229,7 +229,7 @@ fn a_runaway_variant_listing_stops_when_its_request_is_cancelled() {
     let h = exponents();
     let query = joint_product_and_quotient();
     let (result, latency) = cancelled(|| h.variants(&query));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("variant listing: returned {latency:?} after cancellation");
     // Cancellation is not a failure of the session.
@@ -272,7 +272,7 @@ fn a_runaway_variant_search_stops_when_its_request_is_cancelled() {
     let [w, y] = ["w", "y"].map(variable);
     let query = f_app_ac(AcSym::Mult, vec![pub_term("c"), w.clone(), w, y]);
     let (result, latency) = cancelled(|| h.variants(&query));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("variant search: returned {latency:?} after cancellation");
     h.check_backend_status().unwrap();
@@ -294,7 +294,7 @@ fn a_runaway_maude_listing_stops_when_its_request_is_cancelled() {
     let [x, y, z] = ["x", "y", "z"].map(variable);
     let query = f_app_list(vec![emap(x, pmult(y, z))]);
     let (result, latency) = cancelled(|| h.variants(&query));
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     assert!(latency < PROMPT, "returned {latency:?} after the request");
     eprintln!("Maude's listing: returned {latency:?} after cancellation");
     h.check_backend_status().unwrap();
@@ -354,7 +354,7 @@ fn a_search_under_a_scope_stops_when_the_enclosing_request_is_cancelled() {
         assert!(latency < PROMPT, "returned {latency:?} after the request");
         result
     };
-    assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+    assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
     h.check_backend_status().unwrap();
     assert_eq!(h.unify(&[small_sums()]).unwrap().len(), 7);
 }
@@ -376,7 +376,7 @@ fn a_solved_case_stops_a_later_case_inside_a_search_on_the_shared_handle() {
         .install(move || {
             tamarin_utils::parallel::try_map_until(
                 vec![0, 1],
-                move |case| -> Result<usize, MaudeError> {
+                move |case| -> Result<usize, AlgebraError> {
                     if case == 1 {
                         entered.store(true, Ordering::Release);
                         return Ok(shared.unify(&[wide_sums()])?.len());
@@ -420,9 +420,9 @@ fn a_cancelled_job_does_not_fail_the_session() {
     {
         let _guard = CancellationGuard::new(Some(token));
         let result = h.unify(&[wide_sums()]);
-        assert!(matches!(result, Err(MaudeError::Cancelled)), "{result:?}");
+        assert!(matches!(result, Err(AlgebraError::Cancelled)), "{result:?}");
         // An error the same job could only absorb.
-        let lost: Result<bool, _> = Err(MaudeError::Other("lost".into()));
+        let lost: Result<bool, _> = Err(AlgebraError::Other("lost".into()));
         assert!(!h.absorb(lost, || false));
     }
     h.check_backend_status().unwrap();
@@ -459,7 +459,7 @@ fn jobs_sharing_a_handle_get_the_answers_of_a_sequential_session() {
         Vec<Vec<(LVar, LNTerm)>>,
         LNTerm,
     );
-    let ask = |h: &AlgebraSession, eq: &Equal<LNTerm>| -> Result<Answer, MaudeError> {
+    let ask = |h: &AlgebraSession, eq: &Equal<LNTerm>| -> Result<Answer, AlgebraError> {
         let eqs = std::slice::from_ref(eq);
         Ok((
             h.unify(eqs)?,
@@ -489,7 +489,7 @@ fn jobs_sharing_a_handle_get_the_answers_of_a_sequential_session() {
     let parallel = workers(4)
         .install(move || {
             tamarin_utils::parallel::try_map(jobs, move |(index, eq)| {
-                Ok::<_, MaudeError>((index, ask(&shared, &eq)?))
+                Ok::<_, AlgebraError>((index, ask(&shared, &eq)?))
             })
         })
         .unwrap();

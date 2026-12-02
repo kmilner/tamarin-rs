@@ -218,7 +218,7 @@ pub(crate) fn non_unifiable_nodes(
     rules: &crate::constraint::system::NodeRuleMap<'_>,
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     match (rules.get(i), rules.get(j)) {
         (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(maude, a, b)?),
         _ => Ok(false),

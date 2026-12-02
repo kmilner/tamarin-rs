@@ -39,7 +39,7 @@ pub const NAMED_EQUATIONS_ON_MAUDE: &str = "the equations have a name constant, 
 
 /// Errors that can arise from the Maude bridge.
 #[derive(Debug)]
-pub enum MaudeError {
+pub enum AlgebraError {
     Cancelled,
     /// The proved exports cannot complete this operation (proved-only or native).
     UnsupportedOperation(&'static str),
@@ -59,25 +59,25 @@ pub enum MaudeError {
     Other(String),
 }
 
-impl std::fmt::Display for MaudeError {
+impl std::fmt::Display for AlgebraError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MaudeError::UnsupportedOperation(op) => {
+            AlgebraError::UnsupportedOperation(op) => {
                 write!(f, "the proved algebra exports do not support {op}")
             }
-            MaudeError::NativeFailure { backend, reason } => {
+            AlgebraError::NativeFailure { backend, reason } => {
                 write!(f, "{} algebra backend failed: {reason}", backend.name())
             }
-            MaudeError::Cancelled => f.write_str("request cancelled"),
-            MaudeError::Io(e) => write!(f, "io error: {}", e),
-            MaudeError::Spawn(s) => write!(f, "spawn error: {}", s),
-            MaudeError::Parse(e) => write!(f, "parse error: {}", e),
-            MaudeError::Other(s) => write!(f, "{}", s),
+            AlgebraError::Cancelled => f.write_str("request cancelled"),
+            AlgebraError::Io(e) => write!(f, "io error: {}", e),
+            AlgebraError::Spawn(s) => write!(f, "spawn error: {}", s),
+            AlgebraError::Parse(e) => write!(f, "parse error: {}", e),
+            AlgebraError::Other(s) => write!(f, "{}", s),
         }
     }
 }
-impl std::error::Error for MaudeError {}
-impl MaudeError {
+impl std::error::Error for AlgebraError {}
+impl AlgebraError {
     /// Whether this is a failure of an in-process backend (native or
     /// proved-only), whose message says so, rather than one of the Maude
     /// subprocess or of a request to it. Callers that report the error
@@ -85,23 +85,23 @@ impl MaudeError {
     pub fn in_process(&self) -> bool {
         matches!(
             self,
-            MaudeError::UnsupportedOperation(_) | MaudeError::NativeFailure { .. }
+            AlgebraError::UnsupportedOperation(_) | AlgebraError::NativeFailure { .. }
         )
     }
 }
-impl From<cancellation::Cancelled> for MaudeError {
+impl From<cancellation::Cancelled> for AlgebraError {
     fn from(_: cancellation::Cancelled) -> Self {
         Self::Cancelled
     }
 }
-impl From<std::io::Error> for MaudeError {
+impl From<std::io::Error> for AlgebraError {
     fn from(e: std::io::Error) -> Self {
-        MaudeError::Io(e)
+        AlgebraError::Io(e)
     }
 }
-impl From<maude_parse::ParseError> for MaudeError {
+impl From<maude_parse::ParseError> for AlgebraError {
     fn from(e: maude_parse::ParseError) -> Self {
-        MaudeError::Parse(e)
+        AlgebraError::Parse(e)
     }
 }
 
@@ -655,9 +655,9 @@ impl SharedMaudeCaches {
     ///
     /// A job whose request is already cancelled records nothing and gets a
     /// cancellation: its result is discarded at the job boundary.
-    fn fail(self: &Arc<Self>, failure: impl FnOnce() -> NativeFailure) -> MaudeError {
+    fn fail(self: &Arc<Self>, failure: impl FnOnce() -> NativeFailure) -> AlgebraError {
         if cancellation::check().is_err() {
-            return MaudeError::Cancelled;
+            return AlgebraError::Cancelled;
         }
         if let Some(latched) = self.native_failure.get() {
             return latched.error();
@@ -810,10 +810,10 @@ impl cancellation::JobFailure for JobFailure {
     }
 }
 
-fn job_failure_error(failure: &cancellation::Failure) -> MaudeError {
+fn job_failure_error(failure: &cancellation::Failure) -> AlgebraError {
     match failure.as_any().downcast_ref::<JobFailure>() {
         Some(held) => held.failure.error(),
-        None => MaudeError::Other("a parallel job failed".into()),
+        None => AlgebraError::Other("a parallel job failed".into()),
     }
 }
 
@@ -821,7 +821,7 @@ fn job_failure_error(failure: &cancellation::Failure) -> MaudeError {
 /// has run into a backend failure. Such a job may have continued with a
 /// placeholder, so its result is the failure and nothing else. A job ends
 /// with this check where it cannot reach [`AlgebraSession::check_backend_status`].
-pub fn job_status() -> Result<(), MaudeError> {
+pub fn job_status() -> Result<(), AlgebraError> {
     match cancellation::job_failure() {
         Some(failure) => Err(job_failure_error(&failure)),
         None => Ok(()),
@@ -1608,8 +1608,8 @@ pub fn is_variant_failure(message: &str) -> bool {
 
 /// Whether `result` is the error above.
 #[cfg(all(test, feature = "lean-unification"))]
-pub(crate) fn unsupported_variants<T>(result: &Result<T, MaudeError>) -> bool {
-    matches!(result, Err(MaudeError::NativeFailure { reason, .. }) if reason.starts_with(VARIANTS_UNSUPPORTED))
+pub(crate) fn unsupported_variants<T>(result: &Result<T, AlgebraError>) -> bool {
+    matches!(result, Err(AlgebraError::NativeFailure { reason, .. }) if reason.starts_with(VARIANTS_UNSUPPORTED))
 }
 
 /// The work bound of one call of the unify check on proved-only
@@ -1632,7 +1632,7 @@ const MAUDE_PORT_FUEL: u64 = 1 << 20;
 
 #[cfg(feature = "lean-unification")]
 impl Reference {
-    fn from_env() -> Result<Self, MaudeError> {
+    fn from_env() -> Result<Self, AlgebraError> {
         let mut selected = Self::default();
         if let Some(value) = std::env::var_os("TAM_RS_NATIVE_REFERENCE") {
             let value = value.to_string_lossy();
@@ -1651,7 +1651,7 @@ impl Reference {
                         "reduce" => selected.reduce = true,
                         "unify" => selected.unify = true,
                         _ => {
-                            return Err(MaudeError::Other(format!(
+                            return Err(AlgebraError::Other(format!(
                                 "TAM_RS_NATIVE_REFERENCE: unknown operation {operation:?}"
                             )));
                         }
@@ -1662,7 +1662,7 @@ impl Reference {
         if let Some(value) = std::env::var_os(VARIANT_CHECK_WORK) {
             let value = value.to_string_lossy();
             selected.variant_check_work = value.parse().map_err(|_| {
-                MaudeError::Other(format!(
+                AlgebraError::Other(format!(
                     "{VARIANT_CHECK_WORK}: expected a number of positions, got {value:?}"
                 ))
             })?;
@@ -1670,7 +1670,7 @@ impl Reference {
         if let Some(value) = std::env::var_os(VARIANT_CHECK_SEARCH) {
             let value = value.to_string_lossy();
             selected.variant_check_search = value.parse().map_err(|_| {
-                MaudeError::Other(format!(
+                AlgebraError::Other(format!(
                     "{VARIANT_CHECK_SEARCH}: expected a number of search steps, got {value:?}"
                 ))
             })?;
@@ -1678,7 +1678,7 @@ impl Reference {
         if let Some(value) = std::env::var_os(MAUDE_VARIANTS_WORK) {
             let value = value.to_string_lossy();
             selected.maude_variants_work = value.parse().map_err(|_| {
-                MaudeError::Other(format!(
+                AlgebraError::Other(format!(
                     "{MAUDE_VARIANTS_WORK}: expected a number of search steps, got {value:?}"
                 ))
             })?;
@@ -1689,7 +1689,7 @@ impl Reference {
                 Ok(0) => MAUDE_PORT_FUEL,
                 Ok(fuel) => fuel,
                 Err(_) => {
-                    return Err(MaudeError::Other(format!(
+                    return Err(AlgebraError::Other(format!(
                         "{MAUDE_VARIANTS_FUEL}: expected a number of layers, got {value:?}"
                     )))
                 }
@@ -1698,7 +1698,7 @@ impl Reference {
         if let Some(value) = std::env::var_os(SEARCH_WORK) {
             let value = value.to_string_lossy();
             selected.search_work = value.parse().map_err(|_| {
-                MaudeError::Other(format!(
+                AlgebraError::Other(format!(
                     "{SEARCH_WORK}: expected a number of search steps, got {value:?}"
                 ))
             })?;
@@ -1737,11 +1737,11 @@ fn native_runtime_error(
     caches: &Arc<SharedMaudeCaches>,
     backend: AlgebraBackend,
     error: crate::lean_unification::Error,
-) -> MaudeError {
+) -> AlgebraError {
     if error == crate::lean_unification::Error::Cancelled || cancellation::check().is_err() {
-        MaudeError::Cancelled
+        AlgebraError::Cancelled
     } else if PROPOSING.get() != 0 {
-        MaudeError::NativeFailure {
+        AlgebraError::NativeFailure {
             backend,
             reason: error.to_string(),
         }
@@ -1782,25 +1782,25 @@ fn proposing<T>(work: impl FnOnce() -> T) -> T {
 }
 
 impl NativeFailure {
-    fn error(&self) -> MaudeError {
+    fn error(&self) -> AlgebraError {
         match self {
-            Self::Unsupported(operation) => MaudeError::UnsupportedOperation(operation),
+            Self::Unsupported(operation) => AlgebraError::UnsupportedOperation(operation),
             #[cfg(feature = "lean-unification")]
-            Self::Runtime { backend, reason } => MaudeError::NativeFailure {
+            Self::Runtime { backend, reason } => AlgebraError::NativeFailure {
                 backend: *backend,
                 reason: reason.clone(),
             },
             Self::Absorbed {
                 in_process: Some(backend),
                 reason,
-            } => MaudeError::NativeFailure {
+            } => AlgebraError::NativeFailure {
                 backend: *backend,
                 reason: reason.clone(),
             },
             Self::Absorbed {
                 in_process: None,
                 reason,
-            } => MaudeError::Other(format!("algebra backend failed: {reason}")),
+            } => AlgebraError::Other(format!("algebra backend failed: {reason}")),
         }
     }
 }
@@ -1843,11 +1843,11 @@ fn maude_io_trace_config() -> &'static (bool, bool, String) {
 }
 
 impl MaudeProcessInner {
-    fn unsupported_native_operation(&self, operation: &'static str) -> MaudeError {
+    fn unsupported_native_operation(&self, operation: &'static str) -> AlgebraError {
         self.caches.fail(|| NativeFailure::Unsupported(operation))
     }
 
-    fn require_maude(&self, operation: &'static str) -> Result<(), MaudeError> {
+    fn require_maude(&self, operation: &'static str) -> Result<(), AlgebraError> {
         if !self.backend.uses_maude() {
             return Err(self.unsupported_native_operation(operation));
         }
@@ -1856,8 +1856,8 @@ impl MaudeProcessInner {
 
     fn with_cancellation<T>(
         &mut self,
-        work: impl FnOnce(&mut Self) -> Result<T, MaudeError>,
-    ) -> Result<T, MaudeError> {
+        work: impl FnOnce(&mut Self) -> Result<T, AlgebraError>,
+    ) -> Result<T, AlgebraError> {
         cancellation::check()?;
         let child = self.child.clone();
         let _registration = cancellation::current().map(|token| {
@@ -1885,14 +1885,14 @@ impl MaudeProcessInner {
         result
     }
 
-    fn initialize(&mut self) -> Result<(), MaudeError> {
+    fn initialize(&mut self) -> Result<(), AlgebraError> {
         self.require_maude("Maude initialization")?;
         {
             let mut reaper = self.child.lock().unwrap();
             cancellation::check()?;
             if reaper.child.is_none() {
                 if !reaper.restart {
-                    return Err(MaudeError::Other("Maude exited unexpectedly".into()));
+                    return Err(AlgebraError::Other("Maude exited unexpectedly".into()));
                 }
                 let (stdin, stdout, child) = spawn_maude(&self.maude_path)?;
                 self.stdin = Some(stdin);
@@ -1943,7 +1943,7 @@ impl MaudeProcessInner {
     }
 
     /// Complete an optional worker's admission while it owns the transport.
-    fn prepare_worker(&mut self) -> Result<(), MaudeError> {
+    fn prepare_worker(&mut self) -> Result<(), AlgebraError> {
         let running = self.child.lock().unwrap().is_running();
         let replace = match running {
             Ok(running) => !running,
@@ -1959,7 +1959,7 @@ impl MaudeProcessInner {
         self.initialize()
     }
 
-    fn execute(&mut self, cmd: &[u8], variable_bound: u64) -> Result<Vec<u8>, MaudeError> {
+    fn execute(&mut self, cmd: &[u8], variable_bound: u64) -> Result<Vec<u8>, AlgebraError> {
         self.require_maude("Maude execution")?;
         self.with_cancellation(|inner| {
             inner.initialize()?;
@@ -1982,7 +1982,7 @@ impl MaudeProcessInner {
     /// Equation variable names are already interned by module loading, before
     /// any fresh names. Positions relative to subsequently introduced input
     /// names need not be fixed; the order within each family does.
-    fn ensure_variable_names(&mut self, required: u64) -> Result<(), MaudeError> {
+    fn ensure_variable_names(&mut self, required: u64) -> Result<(), AlgebraError> {
         if required <= self.ordered_variables {
             return Ok(());
         }
@@ -1994,17 +1994,17 @@ impl MaudeProcessInner {
         Ok(())
     }
 
-    fn write_line(&mut self, line: &[u8]) -> Result<(), MaudeError> {
+    fn write_line(&mut self, line: &[u8]) -> Result<(), AlgebraError> {
         let stdin = self
             .stdin
             .as_mut()
-            .ok_or_else(|| MaudeError::Other("missing Maude stdin".into()))?;
+            .ok_or_else(|| AlgebraError::Other("missing Maude stdin".into()))?;
         stdin.write_all(line)?;
         stdin.flush()?;
         Ok(())
     }
 
-    fn read_until_prompt(&mut self) -> Result<Vec<u8>, MaudeError> {
+    fn read_until_prompt(&mut self) -> Result<Vec<u8>, AlgebraError> {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         loop {
@@ -2019,10 +2019,10 @@ impl MaudeProcessInner {
             let n = self
                 .stdout
                 .as_mut()
-                .ok_or_else(|| MaudeError::Other("missing Maude stdout".into()))?
+                .ok_or_else(|| AlgebraError::Other("missing Maude stdout".into()))?
                 .read(&mut tmp)?;
             if n == 0 {
-                return Err(MaudeError::Other("Maude exited unexpectedly".into()));
+                return Err(AlgebraError::Other("Maude exited unexpectedly".into()));
             }
             buf.extend_from_slice(&tmp[..n]);
             if let Some(rel) = find_subseq(&buf[start..], PROMPT) {
@@ -2034,7 +2034,7 @@ impl MaudeProcessInner {
         }
     }
 
-    fn execute_raw(&mut self, cmd: &[u8]) -> Result<Vec<u8>, MaudeError> {
+    fn execute_raw(&mut self, cmd: &[u8]) -> Result<Vec<u8>, AlgebraError> {
         // `TAM_DBG_MAUDE_IO=1` — truncated trace (200 chars).
         // `TAM_DBG_MAUDE_IO=full` — full command + response.
         // `TAM_DBG_MAUDE_IO_FILTER=unify` — only dump unify calls
@@ -2083,7 +2083,7 @@ impl MaudeProcessInner {
     }
 }
 
-fn spawn_maude(maude_path: &str) -> Result<(ChildStdin, ChildStdout, Child), MaudeError> {
+fn spawn_maude(maude_path: &str) -> Result<(ChildStdin, ChildStdout, Child), AlgebraError> {
     let mut command = Command::new(maude_path);
     tamarin_utils::process::isolate_process_group(&mut command);
     let mut child = command
@@ -2098,7 +2098,7 @@ fn spawn_maude(maude_path: &str) -> Result<(ChildStdin, ChildStdout, Child), Mau
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| MaudeError::Spawn(format!("{maude_path}: {e}")))?;
+        .map_err(|e| AlgebraError::Spawn(format!("{maude_path}: {e}")))?;
     Ok((
         child.stdin.take().expect("piped stdin"),
         child.stdout.take().expect("piped stdout"),
@@ -2178,7 +2178,7 @@ fn name_order_command(start: u64, end: u64) -> String {
     cmd
 }
 
-fn check_name_registration(reply: &[u8]) -> Result<(), MaudeError> {
+fn check_name_registration(reply: &[u8]) -> Result<(), AlgebraError> {
     // Maude reports rejected commands without failing the pipe exchange.
     // Never publish a watermark unless it actually parsed the term.
     if reply.starts_with(b"TOP: cons(")
@@ -2187,7 +2187,7 @@ fn check_name_registration(reply: &[u8]) -> Result<(), MaudeError> {
     {
         Ok(())
     } else {
-        Err(MaudeError::Other(format!(
+        Err(AlgebraError::Other(format!(
             "Maude rejected variable name registration: {}",
             String::from_utf8_lossy(reply)
         )))
@@ -2273,7 +2273,7 @@ impl AlgebraSession {
     /// with a fresh private cache set (see [`Self::start_with_caches`]).
     /// The entry point for standalone handles — one-shot commands, tests,
     /// per-request server handles — that share memo results with nobody.
-    pub fn start(maude_path: &str, sig: MaudeSig) -> Result<Self, MaudeError> {
+    pub fn start(maude_path: &str, sig: MaudeSig) -> Result<Self, AlgebraError> {
         Self::start_with_caches(maude_path, sig, Arc::new(SharedMaudeCaches::default()))
     }
 
@@ -2288,7 +2288,7 @@ impl AlgebraSession {
         maude_path: &str,
         sig: MaudeSig,
         caches: Arc<SharedMaudeCaches>,
-    ) -> Result<Self, MaudeError> {
+    ) -> Result<Self, AlgebraError> {
         Self::start_with_backend_and_caches(maude_path, sig, AlgebraBackend::Maude, caches)
     }
 
@@ -2296,7 +2296,7 @@ impl AlgebraSession {
         maude_path: &str,
         sig: MaudeSig,
         backend: AlgebraBackend,
-    ) -> Result<Self, MaudeError> {
+    ) -> Result<Self, AlgebraError> {
         Self::start_with_backend_and_caches(
             maude_path,
             sig,
@@ -2315,7 +2315,7 @@ impl AlgebraSession {
         sig: MaudeSig,
         backend: AlgebraBackend,
         caches: Arc<SharedMaudeCaches>,
-    ) -> Result<Self, MaudeError> {
+    ) -> Result<Self, AlgebraError> {
         #[cfg_attr(not(feature = "lean-unification"), allow(unused_mut))]
         let mut session = Self::start_with_backend_and_caches(maude_path, sig, backend, caches)?;
         #[cfg(feature = "lean-unification")]
@@ -2333,15 +2333,15 @@ impl AlgebraSession {
         sig: MaudeSig,
         backend: AlgebraBackend,
         caches: Arc<SharedMaudeCaches>,
-    ) -> Result<Self, MaudeError> {
-        backend.validate().map_err(MaudeError::Other)?;
+    ) -> Result<Self, AlgebraError> {
+        backend.validate().map_err(AlgebraError::Other)?;
         // The Maude backend numbers a name constant anew in the module text
         // and in every request, so one name of the equations would reach
         // Maude as several constants: a reply that has it cannot be read back,
         // and a reduction can give a wrong normal form. The in-process
         // backends give it one atom.
         if backend.uses_maude() && !crate::maude_types::equation_names(&sig).is_empty() {
-            return Err(MaudeError::Other(NAMED_EQUATIONS_ON_MAUDE.to_owned()));
+            return Err(AlgebraError::Other(NAMED_EQUATIONS_ON_MAUDE.to_owned()));
         }
         caches.backend.get_or_init(|| backend);
         let sig = Arc::new(sig);
@@ -2600,7 +2600,7 @@ impl AlgebraSession {
     /// parallel job this thread is running or of a job around it. Both hold
     /// native runtime failures and errors recorded by
     /// [`Self::record_failure`].
-    pub fn check_backend_status(&self) -> Result<(), MaudeError> {
+    pub fn check_backend_status(&self) -> Result<(), AlgebraError> {
         match self.caches.native_failure.get() {
             Some(failure) => Err(failure.error()),
             None => job_status(),
@@ -2632,14 +2632,14 @@ impl AlgebraSession {
     /// Cancellation is not a failure and is not recorded. The cancelled
     /// request's token stays cancelled, so the job boundary discards whatever
     /// was computed from the placeholder.
-    pub fn record_failure(&self, error: &MaudeError) {
-        if matches!(error, MaudeError::Cancelled) {
+    pub fn record_failure(&self, error: &AlgebraError) {
+        if matches!(error, AlgebraError::Cancelled) {
             return;
         }
         // An in-process failure keeps its backend and reason, so that the
         // latched error reads like the one absorbed.
         let (in_process, reason) = match error {
-            MaudeError::NativeFailure { backend, reason } => (Some(*backend), reason.clone()),
+            AlgebraError::NativeFailure { backend, reason } => (Some(*backend), reason.clone()),
             error if !self.backend.uses_maude() => (Some(self.backend), error.to_string()),
             error => (None, error.to_string()),
         };
@@ -2649,7 +2649,7 @@ impl AlgebraSession {
 
     /// The value of `result`, or `placeholder` after latching its error with
     /// [`Self::record_failure`]. Only for callers without an error channel.
-    pub fn absorb<T>(&self, result: Result<T, MaudeError>, placeholder: impl FnOnce() -> T) -> T {
+    pub fn absorb<T>(&self, result: Result<T, AlgebraError>, placeholder: impl FnOnce() -> T) -> T {
         match result {
             Ok(value) => value,
             Err(error) => {
@@ -2689,12 +2689,12 @@ impl AlgebraSession {
 
     /// Latch that this native or proved-only session was asked for something
     /// it cannot answer, and return the session's failure.
-    fn unsupported_native_operation(&self, operation: &'static str) -> MaudeError {
+    fn unsupported_native_operation(&self, operation: &'static str) -> AlgebraError {
         self.caches.fail(|| NativeFailure::Unsupported(operation))
     }
 
     /// Fail a native or proved-only session that reaches a Maude exchange.
-    fn require_maude(&self, operation: &'static str) -> Result<(), MaudeError> {
+    fn require_maude(&self, operation: &'static str) -> Result<(), AlgebraError> {
         if !self.backend.uses_maude() {
             return Err(self.unsupported_native_operation(operation));
         }
@@ -2759,7 +2759,7 @@ impl AlgebraSession {
         variable_bound: u64,
         asked: Asked,
         bump: impl FnOnce(&mut MaudeStats),
-    ) -> Result<Vec<u8>, MaudeError> {
+    ) -> Result<Vec<u8>, AlgebraError> {
         self.require_maude("Maude execution")?;
         cancellation::check()?;
         let cached = || self.caches.reply.lock().unwrap().get(cmd).cloned();
@@ -2816,7 +2816,7 @@ impl AlgebraSession {
     /// repeatedly for the same subterms.  Cache locks are scoped to the
     /// single `get` / `insert` statement and never held across the IPC
     /// wait (lock-order invariant on `SharedMaudeCaches`).
-    pub fn reduce(&self, t: &LNTerm) -> Result<LNTerm, MaudeError> {
+    pub fn reduce(&self, t: &LNTerm) -> Result<LNTerm, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
         #[cfg(feature = "lean-unification")]
@@ -2979,7 +2979,7 @@ impl AlgebraSession {
     ///
     /// No Rust shortcut answers first, not even for a variable. Verdicts are
     /// memoised per term for the session.
-    pub fn is_normal_form(&self, t: &LNTerm) -> Result<bool, MaudeError> {
+    pub fn is_normal_form(&self, t: &LNTerm) -> Result<bool, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
         let stats = &self.caches.stats;
@@ -3008,7 +3008,7 @@ impl AlgebraSession {
 
     /// [`Self::is_normal_form`] without the memo.
     #[cfg(feature = "lean-unification")]
-    fn proved_normal_form(&self, t: &LNTerm) -> Result<bool, MaudeError> {
+    fn proved_normal_form(&self, t: &LNTerm) -> Result<bool, AlgebraError> {
         use crate::lean_unification::Normality;
         let canonical = self.canonical_command_term(t, "normalization")?;
         let sent = canonical.as_ref().unwrap_or(t);
@@ -3039,7 +3039,7 @@ impl AlgebraSession {
     }
 
     #[cfg(not(feature = "lean-unification"))]
-    fn proved_normal_form(&self, _: &LNTerm) -> Result<bool, MaudeError> {
+    fn proved_normal_form(&self, _: &LNTerm) -> Result<bool, AlgebraError> {
         Err(self.unsupported_native_operation("normalization"))
     }
 
@@ -3048,7 +3048,7 @@ impl AlgebraSession {
     #[cfg(feature = "lean-unification")]
     fn reduction_table(
         &self,
-    ) -> Result<Option<Arc<crate::lean_unification::ReductionTable>>, MaudeError> {
+    ) -> Result<Option<Arc<crate::lean_unification::ReductionTable>>, AlgebraError> {
         let mut slot = self.caches.reduction_table.lock().unwrap();
         match &*slot {
             Some(table) => Ok(table.clone()),
@@ -3080,7 +3080,7 @@ impl AlgebraSession {
     /// recorded as assumed; a raw session reports the uncertified table
     /// instead.
     #[cfg(feature = "lean-unification")]
-    fn proved_reduce(&self, t: &LNTerm) -> Result<(LNTerm, Origin), MaudeError> {
+    fn proved_reduce(&self, t: &LNTerm) -> Result<(LNTerm, Origin), AlgebraError> {
         use crate::lean_unification::Reduced;
         let Some(table) = self.reduction_table()? else {
             return Err(self.unsupported_native_operation("normalization"));
@@ -3113,7 +3113,7 @@ impl AlgebraSession {
         &self,
         query: &LNTerm,
         family: &[Vec<(crate::lterm::LVar, LNTerm)>],
-    ) -> Result<Result<(Origin, bool), crate::lean_unification::Error>, MaudeError> {
+    ) -> Result<Result<(Origin, bool), crate::lean_unification::Error>, AlgebraError> {
         use crate::lean_unification::{Error, FamilyCheck};
         let work = self.reference.variant_check_work;
         let key = (query.clone(), family.to_vec());
@@ -3187,7 +3187,7 @@ impl AlgebraSession {
     /// and is memoised via `SharedMaudeCaches::unifiable`, which is safe
     /// because the result is a context-free boolean (no witness LVars leak
     /// across calls).
-    pub fn unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, MaudeError> {
+    pub fn unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, AlgebraError> {
         self.check_backend_status()?;
         #[cfg(feature = "lean-unification")]
         if self.backend == AlgebraBackend::ProvedOnly {
@@ -3267,7 +3267,7 @@ impl AlgebraSession {
     pub fn unify(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         #[cfg(feature = "lean-unification")]
         if self.backend == AlgebraBackend::ProvedOnly {
             let answers = self.proved_unify(eqs)?;
@@ -3349,7 +3349,7 @@ impl AlgebraSession {
     pub fn certified_unify_split(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Option<UnifySplit>, MaudeError> {
+    ) -> Result<Option<UnifySplit>, AlgebraError> {
         #[cfg(feature = "lean-unification")]
         {
             self.proved_unify_split(eqs)
@@ -3363,7 +3363,10 @@ impl AlgebraSession {
 
     /// [`Self::certified_unify_split`] in a build with the proved exports.
     #[cfg(feature = "lean-unification")]
-    fn proved_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
+    fn proved_unify_split(
+        &self,
+        eqs: &[Equal<LNTerm>],
+    ) -> Result<Option<UnifySplit>, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
         let stats = &self.caches.stats.store_split;
@@ -3409,7 +3412,7 @@ impl AlgebraSession {
     /// split whose compositions are not that family member for member is
     /// checked without running the unifier again.
     #[cfg(feature = "lean-unification")]
-    fn fresh_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, MaudeError> {
+    fn fresh_unify_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<UnifySplit>, AlgebraError> {
         let stats = &self.caches.stats.store_split;
         let add = |n: &AtomicU64, since: std::time::Instant| {
             n.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -3417,8 +3420,8 @@ impl AlgebraSession {
         let started = std::time::Instant::now();
         let proposed = proposing(|| self.free_split(eqs));
         add(&stats.nanos_split, started);
-        if let Err(MaudeError::Cancelled) = proposed {
-            return Err(MaudeError::Cancelled);
+        if let Err(AlgebraError::Cancelled) = proposed {
+            return Err(AlgebraError::Cancelled);
         }
         // The proved unifier's own family: where native's family differs
         // from it, the split's compositions are that family (it is how
@@ -3447,7 +3450,7 @@ impl AlgebraSession {
         add(&stats.nanos_split, started);
         let split = match split {
             Ok(split) => split,
-            Err(MaudeError::Cancelled) => return Err(MaudeError::Cancelled),
+            Err(AlgebraError::Cancelled) => return Err(AlgebraError::Cancelled),
             // The proved family is in hand: an error of the split leaves it
             // the answer.
             Err(error) => {
@@ -3483,7 +3486,7 @@ impl AlgebraSession {
     /// ([`has_kind_sum`]), as the Maude backend does not ask it. An error is
     /// the caller's to absorb ([`Self::fresh_unify_split`]).
     #[cfg(feature = "lean-unification")]
-    fn free_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<FreeSplit>, MaudeError> {
+    fn free_split(&self, eqs: &[Equal<LNTerm>]) -> Result<Option<FreeSplit>, AlgebraError> {
         if self.reference.unify || has_kind_sum(&self.sig, eqs) {
             return Ok(None);
         }
@@ -3524,7 +3527,7 @@ impl AlgebraSession {
         whole: &crate::lean_unification::Substitutions,
         proposed: FreeSplit,
         verdict: Option<bool>,
-    ) -> Result<Option<UnifySplit>, MaudeError> {
+    ) -> Result<Option<UnifySplit>, AlgebraError> {
         let FreeSplit {
             free,
             residual,
@@ -3608,7 +3611,7 @@ impl AlgebraSession {
         composed: &crate::lean_unification::Substitutions,
         whole: &crate::lean_unification::Substitutions,
         verdict: Option<bool>,
-    ) -> Result<bool, MaudeError> {
+    ) -> Result<bool, AlgebraError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction, Error, UnifyCheck};
         let checked = match verdict {
             Some(accepted) => Ok(accepted),
@@ -3670,7 +3673,7 @@ impl AlgebraSession {
     fn proved_unify(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
+    ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
         let hash = EqsKey::hash_of(eqs, false);
@@ -3703,7 +3706,7 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
         certify: bool,
-    ) -> Result<(crate::lean_unification::Substitutions, Origin), MaudeError> {
+    ) -> Result<(crate::lean_unification::Substitutions, Origin), AlgebraError> {
         let (answers, origin, _) = self.proved_family_checking(eqs, certify, None)?;
         Ok((answers, origin))
     }
@@ -3718,7 +3721,7 @@ impl AlgebraSession {
         eqs: &[Equal<LNTerm>],
         certify: bool,
         check: Option<&crate::lean_unification::Substitutions>,
-    ) -> Result<(crate::lean_unification::Substitutions, Origin, Option<bool>), MaudeError> {
+    ) -> Result<(crate::lean_unification::Substitutions, Origin, Option<bool>), AlgebraError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction};
         let mut verdict = None;
         let provenance = &self.caches.provenance;
@@ -3840,7 +3843,7 @@ impl AlgebraSession {
         theory: &Arc<crate::lean_unification::Theory>,
         request: &[Equal<LNTerm>],
         family: &crate::lean_unification::Substitutions,
-    ) -> Result<Option<(crate::lean_unification::Unifiers, Option<bool>, bool)>, MaudeError> {
+    ) -> Result<Option<(crate::lean_unification::Unifiers, Option<bool>, bool)>, AlgebraError> {
         use crate::lean_unification::{Error, UnifyCheck};
         let Some(proposal) = crate::lean_unification::propose_unifiers(theory, request, family)
             .map_err(|e| self.lean_error(e))?
@@ -3870,7 +3873,7 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
         family: &crate::lean_unification::Unifiers,
-    ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
+    ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
         // The names the Maude backend would use are only proposed. The
         // answer is the reply read through the tables of the naming export,
         // and it keeps those names only if it is the answer that backend
@@ -3953,7 +3956,7 @@ impl AlgebraSession {
         eqs: &[Equal<LNTerm>],
         request: &[Equal<LNTerm>],
         proved: crate::lean_unification::Substitutions,
-    ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
+    ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
         use crate::lean_unification::UnifyCheck;
         let stats = &self.caches.stats.unify_check;
         let bump = |n: &AtomicU64| {
@@ -4148,10 +4151,10 @@ impl AlgebraSession {
         &self,
         theory: &Arc<crate::lean_unification::Theory>,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Option<crate::lean_unification::Substitutions>, MaudeError> {
+    ) -> Result<Option<crate::lean_unification::Substitutions>, AlgebraError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction, Error, PortReply};
         let declined = |error: Error| match error {
-            Error::Cancelled => Err(MaudeError::Cancelled),
+            Error::Cancelled => Err(AlgebraError::Cancelled),
             _ => Ok(None),
         };
         cancellation::check()?;
@@ -4182,7 +4185,7 @@ impl AlgebraSession {
             Ok(PortReply::Unifiers(msubsts)) => {
                 return match decode_unify_reply(&msubsts, &ctx, &factored) {
                     Ok(family) => Ok(Some(family)),
-                    Err(MaudeError::Cancelled) => Err(MaudeError::Cancelled),
+                    Err(AlgebraError::Cancelled) => Err(AlgebraError::Cancelled),
                     Err(_) => Ok(None),
                 };
             }
@@ -4225,7 +4228,7 @@ impl AlgebraSession {
     /// Otherwise the decision is kept, under both keys, as a decision only:
     /// [`Self::proved_unify`] reads neither store.
     #[cfg(feature = "lean-unification")]
-    fn proved_unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, MaudeError> {
+    fn proved_unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, AlgebraError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction};
         cancellation::check()?;
         let hash = EqsKey::hash_of(eqs, false);
@@ -4289,7 +4292,7 @@ impl AlgebraSession {
     }
 
     #[cfg(feature = "lean-unification")]
-    fn lean_error(&self, error: crate::lean_unification::Error) -> MaudeError {
+    fn lean_error(&self, error: crate::lean_unification::Error) -> AlgebraError {
         native_runtime_error(&self.caches, self.backend, error)
     }
 
@@ -4302,7 +4305,7 @@ impl AlgebraSession {
     fn unify_with_maude(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         self.check_backend_status()?;
         if eqs.is_empty() {
             return Ok(vec![Vec::new()]);
@@ -4347,7 +4350,7 @@ impl AlgebraSession {
         &self,
         residual: &[Equal<LNTerm>],
         factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
-    ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, MaudeError> {
+    ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, AlgebraError> {
         use crate::lean_unification::PortReply;
         cancellation::check()?;
         let stats = &self.caches.stats;
@@ -4408,7 +4411,7 @@ impl AlgebraSession {
         &self,
         residual: &[Equal<LNTerm>],
         factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         cancellation::check()?;
         let (arms, reused) = self.proved_engine_unify(residual)?;
         if reused {
@@ -4428,7 +4431,7 @@ impl AlgebraSession {
     fn proved_engine_unify(
         &self,
         residual: &[Equal<LNTerm>],
-    ) -> Result<(crate::lean_unification::Substitutions, bool), MaudeError> {
+    ) -> Result<(crate::lean_unification::Substitutions, bool), AlgebraError> {
         use crate::lean_unification::{unpack_conjunction, Conjunction};
         let unsupported = || self.unsupported_native_operation("AC/C unification");
         let Some(theory) = self.native_theory() else {
@@ -4510,7 +4513,7 @@ impl AlgebraSession {
         &self,
         maude_eqs: &[Equal<LNTerm>],
         factored_m: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         self.require_maude("AC/C unification")?;
         let mut ctx = ConvCtx::new();
         let cmd = build_conj_eqs_cmd(b"unify in MSG : ", maude_eqs, &mut ctx);
@@ -4530,7 +4533,7 @@ impl AlgebraSession {
         eqs: &[Equal<LNTerm>],
         swapped: bool,
         bindable: Bindable<'_>,
-    ) -> Result<Option<crate::lean_unification::Substitutions>, MaudeError> {
+    ) -> Result<Option<crate::lean_unification::Substitutions>, AlgebraError> {
         let _timed = Timed::new(&self.caches.stats.match_nanos);
         let eqs_hash = EqsKey::hash_of(eqs, swapped);
         let hash = bindable.hash_with(eqs_hash);
@@ -4584,7 +4587,7 @@ impl AlgebraSession {
         swapped: bool,
         bindable: Bindable<'_>,
         operation: &'static str,
-    ) -> Result<bool, MaudeError> {
+    ) -> Result<bool, AlgebraError> {
         let _timed = Timed::new(&self.caches.stats.match_nanos);
         let eqs_hash = EqsKey::hash_of(eqs, swapped);
         let hash = bindable.hash_with(eqs_hash);
@@ -4632,7 +4635,7 @@ impl AlgebraSession {
         swapped: bool,
         bindable: Bindable<'_>,
         operation: &'static str,
-    ) -> Result<crate::lean_unification::Substitutions, MaudeError> {
+    ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
         self.total_match(eqs, swapped, bindable)?
             .ok_or_else(|| self.unsupported_native_operation(operation))
     }
@@ -4666,7 +4669,7 @@ impl AlgebraSession {
     pub fn match_eqs(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         let mut answers = self.match_eqs_impl(eqs)?;
         self.order_native_alternatives(&mut answers);
         Ok(answers)
@@ -4678,7 +4681,7 @@ impl AlgebraSession {
     pub fn first_match_eqs(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Option<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Option<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         Ok(self.match_eqs_impl(eqs)?.into_iter().min())
     }
 
@@ -4696,7 +4699,7 @@ impl AlgebraSession {
     /// Native answers what the Maude backend's front end answers, and hands
     /// the match that backend would send to Maude to the proved existence
     /// export, which decides what the emptiness of Maude's reply would.
-    pub fn has_match_eqs(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, MaudeError> {
+    pub fn has_match_eqs(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, AlgebraError> {
         #[cfg(feature = "lean-unification")]
         if !self.backend.uses_maude() {
             self.check_backend_status()?;
@@ -4718,7 +4721,7 @@ impl AlgebraSession {
         &self,
         t: &LNTerm,
         operation: &'static str,
-    ) -> Result<Option<LNTerm>, MaudeError> {
+    ) -> Result<Option<LNTerm>, AlgebraError> {
         match self.command_term_is_canonical(t) {
             Some(true) => Ok(None),
             Some(false) => Ok(Some(crate::term::map_lits(t, &mut |lit| *lit))),
@@ -4778,7 +4781,7 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
         operation: &'static str,
-    ) -> Result<Option<bool>, MaudeError> {
+    ) -> Result<Option<bool>, AlgebraError> {
         let mut raw = false;
         for term in eqs.iter().flat_map(|eq| [&eq.lhs, &eq.rhs]) {
             // The Maude backend's test, which knows no declarations.
@@ -4786,7 +4789,7 @@ impl AlgebraSession {
                 // The wire encoder itself rebuilds through smart constructors.
                 // Empty or singleton AC nodes have no valid application to send.
                 self.require_maude(operation)?;
-                return Err(MaudeError::Other(
+                return Err(AlgebraError::Other(
                     "invalid operator arity in matching query".into(),
                 ));
             };
@@ -4802,7 +4805,7 @@ impl AlgebraSession {
     fn match_front_end(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, MaudeError> {
+    ) -> Result<Option<Vec<Vec<(crate::lterm::LVar, LNTerm)>>>, AlgebraError> {
         if eqs.is_empty() {
             self.caches
                 .provenance
@@ -4822,7 +4825,7 @@ impl AlgebraSession {
     fn match_eqs_impl(
         &self,
         eqs: &[Equal<LNTerm>],
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         self.check_backend_status()?;
         // Proved-only answers every match through the proved total matcher.
         // Native runs the Maude backend's front end first, and hands the
@@ -4854,7 +4857,7 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
         pattern_is_lhs: bool,
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         let mut ctx = ConvCtx::new();
         let mut pats: Vec<MTerm> = Vec::with_capacity(eqs.len());
         let mut subjs: Vec<MTerm> = Vec::with_capacity(eqs.len());
@@ -4907,7 +4910,7 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
         pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         self.check_backend_status()?;
         // Proved-only answers every match through the proved total matcher,
         // which takes the scope of bindable variables directly.
@@ -5011,7 +5014,7 @@ impl AlgebraSession {
     fn variants_as_maude(
         &self,
         t: &LNTerm,
-    ) -> Result<Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, ListingMiss>, MaudeError> {
+    ) -> Result<Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, ListingMiss>, AlgebraError> {
         cancellation::check()?;
         let stats = &self.caches.stats;
         if self.native_theory().is_none() {
@@ -5154,7 +5157,7 @@ impl AlgebraSession {
     /// command's term `mt` (of `t`) ([`Self::variants_as_maude`]), with the
     /// fuel [`MAUDE_VARIANTS_FUEL`] and the work bound [`MAUDE_VARIANTS_WORK`].
     #[cfg(feature = "lean-unification")]
-    fn listed_variants(&self, t: &LNTerm, mt: &MTerm) -> Result<MaudeVariantsMemo, MaudeError> {
+    fn listed_variants(&self, t: &LNTerm, mt: &MTerm) -> Result<MaudeVariantsMemo, AlgebraError> {
         use crate::lean_unification::VariantsReply;
         let declined = MaudeVariantsMemo {
             proved_gave_up: None,
@@ -5224,7 +5227,7 @@ impl AlgebraSession {
     /// `t`: the contract export of Maude's listings did not answer (`miss`
     /// says why).
     #[cfg(feature = "lean-unification")]
-    fn unsupported_variants(&self, t: &LNTerm, miss: ListingMiss) -> MaudeError {
+    fn unsupported_variants(&self, t: &LNTerm, miss: ListingMiss) -> AlgebraError {
         let backend = self.backend.name();
         // The Maude backend numbers the name constants of each equation of
         // its module on their own, so it is not offered for a theory with
@@ -5253,7 +5256,7 @@ impl AlgebraSession {
     pub fn variants(
         &self,
         t: &LNTerm,
-    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
         // Native and proved-only hand every request to the contract export
@@ -5318,7 +5321,7 @@ fn trace_unifiers(eqs: &[Equal<LNTerm>], answers: &[Vec<(crate::lterm::LVar, LNT
 fn decode_variants(
     msubsts: &[MSubst],
     ctx: &ConvCtx,
-) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
     convert_reply(msubsts, ctx, BackConv::VFresh)
 }
 
@@ -5455,7 +5458,7 @@ fn decode_unify_reply(
     msubsts: &[MSubst],
     ctx: &ConvCtx,
     factored: &crate::subst::Subst<crate::lterm::Name, crate::lterm::LVar>,
-) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
     // `flattenUnif (subst, substs) = map (`composeVFresh` subst) substs`.
     Ok(convert_reply(msubsts, ctx, BackConv::VFresh)?
         .into_iter()
@@ -5631,7 +5634,7 @@ fn convert_reply(
     msubsts: &[MSubst],
     ctx: &ConvCtx,
     kind: BackConv,
-) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, MaudeError> {
+) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
     use crate::vterm::Lit;
     // `avoid = maybe 0 (succ . snd) . boundsVarIdx` (LTerm.hs). At the
     // upper bound of the index space the witness allocator
@@ -5653,7 +5656,10 @@ fn convert_reply(
         for ((sort, idx), mt) in ms {
             let lv =
                 crate::maude_types::substitute_lookup_var(&ctx, *sort, *idx).ok_or_else(|| {
-                    MaudeError::Other(format!("no binding for Maude variable x{}:{:?}", idx, sort))
+                    AlgebraError::Other(format!(
+                        "no binding for Maude variable x{}:{:?}",
+                        idx, sort
+                    ))
                 })?;
             slist.push((lv, mterm_to_lnterm(mt, &mut ctx, "x", &mut next)));
         }

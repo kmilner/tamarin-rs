@@ -4,7 +4,7 @@ use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::builtin::pair;
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
@@ -82,11 +82,11 @@ fn size_refutation_requires_every_conjunct_to_be_declared_and_sorted() {
         ];
         assert!(matches!(
             handle().match_eqs(&ordinary(&eqs)),
-            Err(MaudeError::UnsupportedOperation(_))
+            Err(AlgebraError::UnsupportedOperation(_))
         ));
         assert!(matches!(
             handle().match_eqs_skolemize_both(&eqs, &vars),
-            Err(MaudeError::UnsupportedOperation(_))
+            Err(AlgebraError::UnsupportedOperation(_))
         ));
     }
     // A Node inside a declared Msg constructor gives a kind-level term.

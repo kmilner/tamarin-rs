@@ -30,7 +30,7 @@ use tamarin_utils::fresh::{after_index, FastFreshState};
 use std::cmp::Ordering;
 
 use tamarin_term::lterm::{sort_compare, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::subst::Subst;
 use tamarin_term::subst_vfresh::SubstVFresh;
 use tamarin_term::term::Term;
@@ -410,10 +410,10 @@ pub enum AddEqsError {
     Cancelled,
 }
 
-impl From<MaudeError> for AddEqsError {
-    fn from(error: MaudeError) -> Self {
+impl From<AlgebraError> for AddEqsError {
+    fn from(error: AlgebraError) -> Self {
         match error {
-            MaudeError::Cancelled => AddEqsError::Cancelled,
+            AlgebraError::Cancelled => AddEqsError::Cancelled,
             error if error.in_process() => AddEqsError::InProcess(error.to_string()),
             error => AddEqsError::Maude(error.to_string()),
         }
@@ -589,7 +589,7 @@ impl EquationStore {
     /// `simp` (EquationStore.hs): run the `simp1` passes to a fixpoint.
     /// `is_contr` is `simpMinimize`'s contradiction predicate, given the free
     /// substitution as it stood at the start of the round.
-    pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
+    pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
         mut self,
         maude: &AlgebraSession,
         fresh: &mut FastFreshState,
@@ -664,7 +664,7 @@ impl EquationStore {
     /// `simpDisjunction` (EquationStore.hs): simplify a lone disjunction,
     /// returning the factored free substitution and the residual
     /// disjunction (`None` when it simplified away).
-    pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
+    pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
         maude: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
@@ -1300,7 +1300,7 @@ fn equal_subst_up_to_renaming(
 }
 
 /// A backend failure inside `remove_permutations`, named as such.
-fn remove_permutations_error(error: tamarin_term::maude_proc::MaudeError) -> AddEqsError {
+fn remove_permutations_error(error: tamarin_term::maude_proc::AlgebraError) -> AddEqsError {
     match AddEqsError::from(error) {
         AddEqsError::Maude(message) => {
             AddEqsError::Maude(format!("remove_permutations: {message}"))

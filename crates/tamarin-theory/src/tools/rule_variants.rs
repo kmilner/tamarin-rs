@@ -8,7 +8,7 @@
 //! normalise them, then `simpDisjunction` the result.
 
 use tamarin_term::lterm::{LNTerm, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError, MaudePool};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool};
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;
@@ -146,10 +146,10 @@ impl From<crate::tools::equation_store::AddEqsError> for VariantsError {
     }
 }
 
-impl From<MaudeError> for VariantsError {
-    fn from(e: MaudeError) -> Self {
+impl From<AlgebraError> for VariantsError {
+    fn from(e: AlgebraError) -> Self {
         match e {
-            MaudeError::Cancelled => VariantsError::Cancelled,
+            AlgebraError::Cancelled => VariantsError::Cancelled,
             e if e.in_process() => VariantsError::InProcess(e.to_string()),
             e => VariantsError::Maude(e.to_string()),
         }
@@ -487,7 +487,7 @@ pub fn variants_proto_rule(
                 .to_list()
                 .into_iter()
                 .map(|(k, t)| Ok((k, maude.reduce(&t)?)))
-                .collect::<Result<_, MaudeError>>()?;
+                .collect::<Result<_, AlgebraError>>()?;
             let normalised = LNSubstVFresh::from_list(normalised_pairs);
             // removeRenamings (post-compose, HS RuleVariants.hs)
             let cleaned = normalised.remove_renamings();

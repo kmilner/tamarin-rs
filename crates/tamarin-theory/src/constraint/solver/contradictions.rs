@@ -220,7 +220,7 @@ fn nf_memoized(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     if let Some(&hit) = memo.get(t) {
         return Ok(hit);
     }
@@ -247,7 +247,7 @@ fn any_non_nf(
     irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     use tamarin_term::term::Term;
     match t {
         // Constants and bare variables are always in normal form (`go_nf`
@@ -1659,7 +1659,7 @@ impl SubstNfChecker {
         &self,
         fsubst: &crate::tools::equation_store::LNSubst,
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
-    ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+    ) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
         use tamarin_term::subst::apply_vterm;
         use tamarin_term::vterm::vars_vterm;
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node

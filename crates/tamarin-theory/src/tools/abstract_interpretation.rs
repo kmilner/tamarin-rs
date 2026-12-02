@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{avoid, rename, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::{f_app, Term};
@@ -131,7 +131,7 @@ fn refine_rule<I: Clone + PartialEq>(
     state_facts: &[&LNFact],
     ru: &Rule<I>,
     out: &mut Vec<Rule<I>>,
-) -> Result<(), MaudeError> {
+) -> Result<(), AlgebraError> {
     fn go<I: Clone + PartialEq>(
         maude: &AlgebraSession,
         state_facts: &[&LNFact],
@@ -140,7 +140,7 @@ fn refine_rule<I: Clone + PartialEq>(
         counter: FastFreshState,
         eqs: &mut Vec<Equal<LNFact>>,
         out: &mut Vec<Rule<I>>,
-    ) -> Result<(), MaudeError> {
+    ) -> Result<(), AlgebraError> {
         if prem_idx == ru.premises.len() {
             // Leaf: one unification query over the whole equation list
             // (HS `unifyFactEqs eqs`); zero premises yield the trivial
@@ -193,7 +193,7 @@ fn interpret_abstractly<I: Clone + PartialEq>(
     maude: &AlgebraSession,
     style: EvaluationStyle,
     rules: &[Rule<I>],
-) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), MaudeError> {
+) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), AlgebraError> {
     let mut st: BTreeSet<LNFact> = BTreeSet::new();
     st.insert(abs_fact(&fresh_fact(var_term(LVar::new(
         "z",
@@ -335,7 +335,7 @@ fn partial_evaluation<I: Clone + PartialEq>(
     maude: &AlgebraSession,
     style: EvaluationStyle,
     ru_es: &[Rule<I>],
-) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), MaudeError> {
+) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), AlgebraError> {
     let (final_st, final_rules, trace) = interpret_abstractly(maude, style, ru_es)?;
     let renamed = final_rules
         .into_iter()

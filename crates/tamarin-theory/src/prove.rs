@@ -50,8 +50,8 @@ impl From<crate::tools::equation_store::AddEqsError> for ProveError {
 
 /// A cancelled algebra query is a cancelled proof, never a backend failure.
 /// Call sites that name their context use [`ProveError::maude`].
-impl From<tamarin_term::maude_proc::MaudeError> for ProveError {
-    fn from(error: tamarin_term::maude_proc::MaudeError) -> Self {
+impl From<tamarin_term::maude_proc::AlgebraError> for ProveError {
+    fn from(error: tamarin_term::maude_proc::AlgebraError) -> Self {
         Self::maude("", error)
     }
 }
@@ -102,14 +102,14 @@ impl ProveError {
     /// A failed algebra call made for `context`. A cancelled call stays a
     /// cancellation instead of becoming a backend error, and a failure of an
     /// in-process backend is not reported as a Maude error.
-    pub(crate) fn maude(context: &str, error: tamarin_term::maude_proc::MaudeError) -> Self {
+    pub(crate) fn maude(context: &str, error: tamarin_term::maude_proc::AlgebraError) -> Self {
         let message = if context.is_empty() {
             error.to_string()
         } else {
             format!("{context}: {error}")
         };
         match error {
-            tamarin_term::maude_proc::MaudeError::Cancelled => ProveError::Cancelled,
+            tamarin_term::maude_proc::AlgebraError::Cancelled => ProveError::Cancelled,
             error if error.in_process() => ProveError::InProcess(message),
             _ => ProveError::Maude(message),
         }

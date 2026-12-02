@@ -283,7 +283,7 @@ pub(crate) fn add_auto_sources_lemma(
     maude: &AlgebraSession,
     rules: &[OpenProtoRule],
     chains: &[((NodeConc, NodePrem), System)],
-) -> Result<AutoSourcesResult, tamarin_term::maude_proc::MaudeError> {
+) -> Result<AutoSourcesResult, tamarin_term::maude_proc::AlgebraError> {
     // allOutConcs: (rule idx, protected output subterm).
     let mut all_out_concs: Vec<(usize, LNTerm)> = Vec::new();
     // allOutConcsNotProt: (rule idx, non-Out conclusion fact).
