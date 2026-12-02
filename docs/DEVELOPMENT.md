@@ -8,9 +8,47 @@ Commands below run from the repository root.
 
 Building requires Rust 1.96 or later, Node.js (22.12+ or 24+), npm, Git, and Bash.
 The default installation workflow also uses Make.
-Proof search and checked theory exports require Maude. You can run `--parse-only`
-without it. Graphviz (`dot`, or `--with-dot=/path/to/dot`)
+Graphviz (`dot`, or `--with-dot=/path/to/dot`)
 is needed for server-rendered SVG graphs; interactive graphs render in the browser.
+
+### The Lean algebra library (default)
+
+The Cargo feature `lean-unification` is on by default. It builds the proved
+Lean algebra library ([tamarin-algebra](https://github.com/kmilner/tamarin-algebra),
+the Git dependency `tamarin-algebra-sys` pinned in
+`crates/tamarin-term/Cargo.toml`) from source and links it into the binary,
+which then runs on the `native` algebra backend unless `--algebra-backend`
+names another (README, "Algebra backends"). Its build script needs:
+
+- x86_64 GNU/Linux (other targets fail in the build script; use
+  `--no-default-features` there);
+- [elan](https://github.com/leanprover/elan) with `lake` on `PATH`
+  (`TAMARIN_LAKE=/path/to/lake` selects another Lake). elan downloads the
+  Lean toolchain that the library's `lean/lean-toolchain` names
+  (`leanprover/lean4:v4.36.0` at the pinned revision) the first time Lake
+  runs, which needs network access;
+- a C compiler, Git and GNU binutils (`ar`, `nm`, `objcopy`).
+
+The first build elaborates the library's proofs and runs its export audit
+before it links the runtime: about five minutes on a 24-core x86_64 machine
+(4 min 56 s measured for `cargo build --profile ci -p tamarin-algebra-sys`),
+on top of the Rust build. Each Cargo profile (`dev`, `release`, `ci`) and
+`cargo check`/`cargo clippy` keep their own copy in their output directory,
+so the first build of each pays this once; later builds reuse it.
+`TAMARIN_ALGEBRA_SKIP_PROOFS=1` builds the runtime without checking the
+proofs, for experiments only: `--version` then says `PROOFS NOT CHECKED` and
+the backend gate refuses the binary.
+
+To build without the Lean library, pass `--no-default-features` to Cargo
+(`make install CARGO_FLAGS=--no-default-features`). That binary runs only
+`--algebra-backend=maude`, which is also its default.
+
+Maude is needed for `--algebra-backend=maude` (the default of a build
+without the feature), for the installation self-test `tamarin-rs test`
+(which runs on Maude unless a backend is named), and for the parity tests
+and gates, which compare with the Haskell prover on Maude. A default build
+proves and serves theories without it. You can run `--parse-only` without
+either.
 
 `make` builds an optimized prover; `make install` also installs it:
 
@@ -22,13 +60,17 @@ make install                          # release build (including GUI), then inst
 This lets Cargo initialize missing sources and compile the frontend, then
 installs only `~/.local/bin/tamarin-rs`. All GUI assets are embedded in the
 binary, so it works from any directory and can be copied without the checkout,
-Node.js, npm, or asset files. Maude and Graphviz remain external tools.
+Node.js, npm, or asset files. The Lean library is linked statically; Maude and
+Graphviz remain external tools.
 Add `~/.local/bin` to your `PATH` to invoke `tamarin-rs` by name.
 
 Use `make install PREFIX=/custom/prefix` to change the installation directory.
 `make` (or `make build`) builds without installing; `make debug` builds an
 unoptimized binary in `target/debug/`. `make check` runs formatting and
-Clippy; `make test` runs the Rust suite with the optimized `ci` profile.
+Clippy (with the default features and with `--no-default-features`); `make
+test` runs the Rust suite with the optimized `ci` profile. `CARGO_FLAGS`
+passes further Cargo flags to the build, install and test targets, for
+example `make install CARGO_FLAGS=--no-default-features`.
 `CARGO_TARGET_DIR=/path/to/build` selects the output directory for Make's Cargo
 commands and its standalone frontend target.
 Installation uses the executable path reported by Cargo, including when a build
@@ -130,19 +172,21 @@ tamarin-prover/         the binary: CLI parser + run dispatch
 
 ## Testing
 
-The optional `lean-unification` feature links the Lean algebra library through the
-`tamarin-algebra-sys` Git dependency. Cargo fetches the revision pinned in
-`crates/tamarin-term/Cargo.toml`. On x86_64 GNU/Linux, install elan/Lake and GNU
-binutils and run `cargo build --locked --release --features lean-unification`.
-Select `--algebra-backend=maude|native|proved-only` at runtime; without it such a
-build runs on `native`, and a build without the feature on `maude`. Run the
-no-process API checks with `cargo test -p tamarin-term --features lean-unification
---test native_backend`. [Solver and proof gate](https://github.com/kmilner/tamarin-algebra)
+The default feature `lean-unification` links the Lean algebra library (see
+[Building](#the-lean-algebra-library-default)); every crate that depends on
+`tamarin-term` has it as a default feature, so `cargo test` of the workspace
+or of one crate runs the Lean-backend tests, and `--no-default-features`
+runs the suite of the Maude-only build, where those tests compile to nothing
+or check only that the backend is refused. CI runs both. Select
+`--algebra-backend=maude|native|proved-only` at runtime; without it a
+default build runs on `native`, and a build without the feature on `maude`.
+Run the no-process API checks with `cargo test -p tamarin-term --test
+native_backend`. [Solver and proof gate](https://github.com/kmilner/tamarin-algebra)
 
 For local solver changes with a sibling checkout, run this from the workspace root:
 
 ```sh
-cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' test -p tamarin-term --features lean-unification --test native_backend
+cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' test -p tamarin-term --test native_backend
 ```
 
 Cargo records a local patch in `Cargo.lock`. Keep that change local. For a shared

@@ -46,7 +46,11 @@ sudo apt-get install bash build-essential ca-certificates coreutils curl \
 ```
 
 You also need Rust 1.96 or later (including Cargo, rustfmt and Clippy),
-Stack for `./setup.sh testing`, and Maude; Maude 3.5.1 matches CI. Set
+Stack for `./setup.sh testing`, and Maude; Maude 3.5.1 matches CI. A default
+build also compiles the Lean algebra library, which needs elan (`lake` on
+`PATH`) and GNU binutils and takes about five minutes the first time
+([build guide](docs/DEVELOPMENT.md#the-lean-algebra-library-default));
+`--no-default-features` builds without it. Set
 `MAUDE_PATH` if Maude is not installed at a location described below.
 GNU `time` is required only for `scripts/bench.sh` (`sudo apt-get install time`),
 and `lld` is an optional but substantially faster linker for the full Rust
@@ -967,10 +971,10 @@ scripts/test.sh harness
 The binary has three algebra backends (README, "Algebra backends").
 `--algebra-backend=maude` is the oracle-compatible one every gate above
 measures. `--algebra-backend=native` and `--algebra-backend=proved-only`
-exist in a build with `--features lean-unification` and answer from the
-Lean library in-process; neither starts Maude. A run that names no backend
-is on `native` in a build with the feature (the `test` self-test on
-`maude`) and on `maude` in one without it.
+exist in a build with the feature `lean-unification` (on by default) and
+answer from the Lean library in-process; neither starts Maude. A run that
+names no backend is on `native` in a default build (the `test` self-test on
+`maude`) and on `maude` in a build with `--no-default-features`.
 
 The gates and suites that compare the port with the Haskell oracle or with
 upstream's assertions name `--algebra-backend=maude`, so a build with the
@@ -981,25 +985,29 @@ and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice
 checks of `gate_common.sh`, `upstream_regressions.py` (`test.sh
 regressions`), and the Rust suites that pin oracle bytes or need Maude's
 process (`common::MAUDE_BACKEND` in `crates/tamarin-prover/tests`).
-`backend_gate.py` names every backend it runs. Not pinned: the web gates
-(`web_parity.sh`, `pane_byte_check.sh`; the server command is part of the
-fingerprint of the Haskell web cache), `bench.sh` and
-`prove_and_reverify.sh`, which run the binary as built; run them on a build
-without the feature to measure Maude. `native_is_the_default_backend` in
+`backend_gate.py` names every backend it runs. The web gates
+(`web_parity.sh`, `pane_byte_check.sh`) add `--algebra-backend=maude` to the
+Rust server's theory flags only, so the server command that is part of the
+fingerprint of the Haskell web cache does not change. Not pinned:
+`bench.sh` and `prove_and_reverify.sh`, which run the binary as built (on
+native in a default build); run them on a build with
+`--no-default-features` to measure Maude. `native_is_the_default_backend` in
 `crates/tamarin-prover/tests/native_backend.rs` holds the default to
 native, and `algebra_backend_selection_is_explicit_and_global` in
 `crates/tamarin-prover/src/cli_tests.rs` to each build's default.
 
-Build and test them with the feature on:
+A default build and test run has them:
 
 ```bash
-cargo build --profile ci -p tamarin-prover --features lean-unification
-MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace \
-    --features tamarin-term/lean-unification,tamarin-prover/lean-unification
+cargo build --profile ci -p tamarin-prover
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace
+# The Maude-only build:
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace --no-default-features
 ```
 
-The CI job `lean-spec` runs the Lean-backend suites; without the feature
-those tests compile to nothing or check only that the backend is refused.
+The CI jobs `lean-spec` and `test` run the Lean-backend suites; the job
+`test-maude-only` runs the suite with `--no-default-features`, where those
+tests compile to nothing or check only that the backend is refused.
 
 ### Parallel search on native and proved-only
 
@@ -1244,7 +1252,7 @@ numbering of variables on an XOR theory.
 
 ```bash
 MAUDE_PATH="$(command -v maude)" cargo test --profile ci -p tamarin-server \
-    --features tamarin-term/lean-unification --test routes_native_backend
+    --test routes_native_backend
 ```
 
 `scripts/interactive_backend_check.sh` does the same against the real binary
@@ -1281,7 +1289,7 @@ line is `DONE_BACKEND_GATE verdict=OK|FAIL ...`; the exit status is 0, 1 for
 a failed gate and 2 when the gate could not run.
 
 ```bash
-cargo build --profile ci -p tamarin-prover --features lean-unification
+cargo build --profile ci -p tamarin-prover
 scripts/backend_gate.py --smoke      # 33 theories, about two minutes; what CI runs
 scripts/backend_gate.py --full       # the 454-theory corpus; manual or nightly
 scripts/backend_gate.py --list my.tsv --timeout 300 --runs 3
@@ -1857,7 +1865,7 @@ fuzzer knows (the file is included as a module, so the two cannot drift):
 
 ```bash
 MAUDE_PATH="$(command -v maude)" cargo test --profile ci -p tamarin-term \
-    --features lean-unification --lib wire_tests -- --test-threads=4
+    --lib wire_tests -- --test-threads=4
 ```
 
 The naming export costs one Lean call for each unification the session has

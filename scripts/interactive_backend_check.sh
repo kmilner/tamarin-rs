@@ -22,7 +22,7 @@
 # returns.
 #
 # Usage:  scripts/interactive_backend_check.sh [<theory.spthy>:<lemma> ...]
-# Env:    RS_PATH   prover binary built with --features lean-unification
+# Env:    RS_PATH   prover binary built with lean-unification (the default)
 #                   (default: target/ci/tamarin-rs, then target/release/tamarin-rs)
 #         OUT       output directory (default: scripts/results/interactive_backend)
 #         BACKENDS  backends to drive (default: "maude proved-only")

@@ -64,7 +64,7 @@ capture_one() {
     [ "$mode" = diverge ] && [ "$record_rs" = 1 ] || return 0
     [ -x "$RS_PATH" ] || die "no port binary at $RS_PATH (cargo build --release)"
     out="$(mktemp -d)"
-    run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" \
+    run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend=maude \
         || { rc=$(cat "$out/rc"); rm -rf "$out"; die "$name: unexpected port exit status $rc"; }
     cut_slices "$out" "$name" "$slices" rs
     rm -rf "$out"

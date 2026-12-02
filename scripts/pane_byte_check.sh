@@ -140,8 +140,9 @@ one_file() {
             || [ "$checked_key" != "$key" ] || ! web_producer_identity_unchanged; then
         rm -rf "$wd"; printf '%s\t-\tSKIP_INPUT_CHANGED\t-\n' "$rel"; return 0
     fi
+    # Pinned to Maude like the Haskell crawl (see web_parity.sh).
     if ! web_boot_crawl "$RS_PATH" "$RS_PORT" "$wd" "$wd/rs.json" rs \
-            "$theory_flags" "$CRAWL_EXTRA_ARGS"; then
+            "$theory_flags --algebra-backend=maude" "$CRAWL_EXTRA_ARGS"; then
         rm -rf "$wd"; printf '%s\t-\tSKIP_RS_FAIL\t-\n' "$rel"; return 0
     fi
     local parity="$wd/parity.tsv"

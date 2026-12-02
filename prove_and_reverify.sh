@@ -27,6 +27,11 @@
 # the original search (upstream does the same on its own emit→recheck
 # round-trip, e.g. Tutorial's exists-trace lemma: 5 steps → 7 steps).
 #
+# tamarin-rs runs on its default algebra backend (native in a default build,
+# Maude in one built with --no-default-features); the Haskell re-check runs on
+# Maude either way.  The extra flags go to both provers, so
+# --algebra-backend, which Haskell does not know, cannot be one of them.
+#
 # Env: RS_PATH (default target/release/tamarin-rs), HS_PATH (default: the
 #      ./setup.sh testing oracle build), MAUDE_PATH, THREADS (worker count —
 #      the engines take different flags, so the one knob maps to both:

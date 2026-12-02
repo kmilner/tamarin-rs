@@ -50,7 +50,7 @@ pub fn maude_arg() -> Option<String> {
 }
 
 /// Selects the Maude backend. The default of a build with lean-unification
-/// is native; the suites that pin the oracle's bytes or need Maude's process
+/// (a default feature) is native; the suites that pin the oracle's bytes or need Maude's process
 /// run on Maude, so they name it.
 pub const MAUDE_BACKEND: &str = "--algebra-backend=maude";
 

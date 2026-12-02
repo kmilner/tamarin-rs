@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 description = "Theory representation for the Tamarin prover (Rust port)."
 
+[features]
+# On by default: build and statically link the proved Lean algebra library
+# (tamarin-term's `lean-unification`). `--no-default-features` gives the
+# Maude-only build.
+default = ["lean-unification"]
+lean-unification = ["tamarin-term/lean-unification"]
+
 [dependencies]
 tamarin-utils = { workspace = true }
 tamarin-term = { workspace = true }

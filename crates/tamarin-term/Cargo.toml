@@ -8,7 +8,10 @@ repository.workspace = true
 description = "Term language for the Tamarin prover (Rust port)."
 
 [features]
-# Build and statically link the experimental, proof-checked Lean backend.
+# On by default. Builds and statically links the proved Lean algebra library
+# (`tamarin-algebra-sys`), which needs elan/Lake; see README.md, "Building".
+# `--no-default-features` gives the Maude-only build.
+default = ["lean-unification"]
 lean-unification = ["dep:tamarin-algebra-sys"]
 
 [[example]]
