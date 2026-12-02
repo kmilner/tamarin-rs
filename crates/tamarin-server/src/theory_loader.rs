@@ -495,7 +495,12 @@ impl TranslatedTheory {
             Arc::clone(caches),
         )
         .map_err(|e| {
-            if opts.algebra_backend.uses_maude() {
+            let refused = matches!(
+                &e,
+                tamarin_term::maude_proc::MaudeError::Other(reason)
+                    if reason == tamarin_term::maude_proc::NAMED_EQUATIONS_ON_MAUDE
+            );
+            if opts.algebra_backend.uses_maude() && !refused {
                 LoadError::Other(format!("failed to start maude at {:?}", opts.maude_path))
             } else {
                 LoadError::Other(e.to_string())
