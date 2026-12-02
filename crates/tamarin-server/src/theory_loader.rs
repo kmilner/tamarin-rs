@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tamarin_term::maude_proc::{AlgebraSession, MaudePool, SharedMaudeCaches};
+use tamarin_term::maude_proc::{AlgebraSession, MaudePool, SessionCaches};
 use tamarin_theory::close_rule::NdcCheckedCache;
 use tamarin_theory::closed_theory::{ClosedTheory, PreparedTheory};
 use tamarin_theory::constraint::solver::context::{CutStrategy, IntrRuleCache};
@@ -374,7 +374,7 @@ pub fn print_equation_warnings(
                 &opts.maude_path,
                 maude_sig.clone(),
                 opts.algebra_backend,
-                Arc::new(SharedMaudeCaches::default()),
+                Arc::new(SessionCaches::default()),
             ) {
                 let coherence = equations::ac_coherence_report(&maude);
                 if maude.check_backend_status().is_ok() {
@@ -506,7 +506,7 @@ impl TranslatedTheory {
     fn maude(
         &self,
         opts: &TheoryLoadOptions,
-        caches: &Arc<SharedMaudeCaches>,
+        caches: &Arc<SessionCaches>,
     ) -> Result<AlgebraSession, LoadError> {
         AlgebraSession::start_for_tamarin_theory(
             &opts.maude_path,
@@ -531,7 +531,7 @@ impl TranslatedTheory {
     fn maude_pool(
         &self,
         opts: &TheoryLoadOptions,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Option<Arc<MaudePool>> {
         // Parallel sites lease pool members instead of serialising on `maude`.
         // A native or proved-only session has no process to serialise on.
@@ -604,7 +604,7 @@ pub fn translate_and_check_theory(
     module: TranslateModule,
 ) -> Result<(Theory, WfReport), LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, Some(module))?;
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let maude = open.maude(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
     let notes = BackendNotes::new(opts, &open.theory.name, &maude);
@@ -657,7 +657,7 @@ pub fn close_theory(
     in_file: &str,
 ) -> Result<ClosedTheoryLoad, LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, None)?;
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let maude = open.maude(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
     let notes = BackendNotes::new(opts, &open.theory.name, &maude);

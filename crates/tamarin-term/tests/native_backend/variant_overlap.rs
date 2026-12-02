@@ -42,7 +42,7 @@ fn theory(rules: Vec<(LNTerm, LNTerm)>) -> AlgebraSession {
         MISSING,
         signature(rules),
         AlgebraBackend::ProvedOnly,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
     )
     .unwrap()
 }

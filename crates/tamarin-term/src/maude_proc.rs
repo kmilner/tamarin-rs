@@ -292,7 +292,7 @@ pub(crate) fn term_ac_c_free(t: &LNTerm) -> bool {
 
 /// Statistics on Maude operations performed via this handle.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct MaudeStats {
+pub struct SessionStats {
     pub unify_count: u64,
     /// Unification requests the proved Lean export answered afresh. Always
     /// zero on the Maude backend.
@@ -307,22 +307,22 @@ pub struct MaudeStats {
 }
 
 /// Hit/miss tallies, per session, against the session's shared
-/// memo caches (`SharedMaudeCaches`: `reduce`, `unifiable`, `reply`).  A
+/// memo caches (`SessionCaches`: `reduce`, `unifiable`, `reply`).  A
 /// hit is counted when the cache `get` succeeds; a miss when a job
 /// computed the value and inserted it.  The bumps are always
 /// maintained (negligible cost); only the one-line-per-session summary is
-/// gated, printed to STDERR (never stdout) from `SharedMaudeCaches`'s
+/// gated, printed to STDERR (never stdout) from `SessionCaches`'s
 /// `Drop` when `TAM_MAUDE_CACHE_STATS` is set.  Diagnostic only — reaches
 /// no `--prove` output path.
 #[derive(Default)]
-struct MaudeCacheStats {
+struct SessionCacheStats {
     reduce_hits: AtomicU64,
     reduce_misses: AtomicU64,
     unifiable_hits: AtomicU64,
     unifiable_misses: AtomicU64,
     reply_hits: AtomicU64,
     reply_misses: AtomicU64,
-    /// The session's totals of the `lean_*` counters of [`MaudeStats`].
+    /// The session's totals of the `lean_*` counters of [`SessionStats`].
     lean_unify: AtomicU64,
     lean_unify_unspelled: AtomicU64,
     /// Requests the free unifier solves alone ([`solved_by_free_unifier`])
@@ -504,13 +504,13 @@ struct UnifyCheckStats {
 /// identical value (see BYTE-PARITY).  That bounded first-wave
 /// duplication is harmless, so there is no single-flight machinery.
 #[derive(Default)]
-pub struct SharedMaudeCaches {
+pub struct SessionCaches {
     /// Latch failures across workers: legacy callers sometimes recover from errors.
     /// Every consumer must check this before publishing any result. It holds the
     /// first runtime failure of native or proved-only and the first backend error that a
     /// caller without an error channel had to absorb, among those of work
     /// whose result is used: a parallel job holds its own failure until
-    /// then (see [`SharedMaudeCaches::fail`]).
+    /// then (see [`SessionCaches::fail`]).
     native_failure: std::sync::OnceLock<NativeFailure>,
     /// The backend of the handles that share these caches (they all have
     /// the same), for the label of the solver's tally at teardown.
@@ -616,9 +616,9 @@ pub struct SharedMaudeCaches {
     /// `(reply bytes, this call's ctx)` and touches NO global fresh state, so a
     /// hit and a miss consume the reply identically.
     ///
-    /// SCOPE / MEMORY: bounded to this `SharedMaudeCaches` — i.e. to one
+    /// SCOPE / MEMORY: bounded to this `SessionCaches` — i.e. to one
     /// theory session.  It is freed when the session's last
-    /// `Arc<SharedMaudeCaches>` drops at session end; it is NOT a
+    /// `Arc<SessionCaches>` drops at session end; it is NOT a
     /// process-global cache and does not accumulate across sessions.  The
     /// distinct-command population per session is small (a theory issues only a
     /// handful of distinct `get variants` / `unify` queries, and fixpoint
@@ -637,10 +637,10 @@ pub struct SharedMaudeCaches {
     /// alone, as the answers of [`AlgebraSession::unify`] it is built from are.
     #[cfg(feature = "lean-unification")]
     store_splits: Mutex<SplitMemo>,
-    stats: MaudeCacheStats,
+    stats: SessionCacheStats,
 }
 
-impl SharedMaudeCaches {
+impl SessionCaches {
     /// Record `failure` against the work that ran into it, and return the
     /// failure that work now holds, which is its first.
     ///
@@ -717,7 +717,7 @@ enum MaudeVariants {
 impl MaudeVariants {
     /// Count a request that no family of the contract export answers: one
     /// the checker refused or the export did not take.
-    fn count(&self, stats: &MaudeCacheStats) {
+    fn count(&self, stats: &SessionCacheStats) {
         let counter = match self {
             // Counted where the export's reply is recorded.
             Self::Proved(..) | Self::GaveUp => return,
@@ -792,7 +792,7 @@ impl ListingMiss {
 
 /// A backend failure held by the parallel job that ran into it.
 struct JobFailure {
-    session: std::sync::Weak<SharedMaudeCaches>,
+    session: std::sync::Weak<SessionCaches>,
     failure: NativeFailure,
 }
 
@@ -828,7 +828,7 @@ pub fn job_status() -> Result<(), AlgebraError> {
     }
 }
 
-impl Drop for SharedMaudeCaches {
+impl Drop for SessionCaches {
     /// When `TAM_MAUDE_CACHE_STATS` is set, emit one summary line for the
     /// session to STDERR, and which component answered each command.
     /// Nothing reaches stdout.
@@ -1734,7 +1734,7 @@ enum NativeFailure {
 /// already holds.
 #[cfg(feature = "lean-unification")]
 fn native_runtime_error(
-    caches: &Arc<SharedMaudeCaches>,
+    caches: &Arc<SessionCaches>,
     backend: AlgebraBackend,
     error: crate::lean_unification::Error,
 ) -> AlgebraError {
@@ -1815,14 +1815,14 @@ struct MaudeProcessInner {
     ordered_variables: u64,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
-    stats: MaudeStats,
+    stats: SessionStats,
     /// The theory signature — immutable after `start()`.  Shared (`Arc`) with
     /// the owning `AlgebraSession` so reads via `AlgebraSession::maude_sig()` are a
     /// refcount bump rather than a deep clone taken under this IPC mutex.
     sig: Arc<MaudeSig>,
     /// The session's caches, for the failure latch alone: a native or
     /// proved-only session asked for a Maude exchange records that here.
-    caches: Arc<SharedMaudeCaches>,
+    caches: Arc<SessionCaches>,
 }
 
 /// Cached `TAM_DBG_MAUDE_IO` / `TAM_DBG_MAUDE_IO_FILTER` configuration.
@@ -2220,7 +2220,7 @@ pub struct AlgebraSession {
     child: Arc<Mutex<MaudeChildReaper>>,
     /// The session's memo caches, provenance tally and failure latch, read
     /// without the I/O mutex.
-    caches: Arc<SharedMaudeCaches>,
+    caches: Arc<SessionCaches>,
     /// The theory signature, shared (`Arc`) with `inner` and every clone of
     /// the handle.  Immutable after `start()`, so
     /// `maude_sig()` hands out a cheap refcount-bumped clone WITHOUT taking the
@@ -2274,12 +2274,12 @@ impl AlgebraSession {
     /// The entry point for standalone handles — one-shot commands, tests,
     /// per-request server handles — that share memo results with nobody.
     pub fn start(maude_path: &str, sig: MaudeSig) -> Result<Self, AlgebraError> {
-        Self::start_with_caches(maude_path, sig, Arc::new(SharedMaudeCaches::default()))
+        Self::start_with_caches(maude_path, sig, Arc::new(SessionCaches::default()))
     }
 
     /// Start a new Maude process and load the theory module for `sig`,
     /// consulting `caches` for the memo lookups.  Handles that share one
-    /// `SharedMaudeCaches` MUST be started with the identical `sig` — see
+    /// `SessionCaches` MUST be started with the identical `sig` — see
     /// the struct doc's byte-parity argument.  The per-theory session
     /// (tamarin-server's `theory_loader.rs`: `TranslatedTheory::maude` plus
     /// the `MaudePool` of `TranslatedTheory::maude_pool`) is the one sharing
@@ -2287,7 +2287,7 @@ impl AlgebraSession {
     pub fn start_with_caches(
         maude_path: &str,
         sig: MaudeSig,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Result<Self, AlgebraError> {
         Self::start_with_backend_and_caches(maude_path, sig, AlgebraBackend::Maude, caches)
     }
@@ -2301,7 +2301,7 @@ impl AlgebraSession {
             maude_path,
             sig,
             backend,
-            Arc::new(SharedMaudeCaches::default()),
+            Arc::new(SessionCaches::default()),
         )
     }
 
@@ -2314,7 +2314,7 @@ impl AlgebraSession {
         maude_path: &str,
         sig: MaudeSig,
         backend: AlgebraBackend,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Result<Self, AlgebraError> {
         #[cfg_attr(not(feature = "lean-unification"), allow(unused_mut))]
         let mut session = Self::start_with_backend_and_caches(maude_path, sig, backend, caches)?;
@@ -2332,7 +2332,7 @@ impl AlgebraSession {
         maude_path: &str,
         sig: MaudeSig,
         backend: AlgebraBackend,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Result<Self, AlgebraError> {
         backend.validate().map_err(AlgebraError::Other)?;
         // The Maude backend numbers a name constant anew in the module text
@@ -2381,7 +2381,7 @@ impl AlgebraSession {
             ordered_variables: 0,
             stdin,
             stdout,
-            stats: MaudeStats::default(),
+            stats: SessionStats::default(),
             sig: Arc::clone(&sig),
             caches: Arc::clone(&caches),
         };
@@ -2704,7 +2704,7 @@ impl AlgebraSession {
     /// Bump a per-handle counter of a Lean answer. Nothing holds the lock of
     /// a native or proved-only session for longer than such a bump.
     #[cfg(feature = "lean-unification")]
-    fn bump_stats(&self, bump: impl FnOnce(&mut MaudeStats)) {
+    fn bump_stats(&self, bump: impl FnOnce(&mut SessionStats)) {
         bump(&mut self.inner.lock().stats);
     }
 
@@ -2747,7 +2747,7 @@ impl AlgebraSession {
     /// the reply an identical command got earlier in the session.  The
     /// per-call back-conversion still runs on every hit, so a hit is
     /// consumed exactly like a round-trip.  `bump` records the per-command
-    /// stat on a real round-trip only; `MaudeStats` reaches no `--prove`
+    /// stat on a real round-trip only; `SessionStats` reaches no `--prove`
     /// output.
     ///
     /// The answer is tallied as Maude's, afresh or from the memo. A
@@ -2758,7 +2758,7 @@ impl AlgebraSession {
         cmd: &[u8],
         variable_bound: u64,
         asked: Asked,
-        bump: impl FnOnce(&mut MaudeStats),
+        bump: impl FnOnce(&mut SessionStats),
     ) -> Result<Vec<u8>, AlgebraError> {
         self.require_maude("Maude execution")?;
         cancellation::check()?;
@@ -2805,17 +2805,17 @@ impl AlgebraSession {
     }
 
     /// Snapshot of the per-operation Maude call counters for this handle.
-    pub fn stats(&self) -> MaudeStats {
+    pub fn stats(&self) -> SessionStats {
         self.inner.lock().stats
     }
 
     /// Reduce a term to normal form modulo the theory.  Memoized via
-    /// `SharedMaudeCaches::reduce`: `reduce` is a pure function of the
+    /// `SessionCaches::reduce`: `reduce` is a pure function of the
     /// input modulo the fixed-per-session Maude signature, and
     /// `has_non_normal_terms` (called on every search step) calls it
     /// repeatedly for the same subterms.  Cache locks are scoped to the
     /// single `get` / `insert` statement and never held across the IPC
-    /// wait (lock-order invariant on `SharedMaudeCaches`).
+    /// wait (lock-order invariant on `SessionCaches`).
     pub fn reduce(&self, t: &LNTerm) -> Result<LNTerm, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
@@ -3184,7 +3184,7 @@ impl AlgebraSession {
     /// ([`Self::proved_unifiable`]); it lists no family. The Maude
     /// backend first tries the syntactic checks and, on a module without
     /// AC/C operators, the local free unifier; any other query goes to Maude
-    /// and is memoised via `SharedMaudeCaches::unifiable`, which is safe
+    /// and is memoised via `SessionCaches::unifiable`, which is safe
     /// because the result is a context-free boolean (no witness LVars leak
     /// across calls).
     pub fn unifiable(&self, eqs: &[Equal<LNTerm>]) -> Result<bool, AlgebraError> {
@@ -3206,7 +3206,7 @@ impl AlgebraSession {
         let hash = EqsKey::hash_of(eqs, false);
         // Cache locks below are scoped to the single `get` / `insert`
         // statement and released before any Maude IPC (lock-order
-        // invariant on `SharedMaudeCaches`).
+        // invariant on `SessionCaches`).
         cancellation::check()?;
         let hit = (self.caches.unifiable.lock().unwrap())
             .get(hash, |k| k.is(eqs, false))
@@ -4517,7 +4517,7 @@ impl AlgebraSession {
         self.require_maude("AC/C unification")?;
         let mut ctx = ConvCtx::new();
         let cmd = build_conj_eqs_cmd(b"unify in MSG : ", maude_eqs, &mut ctx);
-        // Raw-reply memo (see `SharedMaudeCaches::reply`): identical `unify in MSG` command
+        // Raw-reply memo (see `SessionCaches::reply`): identical `unify in MSG` command
         // bytes yield an identical reply, and the per-arm back-conversion below
         // still runs on every call, so a hit is bit-for-bit a real round-trip.
         let reply = self.execute_memo(&cmd, ctx.variable_bound(), Asked::Unify, |s| {
@@ -5276,7 +5276,7 @@ impl AlgebraSession {
         let mut cmd = b"get variants in MSG : ".to_vec();
         pp_mterm_into(&mt, &mut cmd);
         cmd.extend_from_slice(b" .\n");
-        // Raw-reply memo (see `SharedMaudeCaches::reply`): `get variants in MSG` replies are
+        // Raw-reply memo (see `SessionCaches::reply`): `get variants in MSG` replies are
         // command-local and deterministic, and each variant is back-converted
         // on its own `ctx` clone below, so a cached reply is consumed exactly
         // like a fresh one.  This is the biggest single lever on variant-heavy

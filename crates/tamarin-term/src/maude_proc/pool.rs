@@ -97,8 +97,8 @@ pub struct MaudePool {
     sig: MaudeSig,
     /// The session's shared memo caches, retained for lazy spawns: every
     /// member — the eager first and each lazy one — consults the same
-    /// `SharedMaudeCaches` the pool was constructed with.
-    caches: Arc<SharedMaudeCaches>,
+    /// `SessionCaches` the pool was constructed with.
+    caches: Arc<SessionCaches>,
     /// Set once, the first time a lazy spawn fails, to de-duplicate the
     /// warning (see `warn_spawn_failed`).
     pub(super) spawn_warned: AtomicBool,
@@ -118,12 +118,12 @@ impl MaudePool {
     /// `try_acquire`.  Every member consults `caches`; the session caller
     /// (tamarin-server's `theory_loader.rs`) passes the same instance to the
     /// theory's session handle so the whole theory session shares one memo
-    /// set (see `SharedMaudeCaches`).
+    /// set (see `SessionCaches`).
     pub fn new(
         path: &str,
         sig: MaudeSig,
         n: usize,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Result<Self, AlgebraError> {
         Self::new_with_backend(path, sig, n, caches, AlgebraBackend::Maude)
     }
@@ -132,7 +132,7 @@ impl MaudePool {
         path: &str,
         sig: MaudeSig,
         n: usize,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
         backend: AlgebraBackend,
     ) -> Result<Self, AlgebraError> {
         assert!(n >= 1, "MaudePool::new requires n >= 1");

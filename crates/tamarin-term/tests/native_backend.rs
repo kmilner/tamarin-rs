@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool, SharedMaudeCaches};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool, SessionCaches};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
@@ -240,7 +240,7 @@ fn native_handles_keep_existing_free_fast_paths() {
 
 #[test]
 fn pool_members_preserve_selection_and_share_failure_latch() {
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let h = AlgebraSession::start_with_backend_and_caches(
         MISSING,
         mset_maude_sig(),
@@ -340,7 +340,7 @@ fn pairing_variants_preserve_correlations_and_freshness_without_maude() {
 #[test]
 fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
     use tamarin_term::builtin::{fst, snd};
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let start = || {
         AlgebraSession::start_with_backend_and_caches(
             MISSING,
@@ -3782,7 +3782,7 @@ fn an_uncertified_table_is_reported_or_marked_assumed_never_silently_trusted() {
         MISSING,
         sig,
         AlgebraBackend::ProvedOnly,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
     )
     .unwrap();
     assert_eq!(theory.reduce(&decided).unwrap(), app(b, vec![]));
