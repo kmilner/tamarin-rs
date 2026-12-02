@@ -262,8 +262,11 @@ one_file() {
     web_cache_unlock
     # Phase 2: RS
     local rs_manifest="$wd/rs.json"
+    # The Haskell crawl ran on Maude: so does the Rust server, also in a
+    # build with lean-unification, whose default is native. Only the Rust
+    # flags carry it; the Haskell cache's server command is unchanged.
     if ! web_boot_crawl "$RS_PATH" "$RS_PORT" "$wd" "$rs_manifest" rs \
-            "$theory_flags" "$CRAWL_EXTRA_ARGS"; then
+            "$theory_flags --algebra-backend=maude" "$CRAWL_EXTRA_ARGS"; then
         rm -rf "$wd"
         printf '%s\t-\tSKIP_RS_FAIL\t-\t-\t-\n' "$rel"; return 0
     fi

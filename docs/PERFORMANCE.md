@@ -12,8 +12,13 @@ worker count, the script ran HS, RS, then RS followed by HS replay.
 RS+HS measures the time to prove with Rust and replay the proof with Haskell.
 Percentages are relative to HS. Each cell is a single run, with wall times
 varying by about ±10%. Peak memory is the largest combined RSS of the prover
-and its children, including Maude, sampled every 20 ms. This command reproduces
-the time and memory limits on Linux with systemd.
+and its children, including Maude, sampled every 20 ms. RS ran on the Maude
+algebra backend, the default of the build the tables were measured with.
+`scripts/bench.sh` runs RS on the default backend of the binary it is given,
+which is now `native` (README, "Algebra backends"); build with
+`cargo build --release --no-default-features` to measure the Maude backend
+again. This command reproduces the time and memory limits on Linux with
+systemd.
 
 ```bash
 systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 \

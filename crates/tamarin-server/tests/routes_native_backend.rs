@@ -8,9 +8,9 @@
 //! the in-process Lean library, and compares every response with a server
 //! on the Maude backend given the same requests.
 //!
-//! The proved-only backend exists only in a build with `lean-unification`
-//! (`cargo test -p tamarin-server --features tamarin-term/lean-unification`).
-//! Without it these tests check that a proved-only load is refused, which is
+//! The proved-only backend exists only in a build with `lean-unification`, a
+//! default feature (`cargo test -p tamarin-server`). In a build with
+//! `--no-default-features` these tests check that a proved-only load is refused, which is
 //! all such a build can do. `scripts/interactive_backend_check.sh` runs the
 //! same session against the real binary.
 

@@ -17,8 +17,15 @@ tamarin-prover.
 ## Quick start
 
 Build prerequisites: Rust 1.96 or later, Node.js (22.12+ or 24+), npm, Git, Bash, and Make.
-The default build uses Maude to run the prover. The experimental native and proved-only backends run
-theories without a Maude executable. See the [backend coverage table](https://github.com/kmilner/tamarin-algebra/blob/main/lean/README.md#coverage-and-remaining-work)
+The default build also compiles the proved Lean algebra library, which needs
+x86_64 GNU/Linux, [elan](https://github.com/leanprover/elan) (for `lake`), a C
+compiler and GNU binutils; its first build takes about five minutes (see
+[Building](docs/DEVELOPMENT.md#building)). A default build runs the prover on
+the `native` algebra backend, which needs no Maude executable;
+`--algebra-backend=maude` runs it on Maude as the Haskell prover does. On
+other platforms, or without a Lean toolchain, build the Maude-only binary with
+`--no-default-features` (`make install CARGO_FLAGS=--no-default-features`).
+See the [backend coverage table](https://github.com/kmilner/tamarin-algebra/blob/main/lean/README.md#coverage-and-remaining-work)
 and [Algebra backends](#algebra-backends) below.
 You will also need Graphviz for server-rendered graphs,
 see the [Tamarin manual installation instructions](https://tamarin-prover.com/manual/master/book/002_installation.html).
@@ -60,21 +67,24 @@ proofs are lost. See [memory-limit behavior and limitations](docs/PERFORMANCE.md
 Tamarin asks an algebra engine four kinds of questions: unification,
 matching, normalization and variants. `--algebra-backend` chooses who
 answers them. `maude` works in every build; `native` and `proved-only` need
-a build with `--features lean-unification`, which links the
+the Cargo feature `lean-unification`, which links the
 [tamarin-algebra](https://github.com/kmilner/tamarin-algebra) Lean library
-into the binary (building it needs a Lean toolchain, so the feature is off
-by default). Neither of them starts Maude, so `--with-maude` and
-`--maude-processes` do not apply to them and a machine without Maude runs
-them. Without `--algebra-backend`, a build with the feature runs on
-`native` and a build without it on `maude`. All three work in batch mode,
-in `interactive` mode and in `variants` mode; the `test` self-test checks
-the Maude installation and runs on `maude` unless a backend is named.
+into the binary. The feature is on by default (building it needs a Lean
+toolchain, see [Building](docs/DEVELOPMENT.md#building));
+`--no-default-features` builds the Maude-only binary. Neither of them starts
+Maude, so `--with-maude` and `--maude-processes` do not apply to them and a
+machine without Maude runs them. Without `--algebra-backend`, a default
+build runs on `native` and a build without the feature on `maude`. All
+three work in batch mode, in `interactive` mode and in `variants` mode; the
+`test` self-test checks the Maude installation and runs on `maude` unless a
+backend is named.
 
 ```bash
-cargo build --release --features lean-unification
+cargo build --release
 tamarin-rs --prove theory.spthy                      # native
 tamarin-rs --algebra-backend=maude --prove theory.spthy
 tamarin-rs interactive --algebra-backend=proved-only /path/to/theories
+cargo build --release --no-default-features          # Maude only
 ```
 
 On native and proved-only the comment block of the output says

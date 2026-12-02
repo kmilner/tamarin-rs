@@ -14,8 +14,9 @@ From the repository root, on GNU/Linux:
 cargo build --release -p tamarin-prover
 ```
 
-You also need Maude, Graphviz and the system tools listed in
-[TESTING.md](../TESTING.md#prerequisites). The oracle must be built from the
+You also need Maude, Graphviz, elan (the default build compiles the Lean
+algebra library; the corpus tests run the binary on `--algebra-backend=maude`)
+and the system tools listed in [TESTING.md](../TESTING.md#prerequisites). The oracle must be built from the
 current submodule and patch list. Both binaries are required even with warm
 caches. Do not rebuild them or edit producer inputs during an active run.
 
@@ -116,8 +117,8 @@ for exact identities and publication rules.
 
 ## Algebra-backend checks — proved-only against Maude
 
-These compare the two algebra backends of one binary built with
-`--features lean-unification`; neither uses the Haskell oracle. Usage, the
+These compare the two algebra backends of one binary built with the
+feature `lean-unification` (on by default); neither uses the Haskell oracle. Usage, the
 status vocabulary and the CI wiring are in
 [`../TESTING.md`](../TESTING.md#algebra-backends).
 

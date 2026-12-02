@@ -335,7 +335,7 @@ fn algebra_backend_help() -> String {
     use tamarin_term::algebra_backend::AlgebraBackend;
     let default = match AlgebraBackend::default() {
         AlgebraBackend::Native => "native; the installation self-test `test` runs on maude",
-        _ => "maude; native in a build with lean-unification",
+        _ => "maude in this build without lean-unification; native in a default build",
     };
     format!(
         "Algebra backend (default: {default}). proved-only answers every algebra query that \

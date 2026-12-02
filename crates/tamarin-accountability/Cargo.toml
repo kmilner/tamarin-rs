@@ -10,6 +10,13 @@ description = "Accountability extension for the Tamarin prover (Rust port)."
 # tamarin-prover driver.
 publish = false
 
+[features]
+# On by default: build and statically link the proved Lean algebra library
+# (tamarin-term's `lean-unification`). `--no-default-features` gives the
+# Maude-only build.
+default = ["lean-unification"]
+lean-unification = ["tamarin-term/lean-unification"]
+
 [dependencies]
 tamarin-term = { workspace = true }
 tamarin-theory = { workspace = true }

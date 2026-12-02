@@ -24,6 +24,8 @@
 #   - Core control: HS `+RTS -Nk -RTS`; RS `--processors=k` (its Maude pool
 #     defaults to max(1, k), a 1:1 workers:maudes ratio).  Both prove all
 #     lemmas (`--prove`).
+#   - RS runs on the default algebra backend of RS_PATH: native in a default
+#     build, Maude in one built with --no-default-features.
 #   - "peak RSS" is the largest sampled SUM across the command's live process
 #     tree, so the prover, Maude workers, and re-verification phase are counted.
 #   - Single run per cell (wall-clock is noisy by ±10%; magnitudes are stable).
@@ -48,7 +50,7 @@ WRITE=0
 for arg in "$@"; do
     case "$arg" in
         --write) WRITE=1 ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) echo "bench.sh: unknown argument '$arg' (try --write or --help)" >&2; exit 2 ;;
     esac
 done

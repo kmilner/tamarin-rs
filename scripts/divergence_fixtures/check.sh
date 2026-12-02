@@ -91,7 +91,9 @@ check_slice() {
 check_one() {
     local name="$1" slices="$2" mode="$3" flags="$4" input="$5" out sl
     out="$(mktemp -d)"
-    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out"; then
+    # The captures are the oracle's, which runs on Maude: so does the port,
+    # also in a build with lean-unification, whose default is native.
+    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend=maude; then
         for sl in $(slices_of "$slices"); do
             report "$name" "$sl" FAIL "unexpected exit status $(cat "$out/rc")"
         done

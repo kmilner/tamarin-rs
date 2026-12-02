@@ -72,7 +72,7 @@ LEMMA = re.compile(
     r"(verified|falsified|analysis incomplete)(?:[^(]*\((\d+) steps\))?"
 )
 WELLFORMEDNESS = re.compile(r"WARNING: (\d+) wellformedness check failed")
-NO_LEAN = "requires a build with --features lean-unification"
+NO_LEAN = "requires a build with the lean-unification feature"
 
 
 def die(message):
@@ -376,7 +376,7 @@ class Gate:
                     self.record_path(theory, NATIVE, 0) + ".err", encoding="utf-8", errors="replace"
                 ) as handle:
                     if NO_LEAN in handle.read():
-                        die(f"{self.args.bin} was built without --features lean-unification")
+                        die(f"{self.args.bin} was built without the lean-unification feature (--no-default-features)")
             if ref["rc"] != 0:
                 status = "REF_FAIL_OK" if self.args.allow_ref_failures else "REF_FAIL"
                 native_end = "finished" if native["rc"] == 0 else self.failure_of(native)
@@ -538,7 +538,7 @@ def resolve_bin(explicit):
     for candidate in candidates:
         if candidate and os.access(candidate, os.X_OK):
             return os.path.abspath(candidate)
-    die("no prover binary: build with --features lean-unification and pass --bin (or set RS_PATH)")
+    die("no prover binary: build with the default features (lean-unification) and pass --bin (or set RS_PATH)")
 
 
 def algebra_build(binary):
@@ -603,7 +603,7 @@ def main():
     mode.add_argument("--full", action="store_true",
                       help="the whole corpus: 1 run, 300 s timeout, Maude failures reported only")
     parser.add_argument("--list", help="theory list (default: the mode's list)")
-    parser.add_argument("--bin", help="prover binary built with lean-unification "
+    parser.add_argument("--bin", help="prover binary built with lean-unification (the default) "
                         "(default: $RS_PATH, target/ci/tamarin-rs, target/release/tamarin-rs)")
     parser.add_argument("--out", help="results directory (default: scripts/results/backend_gate/<mode>)")
     parser.add_argument("--examples", default=os.path.join(REPO, "tamarin-prover", "examples"),

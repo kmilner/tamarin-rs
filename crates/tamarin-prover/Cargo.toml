@@ -8,6 +8,10 @@ repository.workspace = true
 description = "The Tamarin prover for security protocol verification (Rust port)."
 
 [features]
+# On by default: build and statically link the proved Lean algebra library
+# (tamarin-term's `lean-unification`). `--no-default-features` gives the
+# Maude-only build.
+default = ["lean-unification"]
 lean-unification = ["tamarin-term/lean-unification"]
 
 [lib]

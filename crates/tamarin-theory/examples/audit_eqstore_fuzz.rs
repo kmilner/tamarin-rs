@@ -10,8 +10,7 @@
 //! compares the Maude and the native store after every step.
 //!
 //! Build (from the tamarin-rs root):
-//!   cargo build --profile ci -p tamarin-theory --features tamarin-term/lean-unification \
-//!     --example audit_eqstore_fuzz
+//!   cargo build --profile ci -p tamarin-theory --example audit_eqstore_fuzz
 //!
 //! Subcommands (binary: target/ci/examples/audit_eqstore_fuzz):
 //!   drive  --cfg native|maude --seed S --iters N --out DIR [--seconds WALL]

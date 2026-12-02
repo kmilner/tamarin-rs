@@ -605,7 +605,7 @@ fn native_mode_requires_the_lean_feature_before_probing() {
     let output = fixture.run(&["--prove"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("requires a build with --features lean-unification"));
+        .contains("requires a build with the lean-unification feature"));
 }
 
 #[cfg(feature = "lean-unification")]

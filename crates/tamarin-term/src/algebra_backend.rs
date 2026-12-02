@@ -42,8 +42,8 @@ pub enum AlgebraBackend {
 }
 
 /// The backend of a run that names none (`--algebra-backend`): native in a
-/// build with `lean-unification`, where it exists and needs no Maude, and
-/// Maude in a build without it. A handle started by a function that starts
+/// build with `lean-unification` (a default feature), where it exists and
+/// needs no Maude, and Maude in a build without it (`--no-default-features`). A handle started by a function that starts
 /// Maude ([`crate::maude_proc::MaudeHandle::start`],
 /// [`crate::maude_proc::MaudePool::new`]) runs on Maude in every build.
 impl Default for AlgebraBackend {
@@ -118,7 +118,8 @@ impl AlgebraBackend {
         if !self.uses_maude() && !cfg!(feature = "lean-unification") {
             let name = self.name();
             return Err(format!(
-                "{name} requires a build with --features lean-unification"
+                "{name} requires a build with the lean-unification feature, which is on \
+                 by default; this binary was built with --no-default-features"
             ));
         }
         Ok(())

@@ -2,7 +2,7 @@
 //!
 //! Untracked audit tool. Build (from the tamarin-rs root):
 //!   cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' \
-//!     build --profile ci -p tamarin-term --features lean-unification --example audit_fuzz
+//!     build --profile ci -p tamarin-term --example audit_fuzz
 //!
 //! Subcommands (binary: target/ci/examples/audit_fuzz):
 //!   drive    --cfg native|reference --seed S --iters N --workers W --out DIR
@@ -42,7 +42,7 @@
 
 #[cfg(not(feature = "lean-unification"))]
 fn main() {
-    eprintln!("audit_fuzz needs --features lean-unification");
+    eprintln!("audit_fuzz needs the lean-unification feature (a default feature)");
 }
 
 #[cfg(feature = "lean-unification")]
