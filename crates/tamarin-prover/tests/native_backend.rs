@@ -46,6 +46,7 @@ impl Fixture {
             .env("PATH", "")
             .env_remove("TAM_RS_NATIVE_REFERENCE")
             .env_remove("TAM_RS_VARIANT_CHECK_WORK")
+            .env_remove("TAM_RS_VARIANT_CHECK_SEARCH")
             .env_remove("TAM_RS_MAUDE_VARIANTS_WORK")
             .env_remove("TAM_RS_MAUDE_VARIANTS_FUEL")
             .env_remove("TAM_DBG_VARIANTS");
@@ -254,6 +255,87 @@ fn the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run() {
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("TAM_RS_VARIANT_CHECK_WORK"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The search bound of the variant certificate checker
+/// (`TAM_RS_VARIANT_CHECK_SEARCH`), on the production path that reaches it:
+/// proved-only submits the contract export's family on a table the certifier
+/// refuses (this theory's) to the checker. A bound of one search step stops
+/// the checker on the first family it is given, and the run stops with the
+/// checker's reason; the family is neither used nor dropped in silence. With
+/// the default bound, and with none, the same run proves the same results
+/// from checked families.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn the_variant_checkers_search_bound_stops_the_run_and_the_default_does_not() {
+    let fixture = Fixture::new(include_str!("fixtures/native_user_equations_pairing.spthy"));
+    let run = |search: Option<&str>| {
+        let mut command = fixture.command();
+        if let Some(search) = search {
+            command.env("TAM_RS_VARIANT_CHECK_SEARCH", search);
+        }
+        let output = command
+            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .args(["--processors", "1"])
+            .arg("--prove")
+            .arg(fixture.dir.join("input.spthy"))
+            .output()
+            .unwrap();
+        assert!(!fixture.dir.join("called").exists());
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let results: Vec<String> = stdout
+            .lines()
+            .filter(|line| line.contains("(exists-trace)") || line.contains("(all-traces)"))
+            .map(str::to_owned)
+            .collect();
+        // Fresh variant answers that count as assumed: the checked families.
+        let assumed: u64 = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("[ALGEBRA_PROVENANCE] variants fresh: "))
+            .flat_map(|row| row.split(" | ").next().unwrap_or("").split(' '))
+            .filter_map(|cell| cell.strip_prefix("assumed="))
+            .map(|count| count.parse::<u64>().unwrap())
+            .sum();
+        (output.status.success(), results, assumed, stderr)
+    };
+    let (ok, results, assumed, stderr) = run(None);
+    assert!(ok, "{stderr}");
+    assert!(!results.is_empty(), "{stderr}");
+    assert!(assumed > 0, "{stderr}");
+    assert!(!stderr.contains("out of budget"), "{stderr}");
+
+    let (ok, unbounded, assumed, stderr) = run(Some("0"));
+    assert!(ok, "{stderr}");
+    assert_eq!(unbounded, results);
+    assert!(assumed > 0, "{stderr}");
+
+    let (ok, stopped, _, stderr) = run(Some("1"));
+    assert!(!ok, "{stderr}");
+    assert!(stopped.is_empty(), "{stopped:?}");
+    assert!(
+        stderr.contains(
+            "out of budget: one Lean variant check was stopped after 1 search steps and \
+             decided nothing (TAM_RS_VARIANT_CHECK_SEARCH sets the bound, 0 removes it)"
+        ),
+        "{stderr}"
+    );
+
+    let fixture = Fixture::new(SIMPLE);
+    let output = fixture
+        .command()
+        .env("TAM_RS_VARIANT_CHECK_SEARCH", "some")
+        .arg("--prove")
+        .arg(fixture.dir.join("input.spthy"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("TAM_RS_VARIANT_CHECK_SEARCH: expected a number of search steps"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
