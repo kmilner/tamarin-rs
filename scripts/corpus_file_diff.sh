@@ -291,7 +291,7 @@ while IFS=$'\t' read -r rel st _ _ _ input_key _; do
     # Column 6 already records the exact input identity used by rs_one.
     # Reattach this run's execution/oracle salts, rather than parse and hash
     # every theory again just to locate its exit-status sidecar.
-    key="${input_key}__e${EXEC_FP_SALT}__b${HS_FP_SALT}__out2"
+    key="${input_key}__e${EXEC_FP_SALT}__b${HS_FP_SALT}__out3"
     [ -f "$CACHE/$key.rc" ] || rc_unknown=$((rc_unknown+1))
 done < "$RESULTS_TSV"
 printf '  %-18s %d\n' "RC_UNKNOWN" "$rc_unknown"

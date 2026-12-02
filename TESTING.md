@@ -980,12 +980,21 @@ Every script under `scripts/` that runs the port names its backend:
 `--algebra-backend=$RS_ALGEBRA_BACKEND`, `native` unless the environment
 sets it (`gate_common.sh` holds the default). Native's stdout is the Maude
 backend's except for one line of the theory header, `Maude version not used
-(native)` where Maude's reads `Maude version 3.5.1`; so on native
-`rs_ref_check.sh check` (whose stripped output keeps that line) and the
-divergence fixtures' stdout slices that hold the header differ from their
-Maude-era references in that line alone. Set `RS_ALGEBRA_BACKEND=maude` for a
-binary built with `--no-default-features`, to measure the Maude backend, or to
-compare with those references. This covers
+(native)` (or `(proved-only)`) where Maude's and the oracle's read `Maude
+version 3.5.1`. Every comparison of the port's stdout with a Haskell capture or
+a committed hash blanks that one line on both sides, to `Maude version #`, by
+the single rule in `scripts/maude_version_line.sed`: `gate_common.sh`'s
+`strip_env`, `strip_env_lines` and `norm` apply it, and the divergence
+fixtures apply it to their committed captures at comparison time.
+`ci_ref_fast.tsv` holds hashes of the blanked text, so `rs_ref_check.sh check`
+passes on native, proved-only and maude alike. The gate caches' key ends in
+`__out3` since that rule (an `__out2` entry, normalized without it, is not
+reused). The line itself is pinned by
+`the_maude_backend_names_its_maude_version_in_the_header`
+(`crates/tamarin-prover/tests/cli_port.rs`) on Maude and by
+`native_is_the_default_backend` (`tests/native_backend.rs`) on native. Set
+`RS_ALGEBRA_BACKEND=maude` for a binary built with `--no-default-features` or
+to measure the Maude backend. This covers
 `rs_ref_check.sh` (both `generate` and `check`), `corpus_file_diff.sh`,
 `corpus_raw_diff.sh`, `diff_proof_raw.sh`, the sweeps of `sweep_common.sh`
 and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice

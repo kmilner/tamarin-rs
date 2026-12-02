@@ -1105,7 +1105,7 @@ CACHE=$HARNESS_TMP
 RESULTS_TSV=$HARNESS_TMP/results
 EXEC_FP_SALT=exec HS_FP_SALT=oracle
 printf 'deleted.spthy\tMATCH\t1\t1\t0\tinput1\toutput1\nmissing.spthy\tRC_DIFF\t1\t1\t0\tinput2\toutput2\nskipped.spthy\tSKIP_NO_HS\t0\t0\t0\t-\t-\n' > "$RESULTS_TSV"
-touch "$CACHE/input1__eexec__boracle__out2.rc"
+touch "$CACHE/input1__eexec__boracle__out3.rc"
 ckey() { echo 'summary unexpectedly rebuilt an input key' >&2; return 1; }
 source <(sed -n '/^rc_unknown=0$/,/^done < "$RESULTS_TSV"$/p' scripts/corpus_file_diff.sh)
 test "$rc_unknown" = 1
