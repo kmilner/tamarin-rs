@@ -83,8 +83,8 @@ one() {
     [ -f "$f" ] || { printf '%s\tNOFILE\t0\n' "$rel"; return 0; }
     fl=$(flags_for "$rel")
     local ta tb; ta=$(mktemp); tb=$(mktemp)
-    timeout "$TIMEOUT" "$PRE" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" >"$ta" 2>/dev/null; ra=$?
-    timeout "$TIMEOUT" "$POST" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" >"$tb" 2>/dev/null; rb=$?
+    timeout "$TIMEOUT" "$PRE" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" >"$ta" 2>/dev/null; ra=$?
+    timeout "$TIMEOUT" "$POST" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" >"$tb" 2>/dev/null; rb=$?
     if ! execution_identity_unchanged \
             || ! binary_identity_unchanged "$PRE" "$PRE_FP" \
             || ! binary_identity_unchanged "$POST" "$POST_FP"; then

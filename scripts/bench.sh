@@ -16,6 +16,7 @@
 #   TIMEOUT      per-run wall-clock cap, seconds        (default: 600)
 #   DERIV        --derivcheck-timeout passed to both    (default: 30)
 #   HS_PATH / RS_PATH    override the prover binaries
+#   RS_ALGEBRA_BACKEND   the RS --algebra-backend         (default: native)
 #   README_PATH  file to rewrite in --write mode        (default: docs/PERFORMANCE.md)
 #   ALLOW_ORACLE_REV_MISMATCH=1 permit --write with an HS baseline other than
 #                          the attested build of the pinned upstream revision
@@ -24,8 +25,9 @@
 #   - Core control: HS `+RTS -Nk -RTS`; RS `--processors=k` (its Maude pool
 #     defaults to max(1, k), a 1:1 workers:maudes ratio).  Both prove all
 #     lemmas (`--prove`).
-#   - RS runs on the default algebra backend of RS_PATH: native in a default
-#     build, Maude in one built with --no-default-features.
+#   - RS names its algebra backend: RS_ALGEBRA_BACKEND, native unless set
+#     (maude for a binary built with --no-default-features); the RS+HS column
+#     passes it on to prove_and_reverify.sh.
 #   - "peak RSS" is the largest sampled SUM across the command's live process
 #     tree, so the prover, Maude workers, and re-verification phase are counted.
 #   - Single run per cell (wall-clock is noisy by ±10%; magnitudes are stable).
@@ -50,7 +52,7 @@ WRITE=0
 for arg in "$@"; do
     case "$arg" in
         --write) WRITE=1 ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
         *) echo "bench.sh: unknown argument '$arg' (try --write or --help)" >&2; exit 2 ;;
     esac
 done
@@ -182,7 +184,7 @@ HDR
             base="${f##*/}"; base="${base%.spthy}"
             [ -f "$af" ] || { echo "| \`$base\` | (missing) | | | | | |"; continue; }
             h=$(measure "$HS_PATH" +RTS -N${k} -RTS "${load_flags[@]}" --prove "$af")
-            r=$(measure "$RS_PATH" --processors="$k" "${load_flags[@]}" --prove "$af")
+            r=$(measure "$RS_PATH" --algebra-backend="$RS_ALGEBRA_BACKEND" --processors="$k" "${load_flags[@]}" --prove "$af")
             p=$(measure env THREADS="$k" HS_PATH="$HS_PATH" RS_PATH="$RS_PATH" \
                     "$repo_root/prove_and_reverify.sh" "$af" "${load_flags[@]}")
             echo "| \`$base\` | $(cell_t "${h%|*}") | $(cell_rs_t "${p%|*}" "${h%|*}") | **$(cell_rs_t "${r%|*}" "${h%|*}")** | $(cell_m "${h#*|}") | $(cell_rs_m "${p#*|}" "${h#*|}") | **$(cell_rs_m "${r#*|}" "${h#*|}")** |"

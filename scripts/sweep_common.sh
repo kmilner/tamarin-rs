@@ -348,7 +348,7 @@ sweep_one() {
   # An oracle timeout is cached at this cap, so it comes back instantly while
   # the RS side would burn the full cap producing nothing to compare against.
   if [ "$hrc" -ge 124 ]; then row "${k[@]}" ERROR "timeout/kill hs=$hrc rs=skipped${tag:+ $tag}"; rm -rf "$d"; return; fi
-  grun "$RS_BIN" --algebra-backend=maude --with-maude="$MAUDE" "$@" "$f" > "$d/rs.out" 2> "$d/rs.err"; rrc=$?
+  grun "$RS_BIN" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" "$@" "$f" > "$d/rs.out" 2> "$d/rs.err"; rrc=$?
   if ! comparison_identity_unchanged; then
     row "${k[@]}" ERROR "producer changed during comparison${tag:+ $tag}"
   elif [ "$rrc" -ge 124 ]; then row "${k[@]}" ERROR "timeout/kill hs=$hrc rs=$rrc${tag:+ $tag}"

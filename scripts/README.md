@@ -15,7 +15,8 @@ cargo build --release -p tamarin-prover
 ```
 
 You also need Maude, Graphviz, elan (the default build compiles the Lean
-algebra library; the corpus tests run the binary on `--algebra-backend=maude`)
+algebra library; the corpus tests run the binary on
+`--algebra-backend=native`, or on the backend `RS_ALGEBRA_BACKEND` names)
 and the system tools listed in [TESTING.md](../TESTING.md#prerequisites). The oracle must be built from the
 current submodule and patch list. Both binaries are required even with warm
 caches. Do not rebuild them or edit producer inputs during an active run.

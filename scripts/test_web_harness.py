@@ -164,11 +164,12 @@ class UpstreamCommandRegressions(unittest.TestCase):
         self.sidecar("first/same.spthy", [{"name": "default"},
                      {"name": "variant", "args": ["-DVARIANT"], "slow": True}])
         self.sidecar("second/same.spthy", [{"name": "default"}])
-        cases, excluded = UPSTREAM.discover(self.root, self.runner)
+        with mock.patch.dict(os.environ, {"RS_ALGEBRA_BACKEND": ""}):
+            cases, excluded = UPSTREAM.discover(self.root, self.runner)
         self.assertEqual(len(cases), 3)
         self.assertEqual(len({case[0] for case in cases}), 3)
         self.assertEqual(excluded, [])
-        self.assertEqual(cases[1][2]["args"], ["--algebra-backend=maude", "-D=VARIANT"])
+        self.assertEqual(cases[1][2]["args"], ["--algebra-backend=native", "-D=VARIANT"])
         self.assertEqual(self.runner.validate.call_count, 3)
         self.sidecar("new.spthy", [{"name": "newly-added"}])
         self.assertEqual(len(UPSTREAM.discover(self.root, self.runner)[0]), 4)
