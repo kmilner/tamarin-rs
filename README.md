@@ -266,7 +266,7 @@ not proved:
     (`has_non_normal_terms` in `constraint/solver/contradictions.rs`) and
     behind the filter of variant substitutions that create non-normal terms
     (`SubstNfChecker`). On `maude` and `native` it is
-    `norm::nf_via_haskell_maude_with_sig` (`go_nf` in
+    `norm::nf_via_session` (`go_nf` in
     `tamarin-term/src/norm.rs`): hand-written patterns for Diffie-Hellman,
     exclusive or and bilinear pairing, the free matcher for every rule
     whose left side has no AC or C operator, and the rule that two
@@ -292,7 +292,7 @@ not proved:
   - Matching in source refinement (`prepare_source_match` in
     `constraint/solver/sources.rs`, through `solve_match_lterm`), and of
     the guards of formulas against the system's actions
-    (`try_match_all_guards` and `match_atom_via_maude` in
+    (`try_match_all_guards` and `match_atom_via_session` in
     `constraint/solver/simplify.rs`, two ground guard terms compared as
     terms). On `maude` and `native`
     (`AlgebraBackend::may_settle_matches_in_rust`) a match without AC or C
@@ -309,7 +309,7 @@ not proved:
     (`unify_ln_fact_eqs`, `unifiable_ln_facts` and
     `unifiable_rule_ac_insts` in `rule.rs`, and the fact test of
     `prepare_source_match`). The timepoint of an action guard is a node
-    variable: `match_atom_via_maude` binds it, or compares it with the
+    variable: `match_atom_via_session` binds it, or compares it with the
     action's node by name and index.
   - Equality of terms in canonical form (AC arguments flattened and
     sorted, C arguments sorted) read as equality modulo AC and C, wherever

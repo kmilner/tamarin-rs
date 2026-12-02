@@ -258,7 +258,7 @@ pub(crate) fn source_patterns(
     ku_patterns.push(tamarin_term::term::Term::Lit(
         tamarin_term::vterm::Lit::Var(LVar::new("t", LSort::Fresh, 1)),
     ));
-    let msig = ctx.maude.maude_sig();
+    let msig = ctx.algebra.maude_sig();
     // `[fAppNoEq o (nMsgVars k) | o <- noEqFunSyms msig, NoEq o `notMember`
     // implicitFunSig, k > 0 || priv == Private]`, destructors included.
     for sym in &msig.fun_syms {
@@ -466,7 +466,7 @@ fn refine_one_source(
     let all_cases = src.cases_take();
     let seed = source_fresh_seed(&src, &all_cases);
     const LARGE_SOURCE: usize = 8;
-    let sig = ctx.maude.maude_sig();
+    let sig = ctx.algebra.maude_sig();
     let needs_dedup = sig.enable_bp || sig.enable_mset;
     // An ordered subset of a deduplicated source is still distinct if every
     // surviving system equals its input after substitution restriction.
@@ -547,10 +547,10 @@ pub(crate) fn saturate_sources_with_simp(
                 .maude_pool
                 .as_ref()
                 .and_then(|pool| pool.try_take_idle_owned());
-            let task_maude = pooled
+            let task_algebra = pooled
                 .as_ref()
-                .map_or_else(|| ctx.maude.clone(), |p| p.handle().clone());
-            let task_ctx = ctx.with_swapped_maude(task_maude);
+                .map_or_else(|| ctx.algebra.clone(), |p| p.handle().clone());
+            let task_ctx = ctx.with_swapped_algebra(task_algebra);
             refine_one_source(&task_ctx, src, &ths_snapshot, iter_n > 0)
         })?;
         let changed = refined.iter().any(|(_, changed)| *changed);
@@ -943,7 +943,7 @@ pub(crate) fn solve_with_source(
         .ctx
         .full_sources
         .iter()
-        .any(|source| source_goal_may_match(&red.ctx.maude, &source.goal, goal))
+        .any(|source| source_goal_may_match(&red.ctx.algebra, &source.goal, goal))
     {
         return Ok(None);
     }
@@ -975,7 +975,7 @@ fn apply_first_source<'s>(
     goal: &crate::constraint::constraints::Goal,
 ) -> Result<Option<(usize, Vec<SourceBranch>)>, crate::prove::ProveError> {
     for (index, source) in sources {
-        if !source_goal_may_match(&red.ctx.maude, &source.goal, goal) {
+        if !source_goal_may_match(&red.ctx.algebra, &source.goal, goal) {
             continue;
         }
         if let Some(prepared) = prepare_source_match(red.ctx, source, goal)? {
@@ -1005,7 +1005,7 @@ fn apply_source(
                 .map(|case| (name.clone(), case)),
         );
     }
-    let msig = red.ctx.maude.maude_sig();
+    let msig = red.ctx.algebra.maude_sig();
     let refined = remove_redundant_cases(
         msig.enable_bp,
         msig.enable_mset,
@@ -1126,7 +1126,7 @@ fn some_inst_system(
 /// decides that a match does not exist, so proved-only leaves it to the
 /// matcher (`AlgebraBackend::may_settle_matches_in_rust`).
 pub(super) fn source_goal_may_match(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     source: &crate::constraint::constraints::Goal,
     live: &crate::constraint::constraints::Goal,
 ) -> bool {
@@ -1146,14 +1146,14 @@ pub(super) fn source_goal_may_match(
         {
             match (&source_fact.terms()[0], &live_fact.terms()[0]) {
                 (Term::App(_, _), Term::App(_, _))
-                    if !maude.backend().may_settle_matches_in_rust() =>
+                    if !algebra.backend().may_settle_matches_in_rust() =>
                 {
                     true
                 }
                 (Term::App(source_head, _), Term::App(live_head, _)) => {
                     let may_match = source_head == live_head;
                     if !may_match {
-                        maude.record_solver(
+                        algebra.record_solver(
                             tamarin_term::algebra_provenance::SolverAnswer::SourceMatchLocal,
                         );
                     }
@@ -1243,7 +1243,7 @@ fn prepare_source_match(
     // does.
     use tamarin_term::algebra_provenance::SolverAnswer;
     use tamarin_term::unification::MatchOutcome;
-    let local = if ctx.maude.backend().may_settle_matches_in_rust() {
+    let local = if ctx.algebra.backend().may_settle_matches_in_rust() {
         tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _, _>(
             &tamarin_term::lterm::sort_of_name,
             &|_| true,
@@ -1252,7 +1252,7 @@ fn prepare_source_match(
     } else {
         MatchOutcome::NeedsAc
     };
-    ctx.maude.record_solver(match local {
+    ctx.algebra.record_solver(match local {
         MatchOutcome::NeedsAc => SolverAnswer::SourceMatchSentOn,
         _ => SolverAnswer::SourceMatchLocal,
     });
@@ -1264,7 +1264,7 @@ fn prepare_source_match(
                 .into_iter()
                 .map(|(lhs, rhs)| tamarin_term::rewriting::Equal { lhs, rhs })
                 .collect::<Vec<_>>();
-            let Some(first) = ctx.maude.first_match_eqs(&eqs).map_err(|error| {
+            let Some(first) = ctx.algebra.first_match_eqs(&eqs).map_err(|error| {
                 crate::prove::ProveError::maude("source matching failed", error)
             })?
             else {

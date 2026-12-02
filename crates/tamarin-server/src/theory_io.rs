@@ -69,7 +69,7 @@ pub(crate) fn load_from_source(
     Ok(TheoryEntry {
         idx: 0,
         typed_theory: closed.theory,
-        prover_maude_sig: closed.maude.maude_sig(),
+        prover_maude_sig: closed.algebra.maude_sig(),
         cut: closed.cut,
         origin,
         loaded_at: Local::now(),

@@ -677,7 +677,7 @@ fn natural_source_match_picks_the_same_binding_map_across_backends() {
             .unwrap();
         let node = selected.renamed_abstract_node;
         let answers = oracle
-            .maude
+            .algebra
             .match_eqs(&[
                 tamarin_term::rewriting::Equal {
                     lhs: subject,
@@ -698,7 +698,7 @@ fn natural_source_match_picks_the_same_binding_map_across_backends() {
             assert_eq!(selected.match_pairs.len(), 3);
             assert_eq!(Some(&selected.match_pairs), answers.iter().min());
             if *backend != AlgebraBackend::Maude {
-                assert_eq!(ctx.maude.stats().match_count, 0);
+                assert_eq!(ctx.algebra.stats().match_count, 0);
             }
         }
     }
@@ -726,7 +726,7 @@ fn source_probe_reports_ac_match_transport_failure() {
     );
     let live = Goal::Action(nvar(3), crate::fact::ku_fact(product(4, 5)));
 
-    ctx.maude.kill_subprocess();
+    ctx.algebra.kill_subprocess();
     assert!(matches!(
         prepare_source_match(&ctx, &source, &live),
         Err(crate::prove::ProveError::Maude(message))

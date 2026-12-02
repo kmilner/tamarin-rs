@@ -236,20 +236,20 @@ impl EquationStore {
     /// where the two premise variables are interchangeable.
     pub fn remove_permutations(
         mut self,
-        maude: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::maude_proc::AlgebraSession,
         split_id: SplitId,
         v1: &LVar,
         v2: &LVar,
     ) -> Result<Self, AddEqsError> {
         // `filter (not . isPerm s)`, propagating a Maude failure.
         fn drop_perms_of(
-            maude: &tamarin_term::maude_proc::AlgebraSession,
+            algebra: &tamarin_term::maude_proc::AlgebraSession,
             lhs: &PermLhs<'_>,
             candidates: Vec<PermCandidate>,
         ) -> Result<Vec<PermCandidate>, AddEqsError> {
             let mut out = Vec::with_capacity(candidates.len());
             for x in candidates {
-                if !is_perm_subst(maude, lhs, &x)? {
+                if !is_perm_subst(algebra, lhs, &x)? {
                     out.push(x);
                 }
             }
@@ -264,9 +264,9 @@ impl EquationStore {
             // The result is a function of `v1`, `v2`, the sorted substitutions
             // and the session's theory, so the session memo answers a repeat.
             let key = (*v1, *v2, substs);
-            if let Some(kept) = maude.remembered_permutations(&key) {
+            if let Some(kept) = algebra.remembered_permutations(&key) {
                 // A repeat reports the backend failure each query reports.
-                maude
+                algebra
                     .check_backend_status()
                     .map_err(remove_permutations_error)?;
                 disj.substs = kept;
@@ -283,14 +283,14 @@ impl EquationStore {
                 // Everything `isPerm s` derives from `s` alone is shared by
                 // both passes and by every candidate they test.
                 let lhs = PermLhs::new(v1, v2, &s);
-                kept = drop_perms_of(maude, &lhs, kept)?;
-                rest = drop_perms_of(maude, &lhs, rest.into())?.into();
+                kept = drop_perms_of(algebra, &lhs, kept)?;
+                rest = drop_perms_of(algebra, &lhs, rest.into())?.into();
                 kept.push(s);
             }
             let mut kept: Vec<LNSubstVFresh> = kept.into_iter().map(|c| c.subst).collect();
             kept.sort();
             kept.dedup();
-            maude.remember_permutations(key, kept.clone());
+            algebra.remember_permutations(key, kept.clone());
             disj.substs = kept;
         }
         Ok(self)
@@ -320,7 +320,7 @@ impl EquationStore {
     /// when the unifier is not unique.
     pub fn add_eqs(
         &mut self,
-        maude: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::maude_proc::AlgebraSession,
         eqs: &[tamarin_term::rewriting::Equal<LNTerm>],
     ) -> Result<Option<SplitId>, AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -343,14 +343,14 @@ impl EquationStore {
         // The free unifier's verdicts are trusted Rust on Maude and native;
         // the session's tally counts them beside the backend's own answers.
         use tamarin_term::algebra_provenance::SolverAnswer;
-        let settle = maude.backend().may_settle_unification_in_rust();
+        let settle = algebra.backend().may_settle_unification_in_rust();
         let (split, residual_unifiers) = if !settle {
-            maude.record_solver(SolverAnswer::UnifySentOn);
-            match maude.certified_unify_split(&eqs)? {
+            algebra.record_solver(SolverAnswer::UnifySentOn);
+            match algebra.certified_unify_split(&eqs)? {
                 Some(split) => (Some((split.free, split.residual)), Some(split.unifiers)),
                 None => (None, None),
             }
-        } else if tamarin_term::maude_proc::has_kind_sum(&maude.maude_sig(), &eqs) {
+        } else if tamarin_term::maude_proc::has_kind_sum(&algebra.maude_sig(), &eqs) {
             // An open natural sum the free unifier cannot sort goes to the
             // backend whole, as the backend's own factoring sends it.
             (Some((tamarin_term::subst::Subst::empty(), eqs)), None)
@@ -361,13 +361,13 @@ impl EquationStore {
             // The free part has no unifier (on proved-only: the handle found
             // none).
             if settle {
-                maude.record_solver(SolverAnswer::UnifyContradiction);
+                algebra.record_solver(SolverAnswer::UnifyContradiction);
             }
             self.conj = Self::false_conj();
             return Ok(None);
         };
         if settle {
-            maude.record_solver(if residuals.is_empty() {
+            algebra.record_solver(if residuals.is_empty() {
                 SolverAnswer::UnifyFree
             } else {
                 SolverAnswer::UnifySentOn
@@ -378,7 +378,7 @@ impl EquationStore {
         } else {
             match residual_unifiers {
                 Some(unifiers) => unifiers,
-                None => maude.unify(&residuals).map_err(AddEqsError::from)?,
+                None => algebra.unify(&residuals).map_err(AddEqsError::from)?,
             }
         };
         match unifiers.as_slice() {
@@ -387,11 +387,11 @@ impl EquationStore {
                 Ok(None)
             }
             [u] if u.is_empty() => {
-                self.apply_eq_store(maude, &subst)?;
+                self.apply_eq_store(algebra, &subst)?;
                 Ok(None)
             }
             _ => {
-                self.apply_eq_store(maude, &subst)?;
+                self.apply_eq_store(algebra, &subst)?;
                 let substs = unifiers.into_iter().map(LNSubstVFresh::from_list).collect();
                 Ok(Some(self.add_disj(substs)))
             }
@@ -591,7 +591,7 @@ impl EquationStore {
     /// substitution as it stood at the start of the round.
     pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
         mut self,
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
     ) -> Result<Self, AddEqsError> {
@@ -624,7 +624,7 @@ impl EquationStore {
             }
             changed |= self.simp_empty_disj();
             for pass in passes {
-                if self.foreach_disj(maude, fresh, pass)? {
+                if self.foreach_disj(algebra, fresh, pass)? {
                     changed = true;
                     self.sort_disj_substs();
                 }
@@ -640,7 +640,7 @@ impl EquationStore {
     /// factor to the store.
     fn foreach_disj(
         &mut self,
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         pass: fn(&mut FastFreshState, &LNSubst, &[LNSubstVFresh]) -> DisjStep,
     ) -> Result<bool, AddEqsError> {
@@ -655,7 +655,7 @@ impl EquationStore {
                     self.conj.remove(idx);
                 }
             }
-            self.apply_eq_store(maude, &factor)?;
+            self.apply_eq_store(algebra, &factor)?;
             return Ok(true);
         }
         Ok(false)
@@ -665,14 +665,14 @@ impl EquationStore {
     /// returning the factored free substitution and the residual
     /// disjunction (`None` when it simplified away).
     pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
         substs: Vec<LNSubstVFresh>,
     ) -> Result<(LNSubst, Option<Vec<LNSubstVFresh>>), AddEqsError> {
         let mut store = EquationStore::empty();
         store.add_disj(substs);
-        let store = store.simp(maude, fresh, is_contr)?;
+        let store = store.simp(algebra, fresh, is_contr)?;
         let EquationStore { subst, conj, .. } = store;
         Ok(match <[EqDisj; 1]>::try_from(conj) {
             Ok([d]) => (subst, Some(d.substs)),
@@ -691,7 +691,7 @@ impl EquationStore {
     /// Haskell does.
     pub fn apply_eq_store(
         &mut self,
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         asubst: &LNSubst,
     ) -> Result<(), AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -736,7 +736,7 @@ impl EquationStore {
                         rhs: t,
                     })
                     .collect();
-                let unifiers = maude.unify(&eqs).map_err(AddEqsError::from)?;
+                let unifiers = algebra.unify(&eqs).map_err(AddEqsError::from)?;
                 // `restrictVFresh (varsRange newsubst ++ domVFresh s)`. The
                 // range terms are kept as Maude returns them, unnormalised.
                 new_substs.extend(unifiers.into_iter().map(|u| {
@@ -981,7 +981,7 @@ impl PermCandidate {
 /// msg variables (with and without the swap).  Everything that depends on
 /// `s1` alone comes from `lhs`.
 fn is_perm_subst(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     lhs: &PermLhs<'_>,
     candidate: &PermCandidate,
 ) -> Result<bool, AddEqsError> {
@@ -1026,7 +1026,7 @@ fn is_perm_subst(
     // settle a match. Renaming the patterns maps variables to variables, and
     // `may_match` never reads which variable a pattern holds, so the
     // unrenamed images give its answer for the renamed ones.
-    let shortcut = maude.backend().may_settle_matches_in_rust();
+    let shortcut = algebra.backend().may_settle_matches_in_rust();
     let permuted_possible = !shortcut || may_match_all(&lhs.subst1_permuted, &candidate.fixed);
     let fixed_possible = !shortcut || may_match_all(&lhs.subst1_fixed, &candidate.fixed);
     if !permuted_possible && !fixed_possible {
@@ -1034,8 +1034,10 @@ fn is_perm_subst(
     }
     let renamed2 = lhs.rename_images(candidate);
     Ok(
-        (permuted_possible && equal_subst_up_to_renaming(maude, &lhs.subst1_permuted, &renamed2)?)
-            || (fixed_possible && equal_subst_up_to_renaming(maude, &lhs.subst1_fixed, &renamed2)?),
+        (permuted_possible
+            && equal_subst_up_to_renaming(algebra, &lhs.subst1_permuted, &renamed2)?)
+            || (fixed_possible
+                && equal_subst_up_to_renaming(algebra, &lhs.subst1_fixed, &renamed2)?),
     )
 }
 
@@ -1262,7 +1264,7 @@ fn subst_fixing<'a>(images: impl Iterator<Item = &'a LNTerm>) -> LNSubst {
 /// `renamed2` matches the given `subst1''` — plain or `permute`d — as one
 /// joint AC matching problem with a nonempty matcher set.
 fn equal_subst_up_to_renaming(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     subst1_fixed: &[(LVar, LNTerm)],
     renamed2: &[LNTerm],
 ) -> Result<bool, AddEqsError> {
@@ -1277,7 +1279,7 @@ fn equal_subst_up_to_renaming(
     // every non-msg range variable to an index-bearing constant, which leaves
     // most candidate pairs differing in a ground position. Only Maude and
     // native take this verdict from Rust; proved-only asks the matcher.
-    if maude.backend().may_settle_matches_in_rust()
+    if algebra.backend().may_settle_matches_in_rust()
         && subst1_fixed
             .iter()
             .zip(renamed2)
@@ -1296,7 +1298,9 @@ fn equal_subst_up_to_renaming(
             rhs: t2.clone(),
         })
         .collect();
-    maude.has_match_eqs(&eqs).map_err(remove_permutations_error)
+    algebra
+        .has_match_eqs(&eqs)
+        .map_err(remove_permutations_error)
 }
 
 /// A backend failure inside `remove_permutations`, named as such.

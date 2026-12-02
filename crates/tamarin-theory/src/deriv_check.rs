@@ -106,7 +106,7 @@ impl std::str::FromStr for DerivCheckTimeout {
 /// from the signature.
 pub fn check_message_derivation(
     thy: &Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
     timeout: DerivCheckTimeout,
     ndc_cache: Option<IntrRuleCache>,
@@ -148,7 +148,7 @@ pub fn check_message_derivation(
         let items = rules
             .map(|(idx, opr, vars)| (idx, opr.name().to_owned(), opr.rule.clone(), vars))
             .collect();
-        let primary = maude.clone();
+        let primary = algebra.clone();
         let pool = pool.clone();
         // Every rule is checked. The ordered map is used only so that the
         // error reported is the first failing rule's, as in the serial arm.
@@ -159,14 +159,16 @@ pub fn check_message_derivation(
                     .map(tamarin_utils::parallel::Helper::Own)
             },
             move |lease, (idx, name, rule, vars)| {
-                let maude = lease.as_deref().unwrap_or(&primary).clone();
-                run(idx, name, &rule, vars, maude)
+                let algebra = lease.as_deref().unwrap_or(&primary).clone();
+                run(idx, name, &rule, vars, algebra)
             },
             |_| false,
         )?
     } else {
         rules
-            .map(|(idx, opr, vars)| run(idx, opr.name().to_owned(), &opr.rule, vars, maude.clone()))
+            .map(|(idx, opr, vars)| {
+                run(idx, opr.name().to_owned(), &opr.rule, vars, algebra.clone())
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
     let per_rule = results
@@ -395,7 +397,7 @@ fn synthesise_probe(rule: &ProtoRuleE, idx: usize, free_vars: &[LVar]) -> Probe 
 /// variables).
 fn prove_probe(
     probe: &Probe,
-    maude: AlgebraSession,
+    algebra: AlgebraSession,
     free_vars: &[LVar],
     timeout: Option<Duration>,
     ndc_cache: Option<&IntrRuleCache>,
@@ -427,7 +429,7 @@ fn prove_probe(
     // consumes it as-is), so the NDC tags — and the permutation — carry
     // into probe proofs without re-running the check per probe.
     let mut ctx = ProofContext::try_with_options(
-        maude,
+        algebra,
         rules,
         ProofContextOptions {
             intruder_rules: ndc_cache.cloned(),

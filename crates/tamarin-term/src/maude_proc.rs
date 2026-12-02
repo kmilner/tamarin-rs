@@ -485,7 +485,7 @@ struct UnifyCheckStats {
 /// depends on across an entire session.  Every sharing subprocess is
 /// initialised with the IDENTICAL signature module (`MaudePool` clones
 /// one `MaudeSig` per spawn; the theory loader passes the same value to
-/// the session handle, `TranslatedTheory::maude`), the module is immutable after `start_with_caches()`
+/// the session handle, `TranslatedTheory::algebra`), the module is immutable after `start_with_caches()`
 /// and variable sorts and names are registered in a consistent order (see
 /// `initialize` and `ensure_variable_names`). Maude's name interning
 /// is history-dependent even for pure queries, so the identical module
@@ -601,7 +601,7 @@ pub struct SessionCaches {
     /// two `match in MSG` matchers), keyed by the *exact command
     /// byte-string*. The theory module is fixed for the life of the session (`sig` is
     /// immutable after `start_with_caches()`, every sharer loads the
-    /// identical module, and `with_swapped_maude` hands out a different
+    /// identical module, and `with_swapped_algebra` hands out a different
     /// pool handle rather than mutating any module). `initialize` establishes
     /// variable-sort order; `ensure_variable_names` establishes input-name order.
     /// These must also be independent of the worker's previous queries for
@@ -2281,7 +2281,7 @@ impl AlgebraSession {
     /// consulting `caches` for the memo lookups.  Handles that share one
     /// `SessionCaches` MUST be started with the identical `sig` — see
     /// the struct doc's byte-parity argument.  The per-theory session
-    /// (tamarin-server's `theory_loader.rs`: `TranslatedTheory::maude` plus
+    /// (tamarin-server's `theory_loader.rs`: `TranslatedTheory::algebra` plus
     /// the `MaudePool` of `TranslatedTheory::maude_pool`) is the one sharing
     /// site.
     pub fn start_with_caches(

@@ -118,10 +118,10 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
 /// and proved-only backends the Lean matcher and normalizer answer them.
 /// A backend error is latched on the handle ([`AlgebraSession::absorb`]), so a
 /// placeholder answer never becomes a verdict.
-pub fn ac_coherence_report(maude: &AlgebraSession) -> Vec<WfError> {
-    let sig = maude.maude_sig();
+pub fn ac_coherence_report(algebra: &AlgebraSession) -> Vec<WfError> {
+    let sig = algebra.maude_sig();
     let rules: Vec<RRule<LNTerm>> = sig.rrules().into_iter().collect();
-    let nf = |t: &LNTerm| maude.absorb(norm(maude, t), || t.clone());
+    let nf = |t: &LNTerm| algebra.absorb(norm(algebra, t), || t.clone());
     let mut missing = Vec::new();
     for rule in sig.st_rules.iter() {
         let (lhs, rhs) = (&rule.lhs, &rule.rhs.term);
@@ -163,8 +163,8 @@ pub fn ac_coherence_report(maude: &AlgebraSession) -> Vec<WfError> {
         let covered = absorbed
             || rules.iter().any(|rule| {
                 let problem = [Equal::new(extended.clone(), rule.lhs.clone())];
-                maude
-                    .absorb(maude.match_eqs(&problem), Vec::new)
+                algebra
+                    .absorb(algebra.match_eqs(&problem), Vec::new)
                     .into_iter()
                     .any(|s| reaches_target(Subst::from_list(s), &rule.rhs))
             });

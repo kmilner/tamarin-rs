@@ -127,13 +127,13 @@ fn abs_fact(fa: &LNFact) -> LNFact {
 /// starts from the incoming value (HS `mplus` on `StateT Integer []` runs
 /// both alternatives from the same state).
 fn refine_rule<I: Clone + PartialEq>(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     state_facts: &[&LNFact],
     ru: &Rule<I>,
     out: &mut Vec<Rule<I>>,
 ) -> Result<(), AlgebraError> {
     fn go<I: Clone + PartialEq>(
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         state_facts: &[&LNFact],
         ru: &Rule<I>,
         prem_idx: usize,
@@ -145,7 +145,7 @@ fn refine_rule<I: Clone + PartialEq>(
             // Leaf: one unification query over the whole equation list
             // (HS `unifyFactEqs eqs`); zero premises yield the trivial
             // unifier, so premise-less rules survive unchanged.
-            let unifiers = unify_ln_fact_eqs(maude, eqs)?;
+            let unifiers = unify_ln_fact_eqs(algebra, eqs)?;
             for u in unifiers {
                 let s_fresh = LNSubstVFresh::from_list(u);
                 // `freshToFree` allocating from THIS branch's counter
@@ -164,14 +164,14 @@ fn refine_rule<I: Clone + PartialEq>(
                 lhs: prem.clone(),
                 rhs: fa_renamed,
             });
-            go(maude, state_facts, ru, prem_idx + 1, c, eqs, out)?;
+            go(algebra, state_facts, ru, prem_idx + 1, c, eqs, out)?;
             eqs.pop();
         }
         Ok(())
     }
     let seed = avoid(ru);
     let mut eqs: Vec<Equal<LNFact>> = Vec::new();
-    go(maude, state_facts, ru, 0, seed, &mut eqs, out)
+    go(algebra, state_facts, ru, 0, seed, &mut eqs, out)
 }
 
 /// HS `interpretAbstractly` (AbstractInterpretation.hs) fused with
@@ -190,7 +190,7 @@ fn refine_rule<I: Clone + PartialEq>(
 /// fixpoint iteration itself contributes no trace line: HS traces adjacent
 /// pairs, and the final pair's state equals its predecessor's successor.
 fn interpret_abstractly<I: Clone + PartialEq>(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     style: EvaluationStyle,
     rules: &[Rule<I>],
 ) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), AlgebraError> {
@@ -209,7 +209,7 @@ fn interpret_abstractly<I: Clone + PartialEq>(
         {
             let state_facts: Vec<&LNFact> = st.iter().collect();
             for ru in rules {
-                refine_rule(maude, &state_facts, ru, &mut refined)?;
+                refine_rule(algebra, &state_facts, ru, &mut refined)?;
             }
         }
         // Only CONCLUSIONS feed the state (HS `get rConcs`).  `S.insert`
@@ -332,11 +332,11 @@ fn render_numbered_facts(facts: impl ExactSizeIterator<Item = Doc>, indent: usiz
 ///   after the `[Theory X] Theory closed` marker, so the caller must
 ///   `eprint!` the returned string at that point.
 fn partial_evaluation<I: Clone + PartialEq>(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     style: EvaluationStyle,
     ru_es: &[Rule<I>],
 ) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), AlgebraError> {
-    let (final_st, final_rules, trace) = interpret_abstractly(maude, style, ru_es)?;
+    let (final_st, final_rules, trace) = interpret_abstractly(algebra, style, ru_es)?;
     let renamed = final_rules
         .into_iter()
         .map(|rule| rename(rule, &mut FastFreshState::nothing_used()))
@@ -399,7 +399,7 @@ fn abs_state_report(
 /// The caller re-closes the resulting theory before proof search.
 pub fn apply_partial_evaluation(
     elaborated: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     style: EvaluationStyle,
 ) -> Result<String, crate::tools::rule_variants::VariantsError> {
     use crate::rule::{rule_products_outside_exponents, ProtoRuleName};
@@ -423,7 +423,7 @@ pub fn apply_partial_evaluation(
     let mut compiled = Vec::new();
     for parent in elaborated.rules() {
         let mut parent = parent.clone();
-        prepare_open_rule_variant(&mut parent, maude)?;
+        prepare_open_rule_variant(&mut parent, algebra)?;
         let family = owner(parent.rule_e());
         for ac in closed_rules_ac(&parent) {
             let members =
@@ -456,7 +456,7 @@ pub fn apply_partial_evaluation(
         .map(|r| name_string(r.info.name))
         .chain(compiled.iter().map(|r| name_string(r.info.1.name)))
         .collect();
-    let (state, refined, trace) = partial_evaluation(maude, style, &compiled)?;
+    let (state, refined, trace) = partial_evaluation(algebra, style, &compiled)?;
     let mut families: Vec<Vec<ProtoRuleE>> = vec![Vec::new(); originals.len()];
     for rule in refined {
         families[rule.info.0].push(Rule {
@@ -478,7 +478,7 @@ pub fn apply_partial_evaluation(
                 break;
             }
             let mut recomputed = OpenProtoRule::new(rule.clone());
-            prepare_open_rule_variant(&mut recomputed, maude)?;
+            prepare_open_rule_variant(&mut recomputed, algebra)?;
             let computed = recomputed.ac_body();
             let variants = recomputed.variant_substs();
             if variants.len() != 1

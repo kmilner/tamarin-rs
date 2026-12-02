@@ -1125,27 +1125,27 @@ fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symb
     let load = |backend| {
         let parsed = tamarin_parser::parse_theory(IRREDUCIBLE_RULES, &[]).expect("parse");
         let mut theory = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
-        let maude = AlgebraSession::start_for_tamarin_theory(
+        let algebra = AlgebraSession::start_for_tamarin_theory(
             "",
             theory.signature.clone(),
             backend,
             Default::default(),
         )
         .expect("start");
-        tamarin_theory::tools::rule_variants::populate_rule_variants(&mut theory, &maude, None)
+        tamarin_theory::tools::rule_variants::populate_rule_variants(&mut theory, &algebra, None)
             .expect("populate variants");
-        (theory, maude)
+        (theory, algebra)
     };
-    let (native, native_maude) = load(AlgebraBackend::Native);
-    let (proved, proved_maude) = load(AlgebraBackend::ProvedOnly);
-    let asked = |maude: &AlgebraSession| maude.provenance().total(Command::Variants);
+    let (native, native_algebra) = load(AlgebraBackend::Native);
+    let (proved, proved_algebra) = load(AlgebraBackend::ProvedOnly);
+    let asked = |algebra: &AlgebraSession| algebra.provenance().total(Command::Variants);
     // Native asks for the variants of `C` alone, proved-only for all three.
-    assert_eq!(asked(&native_maude), 1);
-    assert_eq!(asked(&proved_maude), 3);
-    let snapshot = proved_maude.provenance();
+    assert_eq!(asked(&native_algebra), 1);
+    assert_eq!(asked(&proved_algebra), 3);
+    let snapshot = proved_algebra.provenance();
     assert_eq!(snapshot.fresh(Command::Variants, Origin::Proved), 3);
     assert_eq!(
-        proved_maude.variant_route_count(VariantRoute::ProvedMaudeListing),
+        proved_algebra.variant_route_count(VariantRoute::ProvedMaudeListing),
         3
     );
     // Both keep the two irreducible rules as they are.

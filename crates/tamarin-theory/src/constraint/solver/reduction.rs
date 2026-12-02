@@ -618,11 +618,11 @@ impl<'ctx> Reduction<'ctx> {
         // disjunction into the substitution and orphans the goal.
         self.insert_goal(Goal::Split(id));
         {
-            let maude = &self.ctx.maude;
+            let algebra = &self.ctx.algebra;
             let store = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
             self.sys.invalidate_max_var_idx_cache();
             self.sys.set_eq_store(std::sync::Arc::new(store.simp(
-                maude,
+                algebra,
                 &mut self.fresh,
                 |_, _| Ok(false),
             )?));
@@ -1239,8 +1239,8 @@ impl<'ctx> Reduction<'ctx> {
             return Ok(SystemOutcome::Linear);
         }
 
-        let maude = &self.ctx.maude;
-        let split = self.sys.eq_store_mut().add_eqs(maude, &pending)?;
+        let algebra = &self.ctx.algebra;
+        let split = self.sys.eq_store_mut().add_eqs(algebra, &pending)?;
         // Run simp with substCreatesNonNormalTerms as the is_contr
         // predicate.  Without it, SplitG variants that would
         // introduce non-normal terms (e.g. verify=sign(...)) aren't
@@ -1251,13 +1251,13 @@ impl<'ctx> Reduction<'ctx> {
         // Proved-only builds the checker even without a reducible symbol and
         // lets the proved normalizer answer its questions
         // (`AlgebraBackend::may_decide_normal_forms_in_rust`).
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty()
-            || !maude.backend().may_decide_normal_forms_in_rust();
+        let has_reducible = !algebra.maude_sig().reducible_fun_syms.is_empty()
+            || !algebra.backend().may_decide_normal_forms_in_rust();
         // HS's curried `substCreatesNonNormalTerms hnd se` (Reduction.hs):
         // one walk of the system, shared by every candidate substitution.
         // Signatures without reducible symbols skip it.
         let nf_checker = has_reducible.then(|| {
-            crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
+            crate::constraint::solver::contradictions::SubstNfChecker::new(algebra, &self.sys)
         });
         let store = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
         // Use `EquationStore::simp` so singleton SplitG disjunctions
@@ -1266,7 +1266,7 @@ impl<'ctx> Reduction<'ctx> {
         // main loop, so by the time the search sees the goal list, a
         // singleton variant subst is already in `subst`.
         let do_simp = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
+            simp_store(store, nf_checker.as_ref(), algebra, fresh)
         };
 
         match (split, strategy) {
@@ -1278,7 +1278,7 @@ impl<'ctx> Reduction<'ctx> {
                 // that only permute the rule's two premise variables.
                 let store = match is_ac {
                     IsAcConstructor::AcConstructor(v1, v2) => {
-                        store.remove_permutations(maude, id, &v1, &v2)?
+                        store.remove_permutations(algebra, id, &v1, &v2)?
                     }
                     IsAcConstructor::OtherRule => store,
                 };
@@ -2043,12 +2043,12 @@ fn freshen_rule_with_constrs(
 fn simp_store(
     store: crate::tools::equation_store::EquationStore,
     checker: Option<&crate::constraint::solver::contradictions::SubstNfChecker>,
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     fresh: &mut FastFreshState,
 ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError> {
     Ok(match checker {
-        Some(checker) => store.simp(maude, fresh, |fs, vfs| checker.check(fs, vfs))?,
-        None => store.simp(maude, fresh, |_, _| Ok(false))?,
+        Some(checker) => store.simp(algebra, fresh, |fs, vfs| checker.check(fs, vfs))?,
+        None => store.simp(algebra, fresh, |_, _| Ok(false))?,
     })
 }
 
@@ -2985,7 +2985,7 @@ impl<'ctx> Reduction<'ctx> {
         // splitList <- splitSubterm reducible True st.  Fresh vars for the
         // AC-recurse arm come from the reduction (HS `freshLVar`).
         use crate::tools::subterm_store::SubtermSplit;
-        let reducible = self.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+        let reducible = self.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
         let split_list = {
             let mut mk_fresh = |sort: LSort| -> LVar { self.fresh_lvar("newVar", sort) };
             crate::tools::subterm_store::split_subterm(
@@ -3090,20 +3090,20 @@ impl<'ctx> Reduction<'ctx> {
         // `solveSplit` (Goals.hs) simplifies the chosen store with
         // `substCreatesNonNormalTerms` as the contradiction check, which
         // folds the chosen variant into the substitution.
-        let maude = &self.ctx.maude;
+        let algebra = &self.ctx.algebra;
         // As in `solve_term_eqs`: proved-only builds the checker whatever
         // the signature.
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty()
-            || !maude.backend().may_decide_normal_forms_in_rust();
+        let has_reducible = !algebra.maude_sig().reducible_fun_syms.is_empty()
+            || !algebra.backend().may_decide_normal_forms_in_rust();
         // One `maybeNonNormalTerms` walk of `self.sys`, shared across every
         // candidate probe below — HS's curried `substCheck` from Goals.hs
         // (`gets (substCreatesNonNormalTerms hnd)` captures the system once).
         // See `SubstNfChecker`.
         let nf_checker = has_reducible.then(|| {
-            crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
+            crate::constraint::solver::contradictions::SubstNfChecker::new(algebra, &self.sys)
         });
         let simplify_picked = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
+            simp_store(store, nf_checker.as_ref(), algebra, fresh)
         };
         if cases.len() == 1 {
             self.sys.invalidate_max_var_idx_cache();

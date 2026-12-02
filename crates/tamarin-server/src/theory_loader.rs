@@ -216,7 +216,7 @@ pub fn parse_only_document(
 pub struct ClosedTheoryLoad {
     pub theory: ClosedTheory,
     pub wf_report: WfReport,
-    pub maude: AlgebraSession,
+    pub algebra: AlgebraSession,
     pub maude_pool: Option<Arc<MaudePool>>,
     pub ndc_cache: IntrRuleCache,
     pub cut: CutStrategy,
@@ -238,17 +238,17 @@ impl ClosedTheoryLoad {
 /// drops them, and nothing reaches stdout.
 struct BackendNotes {
     theory_name: String,
-    maude: AlgebraSession,
+    algebra: AlgebraSession,
     quiet: bool,
     convergence_noted: std::sync::atomic::AtomicBool,
     refutation_noted: std::sync::atomic::AtomicBool,
 }
 
 impl BackendNotes {
-    fn new(opts: &TheoryLoadOptions, theory_name: &str, maude: &AlgebraSession) -> Self {
+    fn new(opts: &TheoryLoadOptions, theory_name: &str, algebra: &AlgebraSession) -> Self {
         Self {
             theory_name: theory_name.to_owned(),
-            maude: maude.clone(),
+            algebra: algebra.clone(),
             quiet: opts.quiet,
             convergence_noted: std::sync::atomic::AtomicBool::new(false),
             refutation_noted: std::sync::atomic::AtomicBool::new(false),
@@ -274,7 +274,7 @@ impl BackendNotes {
             return;
         }
         if !self.convergence_noted.load(Ordering::Relaxed)
-            && self.maude.convergence_assumed()
+            && self.algebra.convergence_assumed()
             && !self.convergence_noted.swap(true, Ordering::Relaxed)
         {
             theory_marker(
@@ -286,7 +286,7 @@ impl BackendNotes {
             );
         }
         if !self.refutation_noted.load(Ordering::Relaxed)
-            && self.maude.convergence_refuted()
+            && self.algebra.convergence_refuted()
             && !self.refutation_noted.swap(true, Ordering::Relaxed)
         {
             theory_marker(
@@ -306,7 +306,7 @@ impl BackendNotes {
     /// do not print it.
     fn author_variants(&self, theory: &Theory) {
         if self.quiet
-            || self.maude.backend() != tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly
+            || self.algebra.backend() != tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly
         {
             return;
         }
@@ -328,8 +328,8 @@ impl Drop for BackendNotes {
 /// A backend failure latched by a caller without an error channel
 /// (`AlgebraSession::record_failure`) stops the load: nothing built on its
 /// placeholder is published.
-fn backend_status(maude: &AlgebraSession) -> Result<(), LoadError> {
-    maude
+fn backend_status(algebra: &AlgebraSession) -> Result<(), LoadError> {
+    algebra
         .check_backend_status()
         .map_err(|e| LoadError::Other(e.to_string()))
 }
@@ -370,14 +370,14 @@ pub fn print_equation_warnings(
             .collect(),
         None => {
             let mut warnings = equations::subterm_convergence_report(signature);
-            if let Ok(maude) = AlgebraSession::start_for_tamarin_theory(
+            if let Ok(algebra) = AlgebraSession::start_for_tamarin_theory(
                 &opts.maude_path,
                 maude_sig.clone(),
                 opts.algebra_backend,
                 Arc::new(SessionCaches::default()),
             ) {
-                let coherence = equations::ac_coherence_report(&maude);
-                if maude.check_backend_status().is_ok() {
+                let coherence = equations::ac_coherence_report(&algebra);
+                if algebra.check_backend_status().is_ok() {
                     warnings.extend(coherence);
                 }
             }
@@ -503,7 +503,7 @@ impl TranslatedTheory {
     /// contract for the equations (a protocol theory): on Maude the plain
     /// session; on proved-only it lets a table the certifier did not accept
     /// answer under the author's convergence premise instead of failing.
-    fn maude(
+    fn algebra(
         &self,
         opts: &TheoryLoadOptions,
         caches: &Arc<SessionCaches>,
@@ -533,7 +533,7 @@ impl TranslatedTheory {
         opts: &TheoryLoadOptions,
         caches: Arc<SessionCaches>,
     ) -> Option<Arc<MaudePool>> {
-        // Parallel sites lease pool members instead of serialising on `maude`.
+        // Parallel sites lease pool members instead of serialising on `algebra`.
         // A native or proved-only session has no process to serialise on.
         if opts.maude_processes >= 2 && opts.algebra_backend.uses_maude() {
             match MaudePool::new_with_backend(
@@ -565,12 +565,12 @@ fn check_derivations(
     theory: &Theory,
     report: &mut WfReport,
     opts: &TheoryLoadOptions,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&Arc<MaudePool>>,
     notes: &BackendNotes,
 ) -> Result<NdcCheckedCache, LoadError> {
     let checked = tamarin_theory::close_rule::check_close_intr_rule(
-        maude,
+        algebra,
         Some(&theory.name),
         theory.options.deduction_chain_check,
         &theory.intruder_rules,
@@ -583,7 +583,7 @@ fn check_derivations(
         theory_marker(&theory.name, "Derivation checks started");
         report.extend(tamarin_theory::deriv_check::check_message_derivation(
             theory,
-            maude,
+            algebra,
             pool,
             timeout,
             Some(checked.cache.clone()),
@@ -605,9 +605,9 @@ pub fn translate_and_check_theory(
 ) -> Result<(Theory, WfReport), LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, Some(module))?;
     let caches = Arc::new(SessionCaches::default());
-    let maude = open.maude(opts, &caches)?;
+    let algebra = open.algebra(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
-    let notes = BackendNotes::new(opts, &open.theory.name, &maude);
+    let notes = BackendNotes::new(opts, &open.theory.name, &algebra);
     // A variant computation that did not finish stops the run here, before
     // the report that explains it is printed.
     let warned = |error: LoadError, theory: &Theory, report: Option<&WfReport>| {
@@ -622,12 +622,12 @@ pub fn translate_and_check_theory(
     };
     let variants_report = tamarin_theory::tools::rule_variants::prepare_theory_rules(
         &mut open.theory,
-        &maude,
+        &algebra,
         pool.as_deref(),
         false,
     )
     .map_err(LoadError::variants)
-    .and_then(|report| backend_status(&maude).map(|()| report))
+    .and_then(|report| backend_status(&algebra).map(|()| report))
     .map_err(|e| warned(e, &open.theory, None))?;
     open.report.extend(variants_report);
     notes.author_variants(&open.theory);
@@ -636,11 +636,11 @@ pub fn translate_and_check_theory(
         &open.theory,
         &mut open.report,
         opts,
-        &maude,
+        &algebra,
         pool.as_ref(),
         &notes,
     )
-    .and_then(|_| backend_status(&maude))
+    .and_then(|_| backend_status(&algebra))
     .map_err(|e| warned(e, &open.theory, Some(&open.report)))?;
     if opts.quit_on_warning && !open.report.is_empty() {
         return Err(LoadError::Warning(open.report));
@@ -658,9 +658,9 @@ pub fn close_theory(
 ) -> Result<ClosedTheoryLoad, LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, None)?;
     let caches = Arc::new(SessionCaches::default());
-    let maude = open.maude(opts, &caches)?;
+    let algebra = open.algebra(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
-    let notes = BackendNotes::new(opts, &open.theory.name, &maude);
+    let notes = BackendNotes::new(opts, &open.theory.name, &algebra);
     // A variant computation that did not finish stops the run here or in
     // the close, before the report that explains it is printed.
     let signature = open.theory.signature.clone();
@@ -669,9 +669,9 @@ pub fn close_theory(
         print_equation_warnings(opts, &signature, &maude_sig, report, &error.to_string());
         error
     };
-    let (prepared, report) = PreparedTheory::prepare(open.theory, &maude, pool.as_deref())
+    let (prepared, report) = PreparedTheory::prepare(open.theory, &algebra, pool.as_deref())
         .map_err(LoadError::variants)
-        .and_then(|prepared| backend_status(&maude).map(|()| prepared))
+        .and_then(|prepared| backend_status(&algebra).map(|()| prepared))
         .map_err(|e| warned(e, None))?;
     open.report.extend(report);
     notes.author_variants(prepared.theory());
@@ -680,11 +680,11 @@ pub fn close_theory(
         prepared.theory(),
         &mut open.report,
         opts,
-        &maude,
+        &algebra,
         pool.as_ref(),
         &notes,
     )
-    .and_then(|checked| backend_status(&maude).map(|()| checked))
+    .and_then(|checked| backend_status(&algebra).map(|()| checked))
     .map_err(|e| warned(e, Some(&open.report)))?;
     theory_marker(&prepared.theory().name, "Theory closed");
     if opts.quit_on_warning && !open.report.is_empty() {
@@ -692,7 +692,7 @@ pub fn close_theory(
     }
 
     let mut theory = prepared
-        .close(&maude)
+        .close(&algebra)
         .map_err(LoadError::variants)
         .map_err(|e| warned(e, Some(&open.report)))?;
     for f in checked.ndc_funs {
@@ -702,7 +702,7 @@ pub fn close_theory(
     let auto_sources = |theory: &mut ClosedTheory| -> Result<(), LoadError> {
         if open.auto_sources {
             theory.apply_auto_sources(
-                maude.clone(),
+                algebra.clone(),
                 pool.clone(),
                 Some(&checked.cache),
                 opts.parameters,
@@ -714,17 +714,17 @@ pub fn close_theory(
     let mut pe_trace = String::new();
     if let Some(style) = opts.partial_evaluation {
         pe_trace = theory
-            .apply_partial_evaluation(&maude, pool.as_deref(), style)
+            .apply_partial_evaluation(&algebra, pool.as_deref(), style)
             .map_err(|e| {
                 LoadError::Other(format!("partial evaluation of {in_file} failed: {e}"))
             })?;
         auto_sources(&mut theory)?;
     }
-    backend_status(&maude).map_err(|e| warned(e, Some(&open.report)))?;
+    backend_status(&algebra).map_err(|e| warned(e, Some(&open.report)))?;
     Ok(ClosedTheoryLoad {
         theory,
         wf_report: open.report,
-        maude,
+        algebra,
         maude_pool: pool,
         ndc_cache: checked.cache,
         cut: open.cut,

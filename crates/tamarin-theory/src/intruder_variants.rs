@@ -389,14 +389,14 @@ fn certify(
         same_intruder_rule_up_to_renaming,
     };
     use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
-    let maude = AlgebraSession::start_for_tamarin_theory(
+    let algebra = AlgebraSession::start_for_tamarin_theory(
         "",
         file.signature(),
         tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly,
         Default::default(),
     )?
     .with_default_settings();
-    let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &maude)?;
+    let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &algebra)?;
     let refuse = |what: String| {
         CertifyFailure::Refused(AlgebraError::Other(format!(
             "the precomputed intruder rules in {} are not certified by the proved variants: {what}; \
@@ -419,7 +419,7 @@ fn certify(
         for (c, candidate) in candidates.iter().enumerate() {
             if candidate.info == rule.info
                 && candidate_facts[c] == rule_facts[index]
-                && same_intruder_rule_up_to_renaming(&maude, candidate, rule)?
+                && same_intruder_rule_up_to_renaming(&algebra, candidate, rule)?
             {
                 matched[c] = true;
                 found = true;
@@ -443,7 +443,7 @@ fn certify(
         for (r, rule) in rules.iter().enumerate() {
             if candidate.info == rule.info
                 && candidate_facts[c] == rule_facts[r]
-                && same_intruder_rule_up_to_renaming(&maude, candidate, rule)?
+                && same_intruder_rule_up_to_renaming(&algebra, candidate, rule)?
             {
                 equal += 1;
                 continue 'candidates;
@@ -454,7 +454,7 @@ fn certify(
             let candidate_conclusions =
                 candidate.premises.len()..candidate.premises.len() + candidate.conclusions.len();
             if rule_facts[r].get(conclusions) == candidate_facts[c].get(candidate_conclusions)
-                && intruder_rule_subsumes(&maude, rule, candidate)?
+                && intruder_rule_subsumes(&algebra, rule, candidate)?
             {
                 subsumed += 1;
                 continue 'candidates;
@@ -469,8 +469,8 @@ fn certify(
             pretty(candidate)
         )));
     }
-    maude.check_backend_status()?;
-    let provenance = maude.provenance();
+    algebra.check_backend_status()?;
+    let provenance = algebra.provenance();
     let unproved = answers_not_proved(&provenance);
     if !unproved.is_empty() {
         return Err(refuse(format!(
@@ -484,7 +484,7 @@ fn certify(
         subsumed,
         double_premise,
         provenance,
-        proved_listings: maude.variant_route_count(
+        proved_listings: algebra.variant_route_count(
             tamarin_term::algebra_provenance::VariantRoute::ProvedMaudeListing,
         ),
     })

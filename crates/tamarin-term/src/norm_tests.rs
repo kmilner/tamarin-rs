@@ -77,7 +77,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
     );
 }
 
-// `nf_via_haskell_maude` must detect reducibility through user-`[AC]`
+// `nf_via_session` must detect reducibility through user-`[AC]`
 // cancellation equations, whose st-rule LHSes are Ac-headed and thus
 // invisible to the pure no-AC matcher (csf26-ac CRxor: `xorr/2 [AC]`
 // with `xorr(x, x) = zeroo` and `xorr(xorr(x, y), x) = y`).  Without
@@ -86,7 +86,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
 // the `splitEqs` case set (6 RS cases vs 2 HS) and flipping the
 // `isSplitGoalSmall` goal ranking.
 #[test]
-fn nf_via_haskell_maude_matches_user_ac_strule() {
+fn nf_via_session_matches_user_ac_strule() {
     use crate::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::rewriting::RRule;
     let path = match require_maude_path() {
@@ -136,7 +136,7 @@ fn nf_via_haskell_maude_matches_user_ac_strule() {
     // xorr(~k, ~k): matches xorr(x, x) → non-NF (Maude AC match).
     let dup = crate::term::f_app_acfct(xorr, vec![k.clone(), k.clone()]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &dup).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &dup).unwrap(),
         "xorr(~k, ~k) must be non-NF via the AC st-rule match"
     );
     // The pure entry point cannot see the Ac-headed rule — documents
@@ -149,13 +149,13 @@ fn nf_via_haskell_maude_matches_user_ac_strule() {
     // (the flattened second rule) → non-NF.
     let dup3 = crate::term::f_app_acfct(xorr, vec![k.clone(), k.clone(), w]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &dup3).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &dup3).unwrap(),
         "xorr(~k, ~k, w) must be non-NF via the flattened cancellation rule"
     );
     // xorr(~k, ~na): no duplicate — stays NF.
     let ok = crate::term::f_app_acfct(xorr, vec![k, na]);
     assert!(
-        nf_via_haskell_maude(&h.maude_sig(), &h, &ok).unwrap(),
+        nf_via_session(&h.maude_sig(), &h, &ok).unwrap(),
         "xorr(~k, ~na) must remain NF"
     );
 }
@@ -190,8 +190,8 @@ fn normal_form_check_uses_existence_for_ambiguous_compound_rule() {
             .unwrap();
     let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let subject = mix(hash(pub_term("a")), hash(pub_term("b")));
-    assert!(!nf_via_haskell_maude(&oracle.maude_sig(), &oracle, &subject).unwrap());
-    assert!(!nf_via_haskell_maude(&native.maude_sig(), &native, &subject).unwrap());
+    assert!(!nf_via_session(&oracle.maude_sig(), &oracle, &subject).unwrap());
+    assert!(!nf_via_session(&native.maude_sig(), &native, &subject).unwrap());
     assert!(oracle.stats().match_count > 0);
     // Proved-only decides the same match through the proved existence export.
     use crate::algebra_provenance::{Command, Origin};
@@ -255,14 +255,14 @@ fn cross_ac_symbol_strule_never_applies() {
     let k = crate::builtin::fresh_var("k", 0);
     let dup = crate::term::f_app_acfct(yorr, vec![k.clone(), k.clone()]);
     assert!(
-        nf_via_haskell_maude(&h.maude_sig(), &h, &dup).unwrap(),
+        nf_via_session(&h.maude_sig(), &h, &dup).unwrap(),
         "yorr(~k, ~k) must stay NF — the xorr rule cannot reach it"
     );
     // The yorr rule itself still fires, so the term above is NF because
     // of the AC symbols, not because the st-rule loop went quiet.
     let cancels = crate::term::f_app_acfct(yorr, vec![k, zeroo]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &cancels).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &cancels).unwrap(),
         "yorr(~k, zeroo) must be non-NF via its own rule"
     );
     // The pattern is non-ground, so this is a real Maude round-trip and
@@ -357,12 +357,12 @@ fn bare_variable_strule_lhs_never_reduces_builtin_ac_or_c_terms() {
     let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     for s in &subjects {
         assert!(
-            nf_via_haskell_maude(&sig, &h, s).unwrap(),
+            nf_via_session(&sig, &h, s).unwrap(),
             "the Maude-backed arm applies the same kind gate: {s:?}"
         );
     }
     assert!(
-        !nf_via_haskell_maude(&sig, &h, &fst_k).unwrap(),
+        !nf_via_session(&sig, &h, &fst_k).unwrap(),
         "a NoEq-headed term must still reach the st-rule loop"
     );
 }

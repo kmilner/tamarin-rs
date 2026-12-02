@@ -93,15 +93,15 @@ pub struct NdcCheckedCache {
 /// `theory_name` feeds the two `[Theory NAME] No Deconstruction Chain
 /// checks started/ended` markers; `None` suppresses them.
 pub fn check_close_intr_rule(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     theory_name: Option<&str>,
     deduction_chain_check: bool,
     initial: &[IntrRuleAC],
     parameters: crate::constraint::solver::sources::IntegerParameters,
 ) -> Result<NdcCheckedCache, crate::prove::ProveError> {
     let assembled = crate::constraint::solver::context::ProofContext::assemble_intruder_rules(
-        &maude.maude_sig(),
-        maude,
+        &algebra.maude_sig(),
+        algebra,
         initial,
     )
     .map_err(|error| crate::prove::ProveError::maude("intruder rules", error))?;
@@ -111,7 +111,7 @@ pub fn check_close_intr_rule(
             ndc_funs: Vec::new(),
         });
     }
-    let (ndc_funs, cache) = pretty_ndc_check(maude, theory_name, assembled, parameters)?;
+    let (ndc_funs, cache) = pretty_ndc_check(algebra, theory_name, assembled, parameters)?;
     Ok(NdcCheckedCache {
         cache: cache.into(),
         ndc_funs,
@@ -468,7 +468,7 @@ fn deduction_lemma_guarded(s: &[LNFact], fact_term: &LNTerm) -> Guarded {
 /// the all-traces lemma = the fact IS derivable without chaining).
 ///
 /// The theory is HS `modifiedTheory1/2` (CloseRule.hs), built
-/// structurally over the parent signature already on `maude`: the `Out0`
+/// structurally over the parent signature already on `algebra`: the `Out0`
 /// rule, the restriction(s) and the `Deduction` lemma are constructed as
 /// values ([`deduction_rule`], [`deduction_restrictions`],
 /// [`deduction_lemma_guarded`]) — no text render, parse or re-elaborate.
@@ -487,7 +487,7 @@ fn deduction_lemma_guarded(s: &[LNFact], fact_term: &LNTerm) -> Guarded {
 /// without `TraceFound` and so answers `false`.  Unset (the default) the
 /// search is unbounded, which is the HS-faithful configuration.
 fn prove_deduction_theory(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     intr_modified: &IntrRuleCache,
     s: &[LNFact],
     fact_term: &LNTerm,
@@ -502,7 +502,7 @@ fn prove_deduction_theory(
     let restrictions = deduction_restrictions(with_only_once_d);
     let g = deduction_lemma_guarded(s, fact_term);
     let ctx = ProofContext::try_with_options(
-        maude.clone(),
+        algebra.clone(),
         rules,
         ProofContextOptions {
             restrictions: restrictions.clone(),
@@ -526,7 +526,7 @@ fn prove_deduction_theory(
 /// `facts` without chaining?  `intr_modified` is the `boundToOne`-mapped
 /// cache injected into every decomposition's theory.
 fn deduction_check(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     intr_modified: &BoundToOneCache<'_>,
     fact: &LNFact,
     facts: &[LNFact],
@@ -551,7 +551,7 @@ fn deduction_check(
     let all_traces_found = |with_ood: bool| -> Result<bool, crate::prove::ProveError> {
         for s in &set_d {
             if !prove_deduction_theory(
-                maude,
+                algebra,
                 intr_modified.modified(),
                 s,
                 fact_term,
@@ -650,7 +650,7 @@ impl<'a> BoundToOneCache<'a> {
 /// `inst1_sigma`, is the chained conclusion derivable from the combined
 /// premises without chaining?
 fn chained_rules_deduction_test(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     intr_modified: &BoundToOneCache<'_>,
     inst_sigma: &IntrRuleAC,
     inst1_sigma: &IntrRuleAC,
@@ -672,7 +672,7 @@ fn chained_rules_deduction_test(
     if ded_naive(&fact_to_deduce.terms()[0], &terms) {
         return Ok(true);
     }
-    deduction_check(maude, intr_modified, fact_to_deduce, &facts)
+    deduction_check(algebra, intr_modified, fact_to_deduce, &facts)
 }
 
 /// Shape guard of HS `ndcCheck`'s first clause: a deconstruction rule with
@@ -708,7 +708,7 @@ struct ChainablePair<'a> {
 /// unification, both the instantiation and the deduction work stay
 /// thunks inside the `Just`.
 fn ndc_check_prepare<'a>(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     r: &'a IntrRuleAC,
     r1: &IntrRuleAC,
 ) -> Result<Option<ChainablePair<'a>>, crate::prove::ProveError> {
@@ -721,7 +721,7 @@ fn ndc_check_prepare<'a>(
     let conc = r.conclusions[0].clone();
     let kd_prem1 = get_deconstr_rule_kd_prem(&fresh_inst1).clone();
     let unifs = crate::rule::unify_ln_fact_eqs(
-        maude,
+        algebra,
         &[Equal {
             lhs: conc,
             rhs: kd_prem1,
@@ -747,7 +747,7 @@ fn ndc_check_prepare<'a>(
 /// chain short-circuits on the first failure, so the unifiers past it are
 /// never instantiated.
 fn ndc_check_eval(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     intr_modified: &BoundToOneCache<'_>,
     pair: ChainablePair<'_>,
 ) -> Result<bool, crate::prove::ProveError> {
@@ -763,7 +763,7 @@ fn ndc_check_eval(
         let s_fresh = LNSubstVFresh::from_list(u_pairs);
         let sigma = s_fresh.fresh_to_free_avoiding(|n| fresh.fresh_idents(n));
         if !chained_rules_deduction_test(
-            maude,
+            algebra,
             intr_modified,
             &r.clone().apply(&sigma),
             &fresh_inst1.clone().apply(&sigma),
@@ -784,7 +784,7 @@ fn ndc_check_eval(
 /// rules' head fun NDC-joined; returns the tagged functions plus the
 /// concatenated (possibly tagged) groups in group order.
 fn apply_ndc_check(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     intr_r: &[IntrRuleAC],
     groups: Vec<Vec<IntrRuleAC>>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -812,14 +812,14 @@ fn apply_ndc_check(
         let mut chainable = Vec::new();
         for x in &group {
             for y in &group {
-                if let Some(pair) = ndc_check_prepare(maude, x, y)? {
+                if let Some(pair) = ndc_check_prepare(algebra, x, y)? {
                     chainable.push(pair);
                 }
             }
         }
         let mut is_ndc = !chainable.is_empty();
         for pair in chainable.into_iter().rev() {
-            if !ndc_check_eval(maude, &intr_modified, pair)? {
+            if !ndc_check_eval(algebra, &intr_modified, pair)? {
                 is_ndc = false;
                 break;
             }
@@ -853,7 +853,7 @@ fn apply_ndc_check(
 /// `functions:` header) and the final cache
 /// `checked ++ builtInOrConstrOrNDC ++ all-subterm`.
 pub fn pretty_ndc_check(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     theory_name: Option<&str>,
     init_rules: Vec<IntrRuleAC>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -869,7 +869,7 @@ pub fn pretty_ndc_check(
         }
     };
     marker("started");
-    let result = apply_ndc_check(maude, &init_rules, checked_groups, parameters);
+    let result = apply_ndc_check(algebra, &init_rules, checked_groups, parameters);
     marker("ended");
     let (tagged, checked_rules) = result?;
     Ok((

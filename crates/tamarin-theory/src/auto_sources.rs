@@ -280,7 +280,7 @@ fn rule_e_name(o: &OpenProtoRule) -> &str {
 /// theory-item plumbing: given the protocol rules and the open-chain cases,
 /// compute the rule AUTO annotations and the source-lemma formula.
 pub(crate) fn add_auto_sources_lemma(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     rules: &[OpenProtoRule],
     chains: &[((NodeConc, NodePrem), System)],
 ) -> Result<AutoSourcesResult, tamarin_term::maude_proc::AlgebraError> {
@@ -425,7 +425,7 @@ pub(crate) fn add_auto_sources_lemma(
                             continue;
                         }
                         let fout = rename_avoiding(tout.clone(), protterm);
-                        if maude.unifiable(&[Equal {
+                        if algebra.unifiable(&[Equal {
                             lhs: protterm.clone(),
                             rhs: fout,
                         }])? {
@@ -459,7 +459,7 @@ pub(crate) fn add_auto_sources_lemma(
                             continue;
                         }
                         let unifout = rename_avoiding(fout.clone(), fact);
-                        if crate::rule::unifiable_ln_facts(maude, fact, &unifout)? {
+                        if crate::rule::unifiable_ln_facts(algebra, fact, &unifout)? {
                             outs.push((*rout_i, fout.clone()));
                         }
                     }
@@ -650,7 +650,7 @@ fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) {
 /// re-running the check.  Returns `true` iff anything was added.
 pub fn apply_auto_sources(
     elaborated: &mut crate::theory::Theory,
-    maude: AlgebraSession,
+    algebra: AlgebraSession,
     pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
     ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -670,7 +670,7 @@ pub fn apply_auto_sources(
     unfold_rule_variants(&mut prepared);
     let rules = auto_source_rule_names(&prepared.rules().cloned().collect::<Vec<_>>());
     let mut ctx = ProofContext::try_with_options(
-        maude.clone(),
+        algebra.clone(),
         rules.clone(),
         ProofContextOptions {
             maude_pool: pool,
@@ -708,7 +708,7 @@ pub fn apply_auto_sources(
             }
         }
     }
-    let result = add_auto_sources_lemma(&maude, &rules, &chains)
+    let result = add_auto_sources_lemma(&algebra, &rules, &chains)
         .map_err(|error| crate::prove::ProveError::maude("", error))?;
     *elaborated = prepared;
 

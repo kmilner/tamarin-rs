@@ -351,7 +351,7 @@ fn visit_forked(
             // A case that went on past a failed algebra query holds a
             // subtree built on a placeholder. Its result is the failure, so
             // that the cases are cut where a returned error cuts them.
-            worker_ctx.maude.check_backend_status()?;
+            worker_ctx.algebra.check_backend_status()?;
             Ok((name, child, search.depth_limit_hit))
         };
         let solved = |(_, child, _): &(_, ProofNode, _)| matches!(child.status, NodeStatus::Solved);
@@ -602,7 +602,7 @@ pub(crate) fn run_proof_search_at_depth(
     }
     // Simplifier passes without an error channel record a failed algebra
     // query and continue. Such a tree is not a result.
-    ctx.maude.check_backend_status()?;
+    ctx.algebra.check_backend_status()?;
     Ok(root)
 }
 
@@ -1350,7 +1350,7 @@ mod tests {
         std::sync::Arc::new(
             tamarin_term::maude_proc::MaudePool::new(
                 &require_maude_path().unwrap(),
-                (*ctx.maude.maude_sig()).clone(),
+                (*ctx.algebra.maude_sig()).clone(),
                 size,
                 Default::default(),
             )
@@ -1415,12 +1415,12 @@ mod tests {
         .unwrap();
         let (theory, _) = crate::closed_theory::close_theory(
             crate::elaborate::elaborate(&theory).unwrap(),
-            &ctx.maude,
+            &ctx.algebra,
             None,
         )
         .unwrap();
         let session =
-            crate::prove::ProverSession::build(&theory, ctx.maude.clone(), Default::default())
+            crate::prove::ProverSession::build(&theory, ctx.algebra.clone(), Default::default())
                 .unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let mut releases = Vec::new();

@@ -161,7 +161,7 @@ impl From<AlgebraError> for VariantsError {
 /// the results are written back in source order either way.
 pub fn populate_rule_variants(
     elaborated: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(), VariantsError> {
     let outs: Result<Vec<Option<RuleVariants>>, VariantsError> = if let Some(pool) = pool {
@@ -188,7 +188,7 @@ pub fn populate_rule_variants(
                 let TheoryItem::Rule(opr) = item else {
                     return Ok(None);
                 };
-                variants_proto_rule(maude, &opr.rule).map(Some)
+                variants_proto_rule(algebra, &opr.rule).map(Some)
             })
             .collect()
     };
@@ -212,12 +212,12 @@ pub fn populate_rule_variants(
 /// ([`crate::closed_theory::PreparedTheory::close`]) removes them.
 pub fn prepare_theory_rules(
     theory: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&MaudePool>,
     reject_unsupported: bool,
 ) -> Result<crate::wellformedness::WfReport, VariantsError> {
-    populate_rule_variants(theory, maude, pool)?;
-    let report = crate::wellformedness::check_wellformedness(theory, Some(maude))?;
+    populate_rule_variants(theory, algebra, pool)?;
+    let report = crate::wellformedness::check_wellformedness(theory, Some(algebra))?;
     let fatal = crate::wellformedness::variants::fatal_wf_errors(&report);
     if reject_unsupported && !fatal.is_empty() {
         return Err(VariantsError::UnsupportedInput(fatal));
@@ -230,11 +230,11 @@ pub fn prepare_theory_rules(
 /// breaker annotation must retain the same ordering.
 pub(crate) fn reprepare_theory_rules(
     theory: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(), VariantsError> {
-    populate_rule_variants(theory, maude, pool)?;
-    finish_theory_rules(theory, maude)
+    populate_rule_variants(theory, algebra, pool)?;
+    finish_theory_rules(theory, algebra)
 }
 
 /// `closeTheoryWithMaude`'s rule step on prepared rules: drop the
@@ -242,16 +242,16 @@ pub(crate) fn reprepare_theory_rules(
 /// loop breakers.
 pub(crate) fn finish_theory_rules(
     theory: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> Result<(), VariantsError> {
-    retain_rules_with_variants(theory, maude)?;
+    retain_rules_with_variants(theory, algebra)?;
     let macros: Vec<_> = theory.macros().cloned().collect();
     for item in &mut theory.items {
         if let TheoryItem::Rule(rule) = item {
             rule.expand_variant_macros(&macros);
         }
     }
-    crate::constraint::solver::context::annotate_theory_loop_breakers(theory, maude)?;
+    crate::constraint::solver::context::annotate_theory_loop_breakers(theory, algebra)?;
     Ok(())
 }
 
@@ -259,10 +259,10 @@ pub(crate) fn finish_theory_rules(
 /// standalone solver context.
 pub fn prepare_open_rule_variant(
     rule: &mut OpenProtoRule,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> Result<(), VariantsError> {
     if rule.variants == RuleVariants::Unprepared {
-        rule.variants = variants_proto_rule(maude, &rule.rule)?;
+        rule.variants = variants_proto_rule(algebra, &rule.rule)?;
     }
     Ok(())
 }
@@ -270,11 +270,11 @@ pub fn prepare_open_rule_variant(
 /// HS `variantsProtoRule` (RuleVariants.hs): `NoVariants` for `Nothing`,
 /// `Closed` for `Just ruAC`; never `Unprepared`.
 pub fn variants_proto_rule(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     rule: &ProtoRuleE,
 ) -> Result<RuleVariants, VariantsError> {
     use tamarin_term::function_symbols::FunSym;
-    let sig = maude.maude_sig();
+    let sig = algebra.maude_sig();
     let reducible = |t: &LNTerm| t.any_fun_sym(|f| !sig.irreducible_fun_syms_fast.contains(f));
     let has_reducible = rule
         .premises
@@ -291,7 +291,7 @@ pub fn variants_proto_rule(
     // backend for the variants of the rule's terms and requires the identity
     // before either answer.
     if !has_reducible {
-        confirm_identity_variant(maude, rule)?;
+        confirm_identity_variant(algebra, rule)?;
         if identity_is_fresh_redundant(rule) {
             return Ok(RuleVariants::NoVariants);
         }
@@ -418,7 +418,7 @@ pub fn variants_proto_rule(
     let packed = Term::App(FunSym::List, abstracted_terms.into());
     // `removeRenamings` is HS's reply conversion, which Maude's replies have
     // had already; the in-process backends' families have not.
-    let raw_substs: Vec<Vec<(LVar, LNTerm)>> = maude
+    let raw_substs: Vec<Vec<(LVar, LNTerm)>> = algebra
         .variants(&packed)?
         .into_iter()
         .map(|pairs| LNSubstVFresh::from_list(pairs).remove_renamings().to_list())
@@ -460,7 +460,7 @@ pub fn variants_proto_rule(
                     .fresh_to_free_avoiding(|n| fresh.fresh_idents(n));
                 let mut premises = Vec::with_capacity(premise_terms_for_filter.len());
                 for t in &premise_terms_for_filter {
-                    premises.push(maude.reduce(&apply_vterm(&subst, t.clone()))?);
+                    premises.push(algebra.reduce(&apply_vterm(&subst, t.clone()))?);
                 }
                 let redundant = freshly_introduced.iter().any(|t| {
                     let ft = apply_vterm(&subst, t.clone());
@@ -486,7 +486,7 @@ pub fn variants_proto_rule(
             let normalised_pairs: Vec<(LVar, LNTerm)> = composed
                 .to_list()
                 .into_iter()
-                .map(|(k, t)| Ok((k, maude.reduce(&t)?)))
+                .map(|(k, t)| Ok((k, algebra.reduce(&t)?)))
                 .collect::<Result<_, AlgebraError>>()?;
             let normalised = LNSubstVFresh::from_list(normalised_pairs);
             // removeRenamings (post-compose, HS RuleVariants.hs)
@@ -509,7 +509,7 @@ pub fn variants_proto_rule(
     // `simpSingleton`, which folds a singleton disjunction into that shared
     // substitution (EquationStore.hs).
     let (common_subst, residual) = crate::tools::equation_store::EquationStore::simp_disjunction(
-        maude,
+        algebra,
         &mut fresh,
         |_, _| Ok(false),
         composed_substs,
@@ -550,11 +550,11 @@ pub fn variants_proto_rule(
 /// denotes. The caller keeps that representation, so what it prints and
 /// stores does not change. Elsewhere this asks nothing.
 fn confirm_identity_variant(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     rule: &ProtoRuleE,
 ) -> Result<(), VariantsError> {
     use tamarin_term::function_symbols::FunSym;
-    if maude.backend().may_supply_variants_in_rust() {
+    if algebra.backend().may_supply_variants_in_rust() {
         return Ok(());
     }
     let terms: Vec<LNTerm> = rule
@@ -565,7 +565,7 @@ fn confirm_identity_variant(
         .flat_map(|fact| fact.terms().iter().cloned())
         .chain(rule.new_vars.iter().cloned())
         .collect();
-    let family = maude.variants(&Term::App(FunSym::List, terms.into()))?;
+    let family = algebra.variants(&Term::App(FunSym::List, terms.into()))?;
     match family.as_slice() {
         [only] if LNSubstVFresh::from_list(only.clone()).is_renaming() => Ok(()),
         _ => {
@@ -616,14 +616,14 @@ fn identity_is_fresh_redundant(rule: &ProtoRuleE) -> bool {
 /// `null recomputedVariants` of HS `variantsCheck` (Wellformedness.hs):
 /// whether `variantsProtoRule` returns `Nothing` for the rule.
 pub fn open_rule_has_no_variants(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     opr: &OpenProtoRule,
 ) -> Result<bool, VariantsError> {
     Ok(match &opr.variants {
         RuleVariants::NoVariants => true,
         RuleVariants::Closed { .. } => false,
         RuleVariants::Unprepared => {
-            variants_proto_rule(maude, &opr.rule)? == RuleVariants::NoVariants
+            variants_proto_rule(algebra, &opr.rule)? == RuleVariants::NoVariants
         }
     })
 }
@@ -635,12 +635,12 @@ pub fn open_rule_has_no_variants(
 /// name, and each has its own variant result.
 pub fn retain_rules_with_variants(
     theory: &mut Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> Result<(), VariantsError> {
     let mut keep = Vec::with_capacity(theory.items.len());
     for item in &theory.items {
         keep.push(match item {
-            TheoryItem::Rule(rule) => !open_rule_has_no_variants(maude, rule)?,
+            TheoryItem::Rule(rule) => !open_rule_has_no_variants(algebra, rule)?,
             _ => true,
         });
     }
