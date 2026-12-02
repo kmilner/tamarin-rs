@@ -473,10 +473,10 @@ fn proved_only_takes_no_normal_form_verdict_from_rust() {
     }
 }
 
-/// Rules whose variants the retired specialised solvers did not cover: a
-/// destructor or an inverse above an exponentiation or an exclusive-or of
-/// two received messages. The contract export of Maude's listings lists their families,
-/// and the proofs are those of the Maude backend. Where it gives up (here
+/// Rules with a destructor or an inverse above an exponentiation or an
+/// exclusive-or of two received messages. The contract export of Maude's
+/// listings lists their families, and the proofs are those of the Maude
+/// backend. Where it gives up (here
 /// after one question), no in-process route lists them: the run stops with
 /// an error that names the term and the backend and points at the Maude
 /// backend, without asking Maude, and nothing reaches stdout.

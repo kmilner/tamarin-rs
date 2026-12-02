@@ -41,7 +41,7 @@
 //! - [`algebra_backend`] — the choice of backend
 //! - [`algebra_provenance`] — which component answered each algebra question
 //! - `lean_unification` (with `lean-unification`) — requests to and replies
-//!   from the proved Lean exports, and native's variant proposers
+//!   from the proved Lean exports
 //! - `maude_ranks`, `unifier_presentation`, `lean_identity` (with
 //!   `lean-unification`) — Maude's term order, witness names and identity
 //!   tables for those requests

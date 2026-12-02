@@ -7,7 +7,7 @@ use tamarin_term::term::{f_app_list, f_app_no_eq};
 /// The query has a kind-level product (a Node beside the summands). Maude
 /// lists its variants, which keep the input shared between the probe and the
 /// observation. The contract export of Maude's listings gives up on a
-/// kind-level product and no specialised solver covers the query, so a
+/// kind-level product and no other in-process route lists variants, so a
 /// proved-only session reduces the product but stops at the variants with
 /// an error that points at the Maude backend.
 #[test]
@@ -285,7 +285,7 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
 /// lists the variants of the decryption and keeps the residual. A
 /// proved-only session reduces the product to the same residual, but the
 /// contract export of Maude's listings gives up on a kind-level product and
-/// no specialised solver covers the query, so it stops at the variants with
+/// no other in-process route lists variants, so it stops at the variants with
 /// an error that points at the Maude backend.
 #[test]
 fn kind_level_xor_decryption_variants_preserve_the_residual_on_maude() {

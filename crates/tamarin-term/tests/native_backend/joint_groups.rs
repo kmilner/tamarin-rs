@@ -58,7 +58,7 @@ fn certified_dh_xor_reduction_crosses_both_groups_and_the_checked_depth() {
 /// The query has a kind-level product (a Node beside the XOR summands). Maude
 /// lists its variants, which keep the sorted zero beside the Node. The
 /// contract export of Maude's listings gives up on a kind-level product and
-/// no specialised solver covers the query, so proved-only stops the session
+/// no other in-process route lists variants, so proved-only stops the session
 /// with an error that points at the Maude backend; it still reduces the
 /// product.
 #[test]
