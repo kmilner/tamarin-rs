@@ -154,7 +154,7 @@ fn selecting() -> AlgebraSession {
         MISSING,
         sig.refresh(),
         AlgebraBackend::ProvedOnly,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
     )
     .unwrap()
 }

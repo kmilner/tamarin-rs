@@ -167,7 +167,7 @@ fn variable_order_cache_hits_and_restarts() {
         return;
     };
     let sig = crate::maude_sig::xor_maude_sig();
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let first = AlgebraSession::start_with_caches(&path, sig.clone(), caches.clone()).unwrap();
     let second = AlgebraSession::start_with_caches(&path, sig, caches).unwrap();
     let cmd = b"unify in MSG : tamxor(x2048:Msg,x2049:Msg) =? tamxor(x2050:Msg,x2051:Msg) .\n";
@@ -426,7 +426,7 @@ fn pool_acquire_release_size() {
         &path,
         pair_maude_sig(),
         3,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
     )
     .expect("pool");
     let pool = Arc::new(pool);
@@ -567,7 +567,7 @@ fn pool_sequential_reuse_stays_at_one_spawned() {
         &path,
         pair_maude_sig(),
         4,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
     )
     .expect("pool");
     assert_eq!(pool.size(), 4);
@@ -600,7 +600,7 @@ fn pool_recovers_after_a_panicking_exchange() {
         &path,
         pair_maude_sig(),
         1,
-        Arc::new(SharedMaudeCaches::default()),
+        Arc::new(SessionCaches::default()),
         AlgebraBackend::Maude,
     )
     .expect("pool");
@@ -689,7 +689,7 @@ fn pool_parallel_reduce_returns_correct_results() {
             // Each query set gets a private cache.  A shared reduce cache
             // would let one thread's answer satisfy another thread's query
             // without IPC.
-            Arc::new(SharedMaudeCaches::default()),
+            Arc::new(SessionCaches::default()),
         )
         .expect("pool"),
     );
@@ -726,7 +726,7 @@ fn pool_blocks_when_exhausted() {
             &path,
             pair_maude_sig(),
             1,
-            Arc::new(SharedMaudeCaches::default()),
+            Arc::new(SessionCaches::default()),
         )
         .expect("pool"),
     );
@@ -749,7 +749,7 @@ fn pool_blocks_when_exhausted() {
     t.join().unwrap();
 }
 
-/// Two handles on one `SharedMaudeCaches`: a `reduce` computed on
+/// Two handles on one `SessionCaches`: a `reduce` computed on
 /// handle A is a shared-cache hit on handle B, eliding B's subprocess
 /// round-trip entirely.  `norm_count` bumps only on a real round-trip
 /// (`reduce` returns before the bump on the cache-hit, no-reducible,
@@ -768,7 +768,7 @@ fn shared_caches_elide_round_trip_across_handles() {
         }
     };
     let sig = crate::maude_sig::xor_maude_sig();
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let a = AlgebraSession::start_with_caches(&path, sig.clone(), Arc::clone(&caches))
         .expect("start a");
     let b = AlgebraSession::start_with_caches(&path, sig, Arc::clone(&caches)).expect("start b");
@@ -1236,7 +1236,7 @@ fn a_proved_only_pool_leases_ready_members_without_a_process() {
             "/nonexistent/maude",
             pair_maude_sig(),
             2,
-            Arc::new(SharedMaudeCaches::default()),
+            Arc::new(SessionCaches::default()),
             AlgebraBackend::ProvedOnly,
         )
         .unwrap(),
@@ -1264,7 +1264,7 @@ fn a_proved_only_pool_leases_ready_members_without_a_process() {
 #[test]
 fn a_cancelled_job_latches_no_failure() {
     use tamarin_utils::cancellation::{CancellationGuard, CancellationScope, CancellationToken};
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let request = CancellationToken::default();
     let job = CancellationScope::new(Some(request.clone()));
     {
@@ -1296,7 +1296,7 @@ fn a_cancelled_job_latches_no_failure() {
 #[test]
 fn a_job_holds_its_failure_until_its_result_is_used() {
     use tamarin_utils::cancellation::{CancellationGuard, CancellationScope, CancellationToken};
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let request = CancellationToken::default();
     let map = CancellationScope::new(Some(request.clone()));
     let used = CancellationScope::job(Some(map.token()));
@@ -1820,7 +1820,7 @@ mod maude_listing {
             "/nonexistent/maude",
             sig.refresh(),
             backend,
-            Arc::new(SharedMaudeCaches::default()),
+            Arc::new(SessionCaches::default()),
         )
         .unwrap()
     }
