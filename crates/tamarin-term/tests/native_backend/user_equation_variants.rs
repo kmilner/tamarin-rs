@@ -1,3 +1,6 @@
+//! Variants of theories with user equations beside the built-in ones (pairing,
+//! Diffie-Hellman, exclusive-or), and of kind-level products, on which the
+//! contract export of Maude's listings gives up.
 use super::*;
 use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
 use tamarin_term::lterm::{Name, NameTag};
