@@ -28,7 +28,7 @@ fn variable(name: &str) -> LNTerm {
 /// when no in-process route lists the variants of a request.
 fn unsupported_variants<T: std::fmt::Debug>(result: &Result<T, MaudeError>) -> bool {
     use tamarin_term::maude_proc::VARIANTS_UNSUPPORTED;
-    matches!(result, Err(MaudeError::NativeFailure(reason))
+    matches!(result, Err(MaudeError::NativeFailure { reason, .. })
         if reason.starts_with(VARIANTS_UNSUPPORTED) && reason.contains("--algebra-backend=maude"))
 }
 
@@ -374,10 +374,13 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
     h.set_maude_variants_work(1);
     assert!(matches!(
         h.variants(&too_large),
-        Err(MaudeError::NativeFailure(_))
+        Err(MaudeError::NativeFailure { .. })
     ));
     let reason = peer.check_backend_status().unwrap_err().to_string();
-    assert!(reason.contains("native algebra backend failed"), "{reason}");
+    assert!(
+        reason.starts_with("proved-only algebra backend failed: "),
+        "{reason}"
+    );
     // Later queries on any handle of the session cannot proceed.
     assert!(peer.variants(&query).is_err());
     assert!(h.variants(&query).is_err());

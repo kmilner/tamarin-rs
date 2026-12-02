@@ -1550,6 +1550,51 @@ fn a_cancelled_maude_call_stays_a_cancellation() {
     }
 }
 
+/// A failure of an in-process backend names that backend and is not
+/// reported as a Maude error; a failure of Maude still is.
+#[test]
+fn an_in_process_failure_is_not_reported_as_a_maude_error() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::maude_proc::MaudeError;
+    let failure = || MaudeError::NativeFailure {
+        backend: AlgebraBackend::ProvedOnly,
+        reason: "boom".into(),
+    };
+    let error = ProveError::maude("source matching failed", failure());
+    assert!(matches!(error, ProveError::InProcess(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "source matching failed: proved-only algebra backend failed: boom"
+    );
+    assert_eq!(
+        ProveError::from(failure()).to_string(),
+        "proved-only algebra backend failed: boom"
+    );
+    let unsupported = ProveError::from(MaudeError::UnsupportedOperation("matching"));
+    assert!(
+        matches!(unsupported, ProveError::InProcess(_)),
+        "{unsupported:?}"
+    );
+    assert_eq!(
+        ProveError::from(MaudeError::Spawn("no maude".into())).to_string(),
+        "Maude error: spawn error: no maude"
+    );
+    let variants = crate::tools::rule_variants::VariantsError::from(failure());
+    assert_eq!(
+        variants.to_string(),
+        "proved-only algebra backend failed: boom"
+    );
+    assert!(matches!(
+        ProveError::from(variants),
+        ProveError::InProcess(_)
+    ));
+    let store = crate::tools::equation_store::AddEqsError::from(failure());
+    assert_eq!(
+        store.to_string(),
+        "proved-only algebra backend failed: boom"
+    );
+}
+
 /// What a backend-failure row's operation returns once its backend fails.
 enum Failure {
     /// `ProveError::Maude`: the Maude process died under the operation.

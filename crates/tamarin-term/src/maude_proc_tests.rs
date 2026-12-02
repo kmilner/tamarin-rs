@@ -1280,7 +1280,10 @@ fn a_cancelled_job_latches_no_failure() {
         MaudeError::UnsupportedOperation("matching")
     ));
     // The first failure stays the session's.
-    let error = caches.fail(|| NativeFailure::Absorbed("later".into()));
+    let error = caches.fail(|| NativeFailure::Absorbed {
+        in_process: None,
+        reason: "later".into(),
+    });
     assert!(matches!(
         error,
         MaudeError::UnsupportedOperation("matching")
@@ -1314,10 +1317,16 @@ fn a_job_holds_its_failure_until_its_result_is_used() {
     {
         let _guard = CancellationGuard::new(Some(used.token()));
         job_status().unwrap();
-        let error = caches.fail(|| NativeFailure::Absorbed("boom".into()));
+        let error = caches.fail(|| NativeFailure::Absorbed {
+            in_process: None,
+            reason: "boom".into(),
+        });
         assert!(error.to_string().contains("boom"), "{error}");
         // The first failure stays the job's, and its nested work fails too.
-        let error = caches.fail(|| NativeFailure::Absorbed("later".into()));
+        let error = caches.fail(|| NativeFailure::Absorbed {
+            in_process: None,
+            reason: "later".into(),
+        });
         assert!(error.to_string().contains("boom"), "{error}");
         let nested = CancellationScope::new(Some(used.token()));
         let _nested = CancellationGuard::new(Some(nested.token()));
@@ -1710,7 +1719,7 @@ mod maude_listing {
             "{result:?}"
         );
         match result {
-            Err(MaudeError::NativeFailure(reason)) => reason,
+            Err(MaudeError::NativeFailure { reason, .. }) => reason,
             other => unreachable!("{other:?}"),
         }
     }

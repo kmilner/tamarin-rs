@@ -401,7 +401,11 @@ impl EquationStore {
 
 #[derive(Debug, Clone)]
 pub enum AddEqsError {
+    /// A failure of the Maude backend, or of a request to it.
     Maude(String),
+    /// A failure of an in-process algebra backend (native or proved-only),
+    /// whose message names the backend.
+    InProcess(String),
     /// A cancelled Maude call stays a cancellation.
     Cancelled,
 }
@@ -410,6 +414,7 @@ impl From<MaudeError> for AddEqsError {
     fn from(error: MaudeError) -> Self {
         match error {
             MaudeError::Cancelled => AddEqsError::Cancelled,
+            error if error.in_process() => AddEqsError::InProcess(error.to_string()),
             error => AddEqsError::Maude(error.to_string()),
         }
     }
@@ -419,6 +424,7 @@ impl std::fmt::Display for AddEqsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AddEqsError::Maude(s) => write!(f, "Maude error: {}", s),
+            AddEqsError::InProcess(s) => f.write_str(s),
             AddEqsError::Cancelled => f.write_str("request cancelled"),
         }
     }
@@ -1298,6 +1304,9 @@ fn remove_permutations_error(error: tamarin_term::maude_proc::MaudeError) -> Add
     match AddEqsError::from(error) {
         AddEqsError::Maude(message) => {
             AddEqsError::Maude(format!("remove_permutations: {message}"))
+        }
+        AddEqsError::InProcess(message) => {
+            AddEqsError::InProcess(format!("remove_permutations: {message}"))
         }
         cancelled => cancelled,
     }

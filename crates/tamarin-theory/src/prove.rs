@@ -22,7 +22,11 @@ pub enum ProveError {
     Guarded(String),
     InvalidHeuristic(String),
     Ranking(RankingError),
+    /// A failure of the Maude backend, or of a request to it.
     Maude(String),
+    /// A failure of an in-process algebra backend (native or proved-only),
+    /// whose message names the backend.
+    InProcess(String),
     UnsupportedInput(String),
 }
 
@@ -36,6 +40,9 @@ impl From<crate::tools::equation_store::AddEqsError> for ProveError {
     fn from(error: crate::tools::equation_store::AddEqsError) -> Self {
         match error {
             crate::tools::equation_store::AddEqsError::Maude(message) => Self::Maude(message),
+            crate::tools::equation_store::AddEqsError::InProcess(message) => {
+                Self::InProcess(message)
+            }
             crate::tools::equation_store::AddEqsError::Cancelled => Self::Cancelled,
         }
     }
@@ -59,6 +66,9 @@ impl From<crate::tools::rule_variants::VariantsError> for ProveError {
     fn from(error: crate::tools::rule_variants::VariantsError) -> Self {
         match error {
             crate::tools::rule_variants::VariantsError::Maude(message) => Self::Maude(message),
+            crate::tools::rule_variants::VariantsError::InProcess(message) => {
+                Self::InProcess(message)
+            }
             crate::tools::rule_variants::VariantsError::Cancelled => Self::Cancelled,
             other => Self::UnsupportedInput(other.to_string()),
         }
@@ -89,13 +99,19 @@ fn guarded_or_error(f: &crate::formula::LNFormula) -> Result<Guarded, ProveError
 }
 
 impl ProveError {
-    /// A failed Maude call made for `context`. A cancelled call stays a
-    /// cancellation instead of becoming a Maude error.
+    /// A failed algebra call made for `context`. A cancelled call stays a
+    /// cancellation instead of becoming a backend error, and a failure of an
+    /// in-process backend is not reported as a Maude error.
     pub(crate) fn maude(context: &str, error: tamarin_term::maude_proc::MaudeError) -> Self {
+        let message = if context.is_empty() {
+            error.to_string()
+        } else {
+            format!("{context}: {error}")
+        };
         match error {
             tamarin_term::maude_proc::MaudeError::Cancelled => ProveError::Cancelled,
-            error if context.is_empty() => ProveError::Maude(error.to_string()),
-            error => ProveError::Maude(format!("{context}: {error}")),
+            error if error.in_process() => ProveError::InProcess(message),
+            _ => ProveError::Maude(message),
         }
     }
 }
@@ -109,6 +125,7 @@ impl std::fmt::Display for ProveError {
             ProveError::InvalidHeuristic(m) => f.write_str(m),
             ProveError::Ranking(m) => write!(f, "goal ranking: {m}"),
             ProveError::Maude(m) => write!(f, "Maude error: {m}"),
+            ProveError::InProcess(m) => f.write_str(m),
             ProveError::UnsupportedInput(m) => write!(f, "{m}"),
         }
     }
@@ -123,6 +140,7 @@ impl std::error::Error for ProveError {
             | ProveError::Guarded(_)
             | ProveError::InvalidHeuristic(_)
             | ProveError::Maude(_)
+            | ProveError::InProcess(_)
             | ProveError::UnsupportedInput(_) => None,
         }
     }

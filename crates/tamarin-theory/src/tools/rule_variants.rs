@@ -104,7 +104,11 @@ pub(crate) fn closed_rule_as_open(
 
 #[derive(Debug, Clone)]
 pub enum VariantsError {
+    /// A failure of the Maude backend, or of a request to it.
     Maude(String),
+    /// A failure of an in-process algebra backend (native or proved-only),
+    /// whose message names the backend.
+    InProcess(String),
     /// A cancelled Maude call stays a cancellation.
     Cancelled,
     MissingMaudeForExplicitVariants,
@@ -115,6 +119,7 @@ impl std::fmt::Display for VariantsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             VariantsError::Maude(s) => write!(f, "Maude error: {}", s),
+            VariantsError::InProcess(s) => f.write_str(s),
             VariantsError::Cancelled => f.write_str("request cancelled"),
             VariantsError::MissingMaudeForExplicitVariants => write!(
                 f,
@@ -133,6 +138,9 @@ impl From<crate::tools::equation_store::AddEqsError> for VariantsError {
     fn from(error: crate::tools::equation_store::AddEqsError) -> Self {
         match error {
             crate::tools::equation_store::AddEqsError::Maude(message) => Self::Maude(message),
+            crate::tools::equation_store::AddEqsError::InProcess(message) => {
+                Self::InProcess(message)
+            }
             crate::tools::equation_store::AddEqsError::Cancelled => Self::Cancelled,
         }
     }
@@ -142,6 +150,7 @@ impl From<MaudeError> for VariantsError {
     fn from(e: MaudeError) -> Self {
         match e {
             MaudeError::Cancelled => VariantsError::Cancelled,
+            e if e.in_process() => VariantsError::InProcess(e.to_string()),
             e => VariantsError::Maude(e.to_string()),
         }
     }

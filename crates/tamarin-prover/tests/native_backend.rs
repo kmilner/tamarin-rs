@@ -378,9 +378,10 @@ fn the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error() 
         assert!(!stdout.contains("verified"), "{backend}: {stdout}");
         assert!(!stdout.contains("falsified"), "{backend}: {stdout}");
         for part in [
-            "error: Maude error: native algebra backend failed: no in-process route lists the \
-             variants of "
-                .to_owned(),
+            format!(
+                "error: {backend} algebra backend failed: no in-process route lists the \
+                 variants of "
+            ),
             format!(
                 " on --algebra-backend={backend}: the proved export of Maude's variant listings \
                  gave up: the equations are not AC-coherent"
@@ -391,6 +392,7 @@ fn the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error() 
         ] {
             assert!(error.contains(&part), "{backend}: {part}: {error}");
         }
+        assert!(!error.contains("Maude error"), "{backend}: {error}");
         let all = String::from_utf8_lossy(&output.stderr);
         let warning = all
             .find("AC Coherence Warning")
@@ -1059,10 +1061,10 @@ fn unlisted_rule_variants_print_the_equation_warnings_first() {
         assert_ne!(output.status.code(), Some(0), "{backend}: {all}");
         assert!(output.stdout.is_empty(), "{backend}: {all}");
         let error = all
-            .find(
-                "error: Maude error: native algebra backend failed: no in-process route lists \
-                 the variants of LIST(x, f(x)) on",
-            )
+            .find(&format!(
+                "error: {backend} algebra backend failed: no in-process route lists the \
+                 variants of LIST(x, f(x)) on"
+            ))
             .unwrap_or_else(|| panic!("{backend}: {all}"));
         let subterm = all
             .find(SUBTERM_WARNING)
