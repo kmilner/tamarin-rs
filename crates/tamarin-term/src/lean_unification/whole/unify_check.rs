@@ -242,6 +242,121 @@ fn write_term(
     Some(())
 }
 
+/// A form of `member` that two members share when one is the other up to an
+/// injective renaming of the variables of their images and the order of the
+/// arguments of AC and C operators, for the hints of the check: the image of
+/// each variable of the request in the packet's order, with every variable
+/// of an image written as the sorted list of the places where it occurs
+/// (the request variable whose image holds it and the operators and
+/// argument positions above it, any position below an AC or C operator) and
+/// the arguments of AC and C operators sorted. Members with different forms
+/// are not renamings of each other; members with one form may still not be
+/// renamings, which costs a hint only its use. `None` for a member outside
+/// the theory.
+fn renamed_form(packet: &Packet, theory: &Theory, member: &[(LVar, LNTerm)]) -> Option<Vec<u64>> {
+    /// Where each variable occurs: one path per occurrence.
+    fn places(
+        theory: &Theory,
+        t: &LNTerm,
+        path: &mut Vec<u64>,
+        out: &mut FxHashMap<LVar, Vec<Vec<u64>>>,
+    ) -> Option<()> {
+        match t {
+            Term::Lit(Lit::Var(v)) => out.entry(*v).or_default().push(path.clone()),
+            Term::Lit(Lit::Con(_)) => {}
+            Term::App(f, args) => {
+                let (kind, id) = theory.encode(*f, args.len())?;
+                let unordered = matches!(f, FunSym::Ac(_) | FunSym::C(_));
+                for (i, arg) in args.iter().enumerate() {
+                    path.extend([kind, id, if unordered { u64::MAX } else { i as u64 }]);
+                    places(theory, arg, path, out)?;
+                    path.truncate(path.len() - 3);
+                }
+            }
+        }
+        Some(())
+    }
+    /// The words of `t` with each variable as its class and the arguments of
+    /// AC and C operators sorted, behind a length.
+    fn write(
+        packet: &Packet,
+        theory: &Theory,
+        t: &LNTerm,
+        class: &FxHashMap<LVar, u64>,
+        out: &mut Vec<u64>,
+    ) -> Option<()> {
+        match t {
+            Term::Lit(Lit::Var(v)) => out.extend([0, *class.get(v)?, sort_word(v.sort)]),
+            Term::Lit(Lit::Con(n)) => {
+                out.extend([1, packet.names.id(*n)?, sort_word(sort_of_name(n))]);
+            }
+            Term::App(f, args) => {
+                let (kind, id) = theory.encode(*f, args.len())?;
+                let mut children = Vec::with_capacity(args.len());
+                for arg in args.iter() {
+                    let mut words = Vec::new();
+                    write(packet, theory, arg, class, &mut words)?;
+                    children.push(words);
+                }
+                if matches!(f, FunSym::Ac(_) | FunSym::C(_)) {
+                    children.sort_unstable();
+                }
+                out.extend([2, kind, id, args.len() as u64]);
+                for words in children {
+                    out.push(words.len() as u64);
+                    out.extend(words);
+                }
+            }
+        }
+        Some(())
+    }
+    let images: Vec<(u64, LNTerm)> = packet
+        .variables
+        .values()
+        .iter()
+        .enumerate()
+        .map(|(id, x)| {
+            let image = member
+                .iter()
+                .find(|(v, _)| v == x)
+                .map_or_else(|| Term::Lit(Lit::Var(*x)), |(_, t)| t.clone());
+            (id as u64, image)
+        })
+        .collect();
+    let mut occurrences: FxHashMap<LVar, Vec<Vec<u64>>> = FxHashMap::default();
+    let mut path = Vec::new();
+    for (id, image) in &images {
+        path.clear();
+        path.push(*id);
+        places(theory, image, &mut path, &mut occurrences)?;
+    }
+    // A variable's class is the rank of its sorted places among all of them.
+    let mut signatures: Vec<(Vec<Vec<u64>>, LVar)> = occurrences
+        .into_iter()
+        .map(|(v, mut paths)| {
+            paths.sort_unstable();
+            (paths, v)
+        })
+        .collect();
+    signatures.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut class: FxHashMap<LVar, u64> = FxHashMap::default();
+    let mut rank = 0u64;
+    for (i, (paths, v)) in signatures.iter().enumerate() {
+        if i > 0 && signatures[i - 1].0 != *paths {
+            rank += 1;
+        }
+        class.insert(*v, rank);
+    }
+    let mut out = Vec::new();
+    for (id, image) in &images {
+        let mut words = Vec::new();
+        write(packet, theory, image, &class, &mut words)?;
+        out.extend([*id, words.len() as u64]);
+        out.extend(words);
+    }
+    Some(out)
+}
+
 /// The family the rows of [`propose`] read back to, the inverse of
 /// [`write_member`]: the rows of each member, the row of `x` that names `x`
 /// itself as no binding and any other row as a binding, an identifier above
@@ -358,8 +473,32 @@ impl Proposal {
             by_rows.entry(member.as_slice()).or_insert(j);
             by_shape.entry(shape.as_slice()).or_insert(j);
         }
+        // The first proposed member with a given form up to the names of
+        // its range and the order of AC and C arguments ([`renamed_form`]).
+        let forms: Vec<Option<Vec<u64>>> = self
+            .family
+            .iter()
+            .map(|member| renamed_form(&self.packet, theory, member))
+            .collect();
+        let mut by_form: FxHashMap<&[u64], usize> = FxHashMap::default();
+        for (j, form) in forms.iter().enumerate() {
+            if let Some(form) = form {
+                by_form.entry(form.as_slice()).or_insert(j);
+            }
+        }
         let mut hints = Vec::with_capacity(proved.len());
         for (at, member) in proved.iter().enumerate() {
+            if let Some(form) = renamed_form(&self.packet, theory, member) {
+                let hint = if forms.get(at).and_then(Option::as_ref) == Some(&form) {
+                    Some(at)
+                } else {
+                    by_form.get(form.as_slice()).copied()
+                };
+                if let Some(hint) = hint {
+                    hints.push(hint as u64);
+                    continue;
+                }
+            }
             let mut written = Vec::new();
             let mut shape = Vec::new();
             let mut numbered: FxHashMap<LVar, u64> = FxHashMap::default();
