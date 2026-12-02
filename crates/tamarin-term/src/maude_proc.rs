@@ -473,8 +473,9 @@ struct UnifyCheckStats {
 }
 
 /// The memo caches for one theory session, shared (`Arc`) by the
-/// session's sequential `file_maude` handle AND every `MaudePool` member
-/// (run.rs wires one instance into both).  Under `--processors=N`,
+/// session's sequential handle AND every `MaudePool` member
+/// (`translate_and_check_theory` in tamarin-server's `theory_loader.rs`
+/// wires one instance into both).  Under `--processors=N`,
 /// parallel tasks draw different pool members; sharing lets a value
 /// computed by ANY subprocess satisfy the identical query from every
 /// other member of the session.
@@ -483,8 +484,8 @@ struct UnifyCheckStats {
 /// term/command bytes ⇒ identical result", which a single process already
 /// depends on across an entire session.  Every sharing subprocess is
 /// initialised with the IDENTICAL signature module (`MaudePool` clones
-/// one `MaudeSig` per spawn; run.rs passes the same value to
-/// `file_maude`), the module is immutable after `start_with_caches()`
+/// one `MaudeSig` per spawn; the theory loader passes the same value to
+/// the session handle, `TranslatedTheory::maude`), the module is immutable after `start_with_caches()`
 /// and variable sorts and names are registered in a consistent order (see
 /// `initialize` and `ensure_variable_names`). Maude's name interning
 /// is history-dependent even for pure queries, so the identical module
@@ -2280,8 +2281,9 @@ impl MaudeHandle {
     /// consulting `caches` for the memo lookups.  Handles that share one
     /// `SharedMaudeCaches` MUST be started with the identical `sig` — see
     /// the struct doc's byte-parity argument.  The per-theory session
-    /// (run.rs: `file_maude` plus its `MaudePool` members) is the one
-    /// sharing site.
+    /// (tamarin-server's `theory_loader.rs`: `TranslatedTheory::maude` plus
+    /// the `MaudePool` of `TranslatedTheory::maude_pool`) is the one sharing
+    /// site.
     pub fn start_with_caches(
         maude_path: &str,
         sig: MaudeSig,
