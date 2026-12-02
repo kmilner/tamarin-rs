@@ -241,6 +241,7 @@ struct BackendNotes {
     maude: MaudeHandle,
     quiet: bool,
     convergence_noted: std::sync::atomic::AtomicBool,
+    refutation_noted: std::sync::atomic::AtomicBool,
 }
 
 impl BackendNotes {
@@ -250,6 +251,7 @@ impl BackendNotes {
             maude: maude.clone(),
             quiet: opts.quiet,
             convergence_noted: std::sync::atomic::AtomicBool::new(false),
+            refutation_noted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -262,18 +264,36 @@ impl BackendNotes {
     /// every theory. Called after each stage of the check, so the line
     /// appears as soon as the table has been built and before any lemma is
     /// attempted, and once more when the load is dropped.
+    ///
+    /// When the Lean refuter proved the table not convergent (see
+    /// `MaudeHandle::convergence_refuted`), one warning line follows the
+    /// note: the premise is false, for every backend.
     fn convergence(&self) {
         use std::sync::atomic::Ordering;
-        if self.quiet || self.convergence_noted.load(Ordering::Relaxed) {
+        if self.quiet {
             return;
         }
-        if self.maude.convergence_assumed() && !self.convergence_noted.swap(true, Ordering::Relaxed)
+        if !self.convergence_noted.load(Ordering::Relaxed)
+            && self.maude.convergence_assumed()
+            && !self.convergence_noted.swap(true, Ordering::Relaxed)
         {
             theory_marker(
                 &self.theory_name,
                 &format!(
                     "note: {}",
                     tamarin_term::algebra_backend::ASSUMED_CONVERGENT_NOTICE
+                ),
+            );
+        }
+        if !self.refutation_noted.load(Ordering::Relaxed)
+            && self.maude.convergence_refuted()
+            && !self.refutation_noted.swap(true, Ordering::Relaxed)
+        {
+            theory_marker(
+                &self.theory_name,
+                &format!(
+                    "warning: {}",
+                    tamarin_term::algebra_backend::REFUTED_CONVERGENCE_WARNING
                 ),
             );
         }

@@ -1,0 +1,22 @@
+theory RefutedUnion
+begin
+
+// The equation of the csf26-ac multiset theories. Its left side matches
+// unionUD(add(a, b)) in two ways, so the term rewrites to a and to b: the
+// equations are not convergent modulo AC, and the proved refuter shows it.
+functions: fst/1, pair/2, snd/1, add/2 [AC], unionUD/1 [destructor]
+equations:
+    fst(<x.1, x.2>) = x.1,
+    snd(<x.1, x.2>) = x.2,
+    unionUD(add(x, y)) = x
+
+rule A:
+   [ Fr( ~x ) ] --> [ Out( add($A, ~x) ), S( ~x ) ]
+
+rule B:
+   [ S( ~x ), In( ~x ) ] --[ Reach( ) ]-> [ ]
+
+lemma Reachable:
+  exists-trace "Ex #i. Reach( ) @ #i"
+
+end

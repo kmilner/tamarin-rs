@@ -905,12 +905,19 @@ impl Drop for SharedMaudeCaches {
             }
             #[cfg(feature = "lean-unification")]
             if let Some(table) = self.reduction_table.lock().unwrap().as_ref() {
-                let verdict = match table {
-                    Some(table) if table.certified() => "certified",
-                    Some(_) => "uncertified",
-                    None => "unencodable",
-                };
-                eprintln!("[ALGEBRA_PROVENANCE] rewrite table: {verdict}");
+                // The refuter is asked only of an uncertified table; its
+                // verdict and time follow that verdict.
+                match table {
+                    Some(table) if table.certified() => {
+                        eprintln!("[ALGEBRA_PROVENANCE] rewrite table: certified")
+                    }
+                    Some(table) => eprintln!(
+                        "[ALGEBRA_PROVENANCE] rewrite table: uncertified refuted={} ms_refute={:.1}",
+                        table.refuted(),
+                        table.refute_ms(),
+                    ),
+                    None => eprintln!("[ALGEBRA_PROVENANCE] rewrite table: unencodable"),
+                }
             }
             let asked = count(&s.normal_asked);
             if asked != 0 {
@@ -2528,6 +2535,27 @@ impl MaudeHandle {
             .any(|command| {
                 seen.fresh(command, Origin::Assumed) + seen.cached(command, Origin::Assumed) != 0
             })
+    }
+
+    /// Whether the premise of [`Self::convergence_assumed`] is proved false
+    /// for this native or proved-only session: its rewrite table has been
+    /// built, the certifier refused it at every depth, and the Lean refuter
+    /// proved that it is not convergent modulo AC and C (some term has two
+    /// irreducible reducts that differ modulo those laws,
+    /// `theoryRefute_sound`). Answers on such a table depend on which
+    /// rewrite the backend applies first. `false` before the table is built,
+    /// on Maude, and whenever the refuter found nothing, which proves
+    /// nothing. Reads the session state only: it builds nothing and changes
+    /// no answer.
+    pub fn convergence_refuted(&self) -> bool {
+        if self.backend.uses_maude() {
+            return false;
+        }
+        #[cfg(feature = "lean-unification")]
+        if let Some(Some(table)) = self.caches.reduction_table.lock().unwrap().as_ref() {
+            return table.refuted();
+        }
+        false
     }
 
     /// Must succeed before any consumer publishes a result, even if a helper

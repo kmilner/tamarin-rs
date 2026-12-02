@@ -237,6 +237,16 @@ pub const ASSUMED_CONVERGENT_NOTICE: &str =
      results assume the user-specified equations are convergent, \
      as Maude-based Tamarin also assumes";
 
+/// What a run on native or proved-only tells the user, once per theory, when
+/// the Lean refuter proved its rewrite table not convergent: a fact about the
+/// equations that holds on every backend, Maude included. The wording is
+/// stable: tests and scripts match on it. See
+/// [`crate::maude_proc::MaudeHandle::convergence_refuted`].
+pub const REFUTED_CONVERGENCE_WARNING: &str =
+    "the user-specified equations are proved not convergent modulo AC: \
+     some term rewrites to two irreducible terms that differ modulo AC, \
+     so results rest on which rewrites the backend applies, not on the equations alone";
+
 #[cfg(test)]
 mod tests {
     use super::*;

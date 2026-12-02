@@ -17,7 +17,7 @@ use tamarin_utils::cancellation;
 
 use tamarin_algebra_sys::{
     tamarin_lean_theory_certify, tamarin_lean_theory_path_reduce, tamarin_lean_theory_reduce,
-    tamarin_lean_theory_variant_check,
+    tamarin_lean_theory_refute, tamarin_lean_theory_variant_check,
 };
 
 /// How a proved export settled one normalization request.
@@ -66,6 +66,13 @@ pub(crate) enum Normality {
 pub(crate) struct ReductionTable {
     packet: Packet,
     certified: bool,
+    /// Whether the refuter proved that the table is not convergent
+    /// (`theoryRefute_sound`). Asked only of a table the certifier refused
+    /// at every depth; `false` carries no information.
+    refuted: bool,
+    /// Nanoseconds the refuter took, for the session summary; zero when it
+    /// was not asked.
+    refute_nanos: u64,
     /// Time spent by [`Self::reduce`], for the session summary.
     timing: ReduceTiming,
     /// The verdicts of [`Self::normal`] by the words of their request.
@@ -127,6 +134,13 @@ const CERTIFIER_DEPTH: u64 = 4;
 /// refused at the last depth costs all three requests: at most 5 ms on the
 /// corpus.
 const CERTIFIER_RETRY_DEPTHS: [u64; 2] = [16, 384];
+/// Work allowance of the refuter, which bounds the rewrite tree it explores
+/// from each left side of the table, builtin rules included. On the 15
+/// tables of the corpus the certifier refuses, the refuter takes at most
+/// 11 ms with the rules of Diffie-Hellman (and bilinear pairing) and at
+/// most 3 ms on the others; the 13 it refutes have the left side
+/// `unionUD(add(x, y))`, with the reducts `x` and `y`.
+const REFUTER_WORK: u64 = 1 << 16;
 /// Initial rewrite depth of the single-path exports, doubled on request.
 const PATH_DEPTH: u64 = 1 << 16;
 
@@ -140,6 +154,33 @@ fn certify(packet: &Packet, fuel: u64) -> Result<bool, Error> {
     // SAFETY: the shim copies all words while the borrowed slices are live.
     let verdict = LEAN_THREAD.with(|_| unsafe {
         tamarin_lean_theory_certify(
+            theory.flags(),
+            WordSlice::new(theory.free()),
+            theory.ac(),
+            rows.as_ptr(),
+            rows.len(),
+            WordSlice::new(&packet.equations),
+            fuel,
+        )
+    });
+    match verdict {
+        0 => Ok(false),
+        1 => Ok(true),
+        status => Err(Error::InvalidStatus(status)),
+    }
+}
+
+/// Whether the refuter proves that the table of `packet` is not convergent:
+/// the left side of one of its rules, builtin or user rule, has two
+/// irreducible reducts that differ modulo AC and C (`theoryRefute_sound`).
+/// `fuel` bounds the rewrite tree the refuter explores from each left side.
+fn refute(packet: &Packet, fuel: u64) -> Result<bool, Error> {
+    let theory = packet.theory()?;
+    initialize()?;
+    let rows = packet.rows();
+    // SAFETY: the shim copies all words while the borrowed slices are live.
+    let verdict = LEAN_THREAD.with(|_| unsafe {
+        tamarin_lean_theory_refute(
             theory.flags(),
             WordSlice::new(theory.free()),
             theory.ac(),
@@ -213,9 +254,19 @@ impl ReductionTable {
             }
             certified = certify(&packet, depth)?;
         }
+        // Only a table refused at every depth pays for the refuter.
+        let started = std::time::Instant::now();
+        let refuted = !certified && refute(&packet, REFUTER_WORK)?;
+        let refute_nanos = if certified {
+            0
+        } else {
+            started.elapsed().as_nanos() as u64
+        };
         Ok(Some(Self {
             packet,
             certified,
+            refuted,
+            refute_nanos,
             timing: ReduceTiming::default(),
             normal_words: Default::default(),
         }))
@@ -229,6 +280,20 @@ impl ReductionTable {
 
     pub(crate) fn certified(&self) -> bool {
         self.certified
+    }
+
+    /// Whether the refuter proved that the table is not convergent modulo
+    /// AC and C: some term has two irreducible reducts that differ modulo
+    /// those laws (`theoryRefute_sound`). Never true of a certified table
+    /// (`theoryRefute_certified`).
+    pub(crate) fn refuted(&self) -> bool {
+        self.refuted
+    }
+
+    /// Milliseconds the refuter took when the table was built; zero when the
+    /// certifier accepted the table and the refuter was not asked.
+    pub(crate) fn refute_ms(&self) -> f64 {
+        self.refute_nanos as f64 / 1e6
     }
 
     /// One line on the time [`Self::reduce`] spent, if it was called.
@@ -775,6 +840,63 @@ mod tests {
             .merge(hash_maude_sig());
         assert!(!sig.rrules().is_empty());
         assert!(session_table(&sig).certified());
+    }
+
+    /// `unionUD(add(x, y)) = x` with `add` AC, the equation of the csf26-ac
+    /// theories: its left side matches itself in two ways and reduces to
+    /// `x` and to `y`, so the table is not convergent, and the refuter, asked
+    /// once the certifier refused at every depth, proves it. A certified
+    /// table is never refuted (`theoryRefute_certified`) and the refuter is
+    /// not asked; `dup(x) = twice(x, x)` is convergent, so the refuter finds
+    /// nothing although the certifier refuses it.
+    #[test]
+    fn a_left_side_with_two_matches_is_refuted() {
+        use crate::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
+        use crate::rewriting::RRule;
+        use crate::subterm_rule::rrule_to_ctxt_st_rule;
+        use crate::term::f_app_no_eq;
+        let v = |name: &str| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
+        let add = AcFctSym::new(
+            b"add",
+            Privacy::Public,
+            Constructability::Constructor,
+            NdcState::NotNdc,
+        );
+        let union = NoEqSym::new(b"unionUD", 1, Privacy::Public, Constructability::Destructor);
+        let lhs = f_app_no_eq(
+            union,
+            vec![f_app_ac(AcSym::AcFct(add), vec![v("x"), v("y")])],
+        );
+        let mut sig = pair_maude_sig();
+        sig.st_fun_syms.insert(union);
+        sig.st_ac_fun_syms.insert(add);
+        sig.st_rules
+            .insert(rrule_to_ctxt_st_rule(&RRule::new(lhs, v("x"))).unwrap());
+        let refuted = session_table(&sig.refresh());
+        assert!(!refuted.certified());
+        assert!(refuted.refuted());
+
+        let certified = session_table(&pair_maude_sig());
+        assert!(certified.certified());
+        assert!(!certified.refuted());
+
+        let (dup, twice) = (
+            NoEqSym::new(b"dup", 1, Privacy::Public, Constructability::Constructor),
+            NoEqSym::new(b"twice", 2, Privacy::Public, Constructability::Constructor),
+        );
+        let mut sig = pair_maude_sig();
+        sig.st_fun_syms.extend([dup, twice]);
+        // Not a subterm rule: the right side is not below the left side.
+        sig.st_rules.insert(crate::subterm_rule::CtxtStRule::new(
+            f_app_no_eq(dup, vec![v("x")]),
+            crate::subterm_rule::StRhs {
+                positions: Vec::new(),
+                term: f_app_no_eq(twice, vec![v("x"), v("x")]),
+            },
+        ));
+        let convergent = session_table(&sig.refresh());
+        assert!(!convergent.certified());
+        assert!(!convergent.refuted());
     }
 
     /// A trapdoor commitment beside pairing: `open(commit(m,r,td),r) = m`,

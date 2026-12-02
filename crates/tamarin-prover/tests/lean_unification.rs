@@ -1150,6 +1150,178 @@ fn maude_backend_never_prints_the_assumed_convergent_line() {
     assert_eq!(verdicts(&maude_stdout), verdicts(&native_stdout));
 }
 
+/// The line native and proved-only print when the Lean refuter proved the
+/// theory's rewrite table not convergent. The wording is stable; scripts
+/// match on it.
+const REFUTED_CONVERGENCE: &str = "warning: the user-specified equations are proved not \
+     convergent modulo AC: some term rewrites to two irreducible terms that differ modulo AC, \
+     so results rest on which rewrites the backend applies, not on the equations alone";
+
+fn refuted_convergence_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.contains("proved not convergent"))
+        .collect()
+}
+
+/// `[ALGEBRA_PROVENANCE] rewrite table: …` of a `TAM_MAUDE_CACHE_STATS` run,
+/// one per session, without the refuter's time.
+fn rewrite_table_lines(backend: &str, fixture: &str) -> Vec<String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
+    command
+        .arg(if backend == "proved-only" {
+            "--with-maude=/nonexistent".to_owned()
+        } else {
+            common::maude_arg().expect("Maude oracle")
+        })
+        .arg(format!("--algebra-backend={backend}"))
+        .arg("--processors=1")
+        .arg("--prove")
+        .arg(common::fixture(fixture))
+        .env("TAM_MAUDE_CACHE_STATS", "1")
+        .env_remove("TAM_RS_NATIVE_REFERENCE")
+        .env_remove("TAM_RS_VARIANT_CHECK_WORK");
+    let output = command.output().expect("run prover");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("[ALGEBRA_PROVENANCE] rewrite table: "))
+        .map(|rest| rest.split(" ms_refute=").next().unwrap().to_owned())
+        .collect()
+}
+
+/// The lines of [`rewrite_table_lines`] that are not `certified`: the
+/// theory's own table, and none of a session on the builtin rules alone.
+fn uncertified(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|line| line != "certified")
+        .collect()
+}
+
+/// The backends that run in process, each with Maude present for native.
+fn in_process_backends() -> Vec<&'static str> {
+    if common::maude_available() {
+        vec!["native", "proved-only"]
+    } else {
+        vec!["proved-only"]
+    }
+}
+
+/// `unionUD(add(x, y)) = x` with `add` AC is not convergent: its left side
+/// matches `unionUD(add(a, b))` in two ways. Native and proved-only, which
+/// ask the refuter once the certifier refused the table at every depth,
+/// print one warning line on stderr after the note, and leave stdout alone:
+/// it is the stdout of the `--quiet` run, which prints neither line, and its
+/// verdicts are Maude's. The stats line records the verdict.
+#[test]
+fn refuted_user_equations_are_reported_on_both_in_process_backends() {
+    let fixture = "native_refuted_union.spthy";
+    let mut verdicts = Vec::new();
+    for backend in in_process_backends() {
+        let (stdout, stderr) = prove_fixture(backend, fixture, &[]);
+        assert_eq!(
+            refuted_convergence_lines(&stderr),
+            [format!("[Theory RefutedUnion] {REFUTED_CONVERGENCE}")],
+            "{backend}: {stderr}"
+        );
+        let noted = stderr.find(ASSUMED_CONVERGENT).expect("note");
+        let warned = stderr.find(REFUTED_CONVERGENCE).unwrap();
+        let closed = stderr.find("Theory closed").expect("closed marker");
+        assert!(noted < warned && warned < closed, "{backend}: {stderr}");
+        assert!(
+            !stdout.contains("proved not convergent") && !stdout.contains("not certified"),
+            "{backend}: {stdout}"
+        );
+
+        let (quiet_stdout, quiet_stderr) = prove_fixture(backend, fixture, &["--quiet"]);
+        assert!(
+            refuted_convergence_lines(&quiet_stderr).is_empty(),
+            "{quiet_stderr}"
+        );
+        assert_eq!(
+            common::normalize_stdout(&stdout),
+            common::normalize_stdout(&quiet_stdout),
+            "{backend}"
+        );
+        assert_eq!(
+            uncertified(rewrite_table_lines(backend, fixture)),
+            ["uncertified refuted=true"],
+            "{backend}"
+        );
+        verdicts.push(
+            stdout
+                .lines()
+                .filter(|line| line.contains("(exists-trace):") || line.contains("(all-traces):"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert!(!verdicts[0].is_empty());
+    if common::maude_available() {
+        let (maude_stdout, maude_stderr) = prove_fixture("maude", fixture, &[]);
+        assert!(
+            refuted_convergence_lines(&maude_stderr).is_empty(),
+            "{maude_stderr}"
+        );
+        let maude: Vec<String> = maude_stdout
+            .lines()
+            .filter(|line| line.contains("(exists-trace):") || line.contains("(all-traces):"))
+            .map(str::to_owned)
+            .collect();
+        for verdict in &verdicts {
+            assert_eq!(verdict, &maude);
+        }
+    }
+}
+
+/// The refuter finds nothing on a convergent table, so a theory whose
+/// equations the certifier refused but which are convergent prints the note
+/// alone, and a certified table, on which the refuter is not asked, prints
+/// neither line.
+#[test]
+fn convergent_and_certified_tables_print_no_refutation_warning() {
+    for backend in in_process_backends() {
+        let (_, stderr) = prove_fixture(backend, "native_user_equations_pairing.spthy", &[]);
+        assert!(
+            refuted_convergence_lines(&stderr).is_empty(),
+            "{backend}: {stderr}"
+        );
+        assert_eq!(
+            assumed_convergent_lines(&stderr).len(),
+            1,
+            "{backend}: {stderr}"
+        );
+        assert_eq!(
+            uncertified(rewrite_table_lines(
+                backend,
+                "native_user_equations_pairing.spthy"
+            )),
+            ["uncertified refuted=false"],
+            "{backend}"
+        );
+        for fixture in ["native_dh_agreement.spthy", "lean_unification.spthy"] {
+            let (_, stderr) = prove_fixture(backend, fixture, &[]);
+            assert!(
+                refuted_convergence_lines(&stderr).is_empty(),
+                "{backend}: {stderr}"
+            );
+            assert!(
+                assumed_convergent_lines(&stderr).is_empty(),
+                "{backend}: {stderr}"
+            );
+        }
+        // One line per session of the run: every table is certified.
+        let tables = rewrite_table_lines(backend, "native_dh_agreement.spthy");
+        assert!(!tables.is_empty(), "{backend}");
+        assert!(
+            tables.iter().all(|t| t == "certified"),
+            "{backend}: {tables:?}"
+        );
+    }
+}
+
 /// The wellformedness block of a load-only run on `backend`.
 fn wellformedness_block(fixture: &str, backend: &str) -> String {
     let (stdout, _) = run_model(&common::fixture(fixture), backend, &[]);
