@@ -87,7 +87,7 @@ fn wide_connected_ac_unification_preserves_seven_edge_covers() {
                 std::mem::swap(&mut row.lhs, &mut row.rhs);
             }
         }
-        let h = native();
+        let h = proved_only();
         let arms = h.unify(&rows).unwrap();
         let masks: BTreeSet<_> = arms.iter().map(|arm| cover(arm, &keys)).collect();
         assert_eq!(arms.len(), expected.len());

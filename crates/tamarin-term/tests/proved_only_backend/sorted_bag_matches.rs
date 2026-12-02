@@ -45,17 +45,17 @@ impl Case {
 
     fn check(&self, mut expected: Vec<Arm>) {
         let sig = mset_maude_sig().merge(nat_maude_sig());
-        let native =
+        let proved_only =
             AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
         for arm in &mut expected {
             arm.sort();
         }
         expected.sort();
         assert_eq!(
-            native.has_match_eqs(&self.rows).unwrap(),
+            proved_only.has_match_eqs(&self.rows).unwrap(),
             !expected.is_empty()
         );
-        assert_eq!(native.match_eqs(&self.rows).unwrap(), expected);
+        assert_eq!(proved_only.match_eqs(&self.rows).unwrap(), expected);
         let scoped: Vec<_> = self
             .rows
             .iter()
@@ -68,10 +68,12 @@ impl Case {
             .into_iter()
             .collect();
         assert_eq!(
-            native.match_eqs_skolemize_both(&scoped, &bindable).unwrap(),
+            proved_only
+                .match_eqs_skolemize_both(&scoped, &bindable)
+                .unwrap(),
             expected
         );
-        assert_eq!(native.stats().match_count, 0);
+        assert_eq!(proved_only.stats().match_count, 0);
     }
 }
 
@@ -150,7 +152,7 @@ fn narrow_captures_compete_for_singletons_without_enumerating_the_full_family() 
     // The all-distinct input has 3^64 raw placements. X and Y need two
     // eligible occurrences, which may be copies of the same frozen term.
     for extra in [None, Some(fresh_term("other")), Some(var_term(x))] {
-        let h = native();
+        let h = proved_only();
         let expected = extra.is_some();
         let mut atoms = vec![var_term(x)];
         atoms.extend(extra);

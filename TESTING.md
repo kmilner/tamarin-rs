@@ -1259,7 +1259,7 @@ the route (by reading and by the library's identity), and `the_digests_are_those
 ### Interactive mode on proved-only
 
 `tamarin-rs interactive --algebra-backend=proved-only <theories>` serves the
-web UI from in-process Lean sessions. `crates/tamarin-server/tests/routes_native_backend.rs`
+web UI from in-process Lean sessions. `crates/tamarin-server/tests/routes_proved_only_backend.rs`
 drives a session over HTTP on proved-only and on Maude (theory page, open a
 lemma, one manual proof step, autoprove from the state it reached, the
 finished proof, and requests that arrive together) and compares the
@@ -1268,7 +1268,7 @@ numbering of variables on an XOR theory.
 
 ```bash
 MAUDE_PATH="$(command -v maude)" cargo test --profile ci -p tamarin-server \
-    --test routes_native_backend
+    --test routes_proved_only_backend
 ```
 
 `scripts/interactive_backend_check.sh` does the same against the real binary
@@ -1568,7 +1568,7 @@ listings (`TAM_RS_MAUDE_VARIANTS_WORK`), and the unify check
 (see "What Rust does with a unifier"). Matching (`theory_match`,
 `theory_match_exists`), table certification and the proposer of a unifier's
 names are not interruptible. The tests are `interruption::*` in
-`crates/tamarin-term/tests/native_backend`.
+`crates/tamarin-term/tests/proved_only_backend`.
 
 ### What Rust does with a unifier
 
@@ -1648,7 +1648,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   matches each of its members, which on two stress tests of wide AC
   products (`uniform_ac_multiplicities_keep_wide_principal_sums`,
   `ac_output_budget_covers_every_two_by_six_allocation` in
-  `tamarin-term/tests/native_backend.rs`) asked more than 2^24 questions
+  `tamarin-term/tests/proved_only_backend.rs`) asked more than 2^24 questions
   where the total unifier asked far fewer (the largest check of the corpus
   asks 91246, in `features/xor/CH07`); past the bound the proved
   family, already in hand, answers (`over_budget=`) and the session goes

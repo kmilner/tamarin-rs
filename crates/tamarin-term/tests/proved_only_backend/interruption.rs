@@ -78,7 +78,7 @@ fn a_runaway_unification_stops_when_its_request_is_cancelled() {
 fn a_runaway_unifiability_decision_stops_when_its_request_is_cancelled() {
     // A constant among the operands sends the decision to the listing, which
     // runs for about 50 s before the default search bound stops it.
-    let h = native();
+    let h = proved_only();
     let [u, y, t, x, z, w] = ["u", "y", "t", "x", "z", "w"].map(variable);
     let side = |terms: &[&LNTerm]| {
         f_app_ac(
@@ -469,10 +469,10 @@ fn jobs_sharing_a_handle_get_the_answers_of_a_sequential_session() {
         ))
     };
     let sequential: Vec<Answer> = {
-        let h = native();
+        let h = proved_only();
         queries.iter().map(|eq| ask(&h, eq).unwrap()).collect()
     };
-    let h = native();
+    let h = proved_only();
     let shared = h.clone();
     // Every query from several jobs at once, in an order that differs
     // between the jobs.

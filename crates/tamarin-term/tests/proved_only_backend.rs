@@ -12,7 +12,7 @@ use tamarin_term::vterm::Lit;
 
 const MISSING: &str = "/nonexistent/tamarin-proved-only-must-not-start-maude";
 
-fn native() -> AlgebraSession {
+fn proved_only() -> AlgebraSession {
     AlgebraSession::start_with_backend(MISSING, mset_maude_sig(), AlgebraBackend::ProvedOnly)
         .unwrap()
 }
@@ -76,7 +76,7 @@ fn renames(arm: &[(LVar, LNTerm)]) -> bool {
 
 #[test]
 fn proved_only_solves_supported_ac_without_any_binary() {
-    let h = native();
+    let h = proved_only();
     let x = LVar::new("x", LSort::Msg, 0);
     let rhs = sum(pub_term("a"), sum(pub_term("b"), pub_term("b")));
     let eq = Equal {
@@ -108,7 +108,7 @@ fn proved_only_solves_supported_ac_without_any_binary() {
 
 #[test]
 fn unsupported_unification_is_an_error_and_latches_across_clones() {
-    let h = native();
+    let h = proved_only();
     let clone = h.clone();
     let eq = Equal {
         // A hash declaration is absent from the multiset-only signature.
@@ -135,11 +135,11 @@ fn an_unencodable_factoring_failure_is_reported_as_unsupported() {
         rhs: tamarin_term::builtin::hash(x),
     }];
     assert!(matches!(
-        native().unify(&query),
+        proved_only().unify(&query),
         Err(AlgebraError::UnsupportedOperation(_))
     ));
     assert!(matches!(
-        native().unifiable(&query),
+        proved_only().unifiable(&query),
         Err(AlgebraError::UnsupportedOperation(_))
     ));
 }
@@ -167,11 +167,11 @@ fn an_unencodable_successful_factor_cannot_answer_an_ac_free_query() {
 
 #[test]
 fn missing_operations_return_explicit_errors() {
-    let h = native();
+    let h = proved_only();
     assert!(unsupported_variants(
         &h.variants(&tamarin_term::builtin::fst(variable("x")))
     ));
-    let h = native();
+    let h = proved_only();
     assert!(matches!(
         h.match_eqs(&[Equal {
             lhs: tamarin_term::builtin::fst(variable("subject")), // undeclared in this signature
@@ -182,7 +182,7 @@ fn missing_operations_return_explicit_errors() {
 }
 
 #[test]
-fn native_unify_keeps_independent_and_shared_witnesses_at_max_index() {
+fn proved_only_unify_keeps_independent_and_shared_witnesses_at_max_index() {
     let handle =
         AlgebraSession::start_with_backend(MISSING, pair_maude_sig(), AlgebraBackend::ProvedOnly)
             .unwrap();
@@ -221,7 +221,7 @@ fn native_unify_keeps_independent_and_shared_witnesses_at_max_index() {
 }
 
 #[test]
-fn native_handles_keep_existing_free_fast_paths() {
+fn proved_only_handles_keep_existing_free_fast_paths() {
     let h =
         AlgebraSession::start_with_backend(MISSING, pair_maude_sig(), AlgebraBackend::ProvedOnly)
             .unwrap();
@@ -276,7 +276,7 @@ fn pairing_normalization_and_rigid_literal_binding_are_native() {
         tamarin_term::builtin::fst(tamarin_term::builtin::pair(pub_term("a"), pub_term("b")));
     assert_eq!(h.reduce(&term).unwrap(), pub_term("a"));
     assert_eq!(h.stats().norm_count, 0);
-    let h = native();
+    let h = proved_only();
     let patterns = std::collections::BTreeSet::from([("x", 0)]);
     assert_eq!(
         h.match_eqs_skolemize_both(
@@ -420,7 +420,7 @@ fn pairing_multiset_variants_cover_constructor_queries_without_maude() {
 #[test]
 fn reflexive_ac_conjunctions_have_only_the_identity_and_repeat_from_the_memo() {
     use tamarin_term::algebra_provenance::{Command, Origin};
-    let h = native();
+    let h = proved_only();
     let x = Term::Lit(Lit::Var(LVar::new("x", LSort::Fresh, 7)));
     let reflexive = |terms: &[LNTerm]| -> Vec<_> {
         terms
@@ -469,7 +469,7 @@ fn reflexive_ac_conjunctions_have_only_the_identity_and_repeat_from_the_memo() {
 
 #[test]
 fn directional_ac_matching_preserves_subjects_and_shared_bindings_without_maude() {
-    let h = native();
+    let h = proved_only();
     let pattern = sum(variable("x"), pub_term("tail"));
     let subject = sum(pub_term("a"), pub_term("tail"));
     let eq = Equal {
@@ -513,7 +513,7 @@ fn directional_ac_matching_preserves_subjects_and_shared_bindings_without_maude(
 
 #[test]
 fn rigid_context_ac_matching_restores_full_subject_variable_identities() {
-    let h = native();
+    let h = proved_only();
     let x = LVar::new("x", LSort::Msg, 0);
     let rigid = LVar::new("rigid", LSort::Fresh, u64::MAX);
     let vr = Term::Lit(Lit::Var(rigid));
@@ -533,7 +533,7 @@ fn rigid_context_ac_matching_restores_full_subject_variable_identities() {
 
 #[test]
 fn rigid_matching_skolem_ids_cannot_alias_original_names() {
-    let h = native();
+    let h = proved_only();
     let x = LVar::new("x", LSort::Msg, 0);
     let rigid = Term::Lit(Lit::Var(LVar::new("rigid", LSort::Pub, 0)));
     let original = pub_term("__sk0_rigid_0_P");
@@ -551,7 +551,7 @@ fn rigid_matching_skolem_ids_cannot_alias_original_names() {
 
 #[test]
 fn multi_variable_and_repeated_ac_patterns_enumerate_all_matches_without_maude() {
-    let h = native();
+    let h = proved_only();
     let a = pub_term("a");
     let b = pub_term("b");
     let x = LVar::new("x", LSort::Msg, 7);
@@ -610,7 +610,7 @@ fn multi_variable_and_repeated_ac_patterns_enumerate_all_matches_without_maude()
 
 #[test]
 fn repeated_ac_collectors_refute_wide_rigid_remainders() {
-    let handle = native();
+    let handle = proved_only();
     let pattern = f_app_ac(
         AcSym::Union,
         vec![variable("x"), variable("x"), variable("y")],
@@ -642,7 +642,7 @@ fn exact_collector_partition_binds_all_variables_beyond_the_rigid_selection_limi
         lhs: f_app_ac(AcSym::Union, vec![variable("rigid"); 65]),
         rhs: f_app_ac(AcSym::Union, pattern),
     };
-    let mut answers = native().match_eqs(&[equation]).unwrap();
+    let mut answers = proved_only().match_eqs(&[equation]).unwrap();
     assert_eq!(answers.len(), 1);
     answers[0].sort();
     let expected: Vec<_> = (0..64)
@@ -706,7 +706,7 @@ fn repeated_ac_collectors_count_whole_factors_after_structural_selection() {
 #[test]
 fn repeated_narrow_variables_share_one_sorted_image_across_the_match() {
     use tamarin_term::lterm::fresh_term;
-    let h = native();
+    let h = proved_only();
     let x = LVar::new("v", LSort::Fresh, 7);
     let y = LVar::new("v", LSort::Msg, 7);
     let var = |v| Term::Lit(Lit::Var(v));
@@ -739,7 +739,7 @@ fn repeated_narrow_variables_share_one_sorted_image_across_the_match() {
 
 #[test]
 fn mixed_sort_matching_restores_rigid_subject_variables() {
-    let h = native();
+    let h = proved_only();
     let p = LVar::new("p", LSort::Pub, 7);
     let x = LVar::new("x", LSort::Msg, 7);
     let rigid = LVar::new("rigid", LSort::Msg, 7);
@@ -780,7 +780,7 @@ fn mixed_sort_matching_restores_rigid_subject_variables() {
 
 #[test]
 fn multi_branch_matching_conjunctions_join_every_compatible_assignment() {
-    let h = native();
+    let h = proved_only();
     let x = variable("x");
     let y = variable("y");
     let z = variable("z");
@@ -834,12 +834,12 @@ fn nested_free_matching_preserves_correlations_and_validates_declarations() {
         vec![vec![(x, b), (y, a), (z, c)]]
     );
     assert_eq!(h.stats().match_count, 0);
-    assert!(native().match_eqs(&eqs).is_err());
+    assert!(proved_only().match_eqs(&eqs).is_err());
 }
 
 #[test]
-fn native_unification_joins_ground_sides_in_mixed_orientations() {
-    let h = native();
+fn proved_only_unification_joins_ground_sides_in_mixed_orientations() {
+    let h = proved_only();
     let a = pub_term("a");
     let b = pub_term("b");
     let x = variable("x");
@@ -865,7 +865,7 @@ fn native_unification_joins_ground_sides_in_mixed_orientations() {
 
 #[test]
 fn exact_fit_matches_larger_than_the_submultiset_search_limit() {
-    let h = native();
+    let h = proved_only();
     let product = |left: LNTerm, right: LNTerm, nl, nr| {
         f_app_ac(AcSym::Union, [vec![left; nl], vec![right; nr]].concat())
     };
@@ -915,7 +915,7 @@ fn exact_fit_matches_larger_than_the_submultiset_search_limit() {
 fn sorted_residuals_keep_distinct_variable_identities_and_reject_wide_images() {
     use tamarin_term::lterm::fresh_term;
 
-    let h = native();
+    let h = proved_only();
     let p = LVar::new("v", LSort::Pub, 9);
     let f = LVar::new("v", LSort::Fresh, 9);
     let a = pub_term("name");
@@ -956,7 +956,7 @@ fn sorted_residuals_keep_distinct_variable_identities_and_reject_wide_images() {
 
 #[test]
 fn cancellation_preserves_free_variables_and_joins_remaining_constraints() {
-    let h = native();
+    let h = proved_only();
     let (x, y, z) = (variable("x"), variable("y"), variable("z"));
     let (a, b) = (pub_term("a"), pub_term("b"));
     let product = |v: Vec<LNTerm>| f_app_ac(AcSym::Union, v);
@@ -998,7 +998,7 @@ fn cancellation_preserves_free_variables_and_joins_remaining_constraints() {
 
 #[test]
 fn cancelled_empty_inventories_have_no_implicit_unit() {
-    let h = native();
+    let h = proved_only();
     let x = variable("x");
     let shared = sum(x.clone(), x);
     assert_eq!(
@@ -1028,7 +1028,7 @@ fn cancelled_empty_inventories_have_no_implicit_unit() {
 
 #[test]
 fn two_sided_constraints_test_every_ground_branch_in_either_order() {
-    let h = native();
+    let h = proved_only();
     let (x, y) = (variable("x"), variable("y"));
     let (a, b) = (pub_term("a"), pub_term("b"));
     let split = Equal {
@@ -1061,7 +1061,7 @@ fn two_sided_constraints_test_every_ground_branch_in_either_order() {
 
 #[test]
 fn partially_grounded_constraint_is_solved_by_propagating_each_ground_match() {
-    let h = native();
+    let h = proved_only();
     let split = Equal {
         lhs: sum(variable("x"), variable("y")),
         rhs: sum(pub_term("a"), pub_term("b")),
@@ -1181,7 +1181,7 @@ fn offset_witnesses_use_the_last_index_or_an_unused_lower_one() {
         ),
         rhs: sum(variable("y"), pub_term("b")),
     };
-    let h = native();
+    let h = proved_only();
     // One index is left above the query, and the witness takes it.
     let arms = h.unify(&[query(u64::MAX - 1)]).unwrap();
     assert!(arms
@@ -1204,7 +1204,7 @@ fn offset_witnesses_use_the_last_index_or_an_unused_lower_one() {
 
 #[test]
 fn narrower_variable_cannot_receive_a_shared_ac_product() {
-    let h = native();
+    let h = proved_only();
     let equation = Equal {
         lhs: sum(
             Term::Lit(Lit::Var(LVar::new("x", LSort::Pub, 7))),
@@ -1523,7 +1523,7 @@ fn open_match_cancels_closed_siblings_and_restores_contextual_subjects() {
 }
 
 #[test]
-fn native_alternative_order_uses_bindings_in_the_callers_scope() {
+fn proved_only_alternative_order_uses_bindings_in_the_callers_scope() {
     use tamarin_term::builtin::hash;
     use tamarin_term::maude_sig::hash_maude_sig;
     let h = AlgebraSession::start_with_backend(
@@ -1646,8 +1646,8 @@ fn narrow_allocation_and_space_for_both_rigid_allocation_witnesses() {
         ),
         rhs: sum(variable("z"), pub_term("a")),
     };
-    assert_eq!(native().unify(&[eq(LSort::Pub, 0)]).unwrap().len(), 3);
-    let h = native();
+    assert_eq!(proved_only().unify(&[eq(LSort::Pub, 0)]).unwrap().len(), 3);
+    let h = proved_only();
     // Near the top of the index space the witnesses keep unused lower
     // indices, so the family is the same at every position.
     for idx in [u64::MAX - 2, u64::MAX - 1, u64::MAX] {
@@ -1701,7 +1701,7 @@ fn compound_offsets_reconcile_equalizable_heads_and_check_declarations() {
     // X would have to contain hash(i:Node), which has no Msg sort.
     assert!(h().unify(&[ill_sorted]).unwrap().is_empty());
     assert!(matches!(
-        native().unify(&[query(one, hash(z))]),
+        proved_only().unify(&[query(one, hash(z))]),
         Err(AlgebraError::UnsupportedOperation("AC/C unification"))
     ));
 }
@@ -1785,7 +1785,7 @@ fn commutative_search_keeps_live_siblings_and_checks_sorted_ranges() {
         emap(variable("p"), variable("q")),
         emap(variable("r"), variable("s")),
     );
-    assert!(native().unify(&[undeclared]).is_err());
+    assert!(proved_only().unify(&[undeclared]).is_err());
     let overflow = eq(
         emap(
             Term::Lit(Lit::Var(LVar::new("p", LSort::Msg, u64::MAX))),
@@ -2067,9 +2067,9 @@ fn reduction_lifts_through_declared_free_constructors() {
             assert_eq!(h.reduce(&t).unwrap(), expected);
         }
     };
-    let native =
+    let proved_only =
         |s| AlgebraSession::start_with_backend(MISSING, s, AlgebraBackend::ProvedOnly).unwrap();
-    let h = native(sig.clone());
+    let h = proved_only(sig.clone());
     test(&h);
     assert_eq!(h.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::configured_maude_path() {
@@ -2088,7 +2088,7 @@ fn reduction_lifts_through_declared_free_constructors() {
             positions: vec![vec![0]],
         },
     ));
-    let active = native(sig.refresh());
+    let active = proved_only(sig.refresh());
     // The first sibling can complete. If the second defers, the whole
     // request must defer, even though a prefix has already been rebuilt.
     let packed = f_app_no_eq(wrap, vec![duplicate.clone(), hash(duplicate), a.clone()]);
@@ -2227,14 +2227,14 @@ fn dh_stable_variants_respect_the_active_equations_and_variable_sorts() {
     use tamarin_term::subterm_rule::{CtxtStRule, StRhs};
     use tamarin_term::term::f_app_list;
 
-    let native =
+    let proved_only =
         |sig| AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     let sig = dh_maude_sig();
     let r = Term::Lit(Lit::Var(LVar::new("r", LSort::Fresh, 0)));
     let s = Term::Lit(Lit::Var(LVar::new("s", LSort::Fresh, 0)));
     let power = exp(pub_term("g"), mult(r.clone(), s.clone()));
     let query = f_app_list(vec![r.clone(), s.clone(), power.clone(), inv(r.clone())]);
-    let h = native(sig.clone());
+    let h = proved_only(sig.clone());
     assert_eq!(plain(h.variants(&query).unwrap()), vec![vec![]]);
     assert_eq!(h.reduce(&power).unwrap(), power);
     h.check_backend_status().unwrap();
@@ -2251,13 +2251,13 @@ fn dh_stable_variants_respect_the_active_equations_and_variable_sorts() {
             term: x.clone(),
         },
     ));
-    let h = native(changed);
+    let h = proved_only(changed);
     let tower = exp(exp(pub_term("g"), r.clone()), s.clone());
     assert!(unsupported_variants(&h.variants(&tower)));
     // A Msg exponent may become one. A Msg base may become DH-neutral or
     // itself be an exponentiation. Both are genuine narrowing queries.
     for open in [exp(pub_term("g"), y), exp(x, r)] {
-        match native(sig.clone()).variants(&open) {
+        match proved_only(sig.clone()).variants(&open) {
             Ok(arms) => assert!(arms.len() > 1),
             refused @ Err(_) if unsupported_variants(&refused) => {}
             other => panic!("unexpected DH variant result: {other:?}"),
@@ -2274,7 +2274,7 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
     use tamarin_term::subterm_rule::{CtxtStRule, StRhs};
     use tamarin_term::term::f_app_list;
     let sig = dh_maude_sig();
-    let native = |sig| {
+    let proved_only = |sig| {
         AlgebraSession::start_for_tamarin_theory(
             MISSING,
             sig,
@@ -2294,7 +2294,7 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
         var(peer),
         variable("ambient"),
     ]);
-    let h = native(sig.clone());
+    let h = proved_only(sig.clone());
     let answers = h.variants(&query).unwrap();
     assert_eq!(answers.len(), 7);
     let caller = frees(&query);
@@ -2336,7 +2336,10 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
     // Both powers share one observed exponent across their independent peers.
     let second = exp(variable("other_peer"), var(r));
     let packed = f_app_list(vec![power.clone(), second]);
-    assert_eq!(native(sig.clone()).variants(&packed).unwrap().len(), 49);
+    assert_eq!(
+        proved_only(sig.clone()).variants(&packed).unwrap().len(),
+        49
+    );
     // An extra live inversion rule changes the signed-product theory.
     let mut changed = sig;
     let x = variable("z");
@@ -2347,7 +2350,7 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
             term: x,
         },
     ));
-    let changed = native(changed);
+    let changed = proved_only(changed);
     let rows = changed.variants(&power).unwrap();
     // No normalized input can contain an inverse. The fresh factor can no
     // longer cancel an earlier signed exponent, leaving three base cases.
@@ -2388,7 +2391,7 @@ fn received_dh_variants_share_the_exponent_and_defer_uncertified_tuples() {
 }
 
 #[test]
-fn native_dh_powers_cancel_inside_products_and_nested_towers() {
+fn proved_only_dh_powers_cancel_inside_products_and_nested_towers() {
     use tamarin_term::builtin::{dh_neutral, exp, inv, mult, one_const};
     use tamarin_term::maude_sig::dh_maude_sig;
     let h = AlgebraSession::start_with_backend(MISSING, dh_maude_sig(), AlgebraBackend::ProvedOnly)
@@ -2508,8 +2511,8 @@ fn whole_unification_on_original_equations_can_complete_or_defer_without_maude()
 }
 
 #[test]
-fn native_homogeneous_system_preserves_shared_and_repeated_witnesses() {
-    let h = native();
+fn proved_only_homogeneous_system_preserves_shared_and_repeated_witnesses() {
+    let h = proved_only();
     let vars = ["x", "y", "z", "w"].map(|name| LVar::new(name, LSort::Msg, u64::MAX));
     let [x, y, z, w] = vars.map(|v| Term::Lit(Lit::Var(v)));
     let equations = [
@@ -2549,7 +2552,7 @@ fn native_homogeneous_system_preserves_shared_and_repeated_witnesses() {
 fn weighted_ac_unifiers_keep_every_primitive_distribution() {
     use std::collections::{BTreeMap, BTreeSet};
     use tamarin_term::lterm::HasFrees;
-    let h = native();
+    let h = proved_only();
     let [x, y, z] = ["x", "y", "z"].map(|s| LVar::new(s, LSort::Msg, 0));
     let v = |key| Term::Lit(Lit::Var(key));
     let lhs = f_app_ac(
@@ -2589,7 +2592,7 @@ fn weighted_ac_unifiers_keep_every_primitive_distribution() {
 #[test]
 fn uniform_ac_multiplicities_keep_wide_principal_sums() {
     use std::collections::BTreeSet;
-    let h = native();
+    let h = proved_only();
     let vars: Vec<_> = (0..18)
         .map(|i| LVar::new("column", LSort::Msg, i))
         .collect();
@@ -2638,7 +2641,7 @@ fn uniform_ac_multiplicities_keep_wide_principal_sums() {
 #[test]
 fn sparse_ac_system_keeps_sixteen_witnesses_independent() {
     use std::collections::BTreeSet;
-    let h = native();
+    let h = proved_only();
     let keys: Vec<_> = (0..32)
         .map(|i| LVar::new("column", LSort::Msg, i))
         .collect();
@@ -2676,7 +2679,7 @@ fn sparse_ac_system_keeps_sixteen_witnesses_independent() {
 fn ac_output_budget_covers_every_two_by_six_allocation() {
     use std::collections::{BTreeMap, BTreeSet};
     use tamarin_term::lterm::HasFrees;
-    let h = native();
+    let h = proved_only();
     let vars = ["x", "y", "a", "b", "c", "d", "e", "f"].map(|name| LVar::new(name, LSort::Msg, 0));
     let product = |keys: &[LVar]| {
         f_app_ac(
@@ -2769,7 +2772,7 @@ fn indivisible_hash_operands_enumerate_every_bijection() {
 }
 
 #[test]
-fn native_ac_operands_preserve_both_commutative_orientations() {
+fn proved_only_ac_operands_preserve_both_commutative_orientations() {
     use tamarin_term::builtin::emap;
     use tamarin_term::maude_sig::{bp_maude_sig, dh_maude_sig};
     let sig = mset_maude_sig().merge(dh_maude_sig()).merge(bp_maude_sig());
@@ -2842,8 +2845,8 @@ fn nested_ac_witnesses_keep_an_independent_outer_binding() {
 }
 
 #[test]
-fn native_weighted_ac_preserves_a_single_shared_witness() {
-    let h = native();
+fn proved_only_weighted_ac_preserves_a_single_shared_witness() {
+    let h = proved_only();
     let x = LVar::new("x", LSort::Msg, u64::MAX);
     let y = LVar::new("y", LSort::Msg, 0);
     let repeat = |term, k| f_app_ac(AcSym::Union, vec![term; k]);
@@ -3159,13 +3162,13 @@ fn rigid_match_accepts_kind_level_raw_terms_and_defers_invalid_declarations() {
         rhs: Term::App(FunSym::C(CSym::EMap), vec![a.clone(), b].into()),
     };
     assert!(matches!(
-        native().match_eqs(&[eq]),
+        proved_only().match_eqs(&[eq]),
         Err(AlgebraError::UnsupportedOperation("matching"))
     ));
     let empty = Term::App(FunSym::Ac(AcSym::Union), vec![].into());
     let malformed = Equal { lhs: empty, rhs: a };
     assert!(matches!(
-        native().match_eqs_skolemize_both(&[malformed], &Default::default()),
+        proved_only().match_eqs_skolemize_both(&[malformed], &Default::default()),
         Err(AlgebraError::UnsupportedOperation("rigid-context matching"))
     ));
 }
@@ -3204,7 +3207,7 @@ fn independent_ac_components_preserve_all_witnesses_and_branches() {
         lhs: Term::Lit(Lit::Var(id)),
         rhs: Term::Lit(Lit::Var(id)),
     });
-    let h = native();
+    let h = proved_only();
     let answers = h.unify(&equations).unwrap();
     let mut patterns = BTreeSet::new();
     for arm in answers {
@@ -3323,7 +3326,7 @@ fn boolean_linear_ac_matches_wide_frozen_subjects_without_enumerating() {
 #[test]
 fn boolean_linear_ac_counts_agree_with_small_matcher_families() {
     use tamarin_term::vterm::var_term;
-    let h = native();
+    let h = proved_only();
     let tag = pub_term("fixed");
     let key = |i| var_term(LVar::new("x", LSort::Msg, i));
     let bag = |ts| f_app_ac(AcSym::Union, ts);
@@ -3384,7 +3387,7 @@ fn boolean_linear_ac_counts_agree_with_small_matcher_families() {
 fn ac_matching_keeps_one_image_per_repeated_capture_across_rows() {
     use tamarin_term::builtin::msg_var;
 
-    let h = native();
+    let h = proved_only();
     let x = msg_var("x", 0);
     let y = msg_var("y", 0);
     let fixed = pub_term("tag");
@@ -3485,49 +3488,49 @@ fn ac_matching_keeps_one_image_per_repeated_capture_across_rows() {
     assert_eq!(h.stats().match_count, 0);
 }
 
-#[path = "native_backend/sorted_bag_matches.rs"]
+#[path = "proved_only_backend/sorted_bag_matches.rs"]
 mod sorted_bag_matches;
 
-#[path = "native_backend/paged_bag_matches.rs"]
+#[path = "proved_only_backend/paged_bag_matches.rs"]
 mod paged_bag_matches;
 
-#[path = "native_backend/low_rank_feasibility.rs"]
+#[path = "proved_only_backend/low_rank_feasibility.rs"]
 mod low_rank_feasibility;
 
-#[path = "native_backend/mixed_size.rs"]
+#[path = "proved_only_backend/mixed_size.rs"]
 mod mixed_size;
 
-#[path = "native_backend/multi_ray.rs"]
+#[path = "proved_only_backend/multi_ray.rs"]
 mod multi_ray;
 
-#[path = "native_backend/principal_ray.rs"]
+#[path = "proved_only_backend/principal_ray.rs"]
 mod principal_ray;
 
-#[path = "native_backend/simplex_feasibility.rs"]
+#[path = "proved_only_backend/simplex_feasibility.rs"]
 mod simplex_feasibility;
 
-#[path = "native_backend/checked_reduction.rs"]
+#[path = "proved_only_backend/checked_reduction.rs"]
 mod checked_reduction;
 
-#[path = "native_backend/user_equation_variants.rs"]
+#[path = "proved_only_backend/user_equation_variants.rs"]
 mod user_equation_variants;
 
-#[path = "native_backend/contract_export_variants.rs"]
+#[path = "proved_only_backend/contract_export_variants.rs"]
 mod contract_export_variants;
 
-#[path = "native_backend/bilinear_certificate.rs"]
+#[path = "proved_only_backend/bilinear_certificate.rs"]
 mod bilinear_certificate;
 
-#[path = "native_backend/joint_groups.rs"]
+#[path = "proved_only_backend/joint_groups.rs"]
 mod joint_groups;
 
-#[path = "native_backend/variant_overlap.rs"]
+#[path = "proved_only_backend/variant_overlap.rs"]
 mod variant_overlap;
 
-#[path = "native_backend/forced_ac_inputs.rs"]
+#[path = "proved_only_backend/forced_ac_inputs.rs"]
 mod forced_ac_inputs;
 
-#[path = "native_backend/interruption.rs"]
+#[path = "proved_only_backend/interruption.rs"]
 mod interruption;
 
 #[test]
@@ -3657,7 +3660,7 @@ fn total_match_preserves_rigid_subject_ids_and_scoped_pattern_variables() {
 /// store but not in this query, and the solver once named its witnesses after
 /// them because those were the lowest indices the query left unused.
 #[test]
-fn native_witnesses_are_numbered_above_every_query_variable() {
+fn proved_only_witnesses_are_numbered_above_every_query_variable() {
     use tamarin_term::builtin::{exp, inv, mult};
     use tamarin_term::lterm::HasFrees;
     use tamarin_term::maude_sig::dh_maude_sig;
@@ -3714,7 +3717,7 @@ fn native_witnesses_are_numbered_above_every_query_variable() {
 }
 
 #[test]
-fn native_reduce_answers_through_the_certified_export_only() {
+fn proved_only_reduce_answers_through_the_certified_export_only() {
     use tamarin_term::algebra_provenance::{Command, Origin};
     use tamarin_term::builtin::{exp, fst, inv, mult, pair};
     let sig = tamarin_term::maude_sig::dh_maude_sig().merge(pair_maude_sig());
@@ -3815,9 +3818,9 @@ fn an_uncertified_table_is_reported_or_marked_assumed_never_silently_trusted() {
 }
 
 #[test]
-fn native_matching_uses_the_total_exports_and_keeps_one_copy_of_each_answer() {
+fn proved_only_matching_uses_the_total_exports_and_keeps_one_copy_of_each_answer() {
     use tamarin_term::algebra_provenance::{Command, Origin};
-    let h = native();
+    let h = proved_only();
     let [a, b] = ["a", "b"].map(pub_term);
     let subject = sum(a.clone(), sum(a.clone(), b.clone()));
     // match_eqs takes (subject, pattern).

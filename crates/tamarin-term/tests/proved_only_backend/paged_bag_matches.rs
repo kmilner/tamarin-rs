@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn three_captures_cover_every_ordered_nonempty_partition_of_eight_factors() {
-    let h = native();
+    let h = proved_only();
     let vars = ["x", "y", "z"].map(|name| LVar::new(name, LSort::Msg, 0));
     let atoms: Vec<_> = (0..8).map(|i| pub_term(format!("a{i}"))).collect();
     let query = [Equal {
@@ -42,7 +42,7 @@ fn three_captures_cover_every_ordered_nonempty_partition_of_eight_factors() {
 
 #[test]
 fn sort_filtering_precedes_the_output_limit_across_pages() {
-    let h = native();
+    let h = proved_only();
     let vars = [
         LVar::new("x", LSort::Pub, 0),
         LVar::new("y", LSort::Pub, 0),
@@ -79,7 +79,7 @@ fn sort_filtering_precedes_the_output_limit_across_pages() {
 
 #[test]
 fn raw_product_beyond_one_machine_word_has_a_match_without_collecting() {
-    let h = native();
+    let h = proved_only();
     let query = [Equal {
         lhs: f_app_ac(
             AcSym::Union,

@@ -181,12 +181,12 @@ or check only that the backend is refused. CI runs both. Select
 `--algebra-backend=maude|native|proved-only` at runtime; without it a
 default build runs on `native`, and a build without the feature on `maude`.
 Run the no-process API checks with `cargo test -p tamarin-term --test
-native_backend`. [Solver and proof gate](https://github.com/kmilner/tamarin-algebra)
+proved_only_backend`. [Solver and proof gate](https://github.com/kmilner/tamarin-algebra)
 
 For local solver changes with a sibling checkout, run this from the workspace root:
 
 ```sh
-cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' test -p tamarin-term --test native_backend
+cargo --config 'patch."https://github.com/kmilner/tamarin-algebra.git".tamarin-algebra-sys.path="../tamarin-algebra"' test -p tamarin-term --test proved_only_backend
 ```
 
 Cargo records a local patch in `Cargo.lock`. Keep that change local. For a shared

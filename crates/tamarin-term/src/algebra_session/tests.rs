@@ -1438,7 +1438,7 @@ fn a_failed_job_writes_to_no_memo_of_a_maude_session() {
 /// entry points answer a failed job and keep the answer out of the session.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn a_failed_job_writes_to_no_memo_of_a_native_session() {
+fn a_failed_job_writes_to_no_memo_of_a_proved_only_session() {
     use tamarin_utils::cancellation::{CancellationGuard, CancellationScope};
     let sig = crate::maude_sig::xor_maude_sig();
     let handle =

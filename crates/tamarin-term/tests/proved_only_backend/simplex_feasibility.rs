@@ -26,7 +26,7 @@ fn equations(columns: &[Column]) -> Vec<Equal<LNTerm>> {
         .collect()
 }
 
-fn check_native(columns: &[Column], expected: bool) {
+fn check_proved_only(columns: &[Column], expected: bool) {
     let mut rows = equations(columns);
     for presentation in 0..2 {
         if presentation == 1 {
@@ -35,9 +35,9 @@ fn check_native(columns: &[Column], expected: bool) {
                 std::mem::swap(&mut row.lhs, &mut row.rhs);
             }
         }
-        let h = native();
+        let h = proved_only();
         assert_eq!(h.unifiable(&rows).unwrap(), expected);
-        let full = native();
+        let full = proved_only();
         if expected {
             // Verify the concrete positive witness on the original conjunction.
             // Asking for all unifiers of this 47-column matrix exhaustively
@@ -82,7 +82,7 @@ fn rank_four_ac_decisions_have_independent_certificates() {
     // R4 - R1 - 2R2 - 3R3 says that the sum of all image sizes is zero.
     // Every variable must have a nonempty image under ordinary AC.
     assert!(grid.iter().all(|[p, q, r, t]| t - p - 2 * q - 3 * r == 1));
-    check_native(&grid, false);
+    check_proved_only(&grid, false);
 
     // Both new columns have coefficient -1 in the same row combination.
     // Map their variables to 45 copies of one atom and all grid variables
@@ -97,5 +97,5 @@ fn rank_four_ac_decisions_have_independent_certificates() {
             .sum();
         assert_eq!(balance, 0);
     }
-    check_native(&possible, true);
+    check_proved_only(&possible, true);
 }

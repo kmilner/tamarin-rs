@@ -60,7 +60,7 @@ fn wide_ac_existence_depends_on_two_row_directions_in_either_order_and_orientati
         let mut rows = equations(&columns);
         for _ in 0..2 {
             for _ in 0..2 {
-                let h = native();
+                let h = proved_only();
                 assert_eq!(h.unifiable(&rows).unwrap(), possible);
                 assert_eq!(h.stats().unify_count, 0);
                 rows.reverse();

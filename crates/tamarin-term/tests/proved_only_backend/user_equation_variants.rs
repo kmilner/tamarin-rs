@@ -190,14 +190,14 @@ fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     let x = LVar::new("input", LSort::Msg, 5);
     let var = Term::Lit(Lit::Var(x));
     let query = f_app_list(vec![call(var.clone()), var.clone()]);
-    let native = AlgebraSession::start_for_tamarin_theory(
+    let proved_only = AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.clone(),
         AlgebraBackend::ProvedOnly,
         Default::default(),
     )
     .unwrap();
-    let mut families = vec![native.variants(&query).unwrap()];
+    let mut families = vec![proved_only.variants(&query).unwrap()];
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
             AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
@@ -253,7 +253,7 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
     // Its Node factor also exercises ordinary terms at the common kind.
     let product = (0..5).fold(node, |acc, _| sum(acc, marker.clone()));
     let query = f_app_list(vec![call(var.clone()), var.clone(), product]);
-    let native =
+    let proved_only =
         AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
     let check = |backend: &AlgebraSession| {
@@ -281,8 +281,8 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
         check(&maude);
         assert_eq!(maude.stats().var_count, 1);
     }
-    check(&native);
-    assert_eq!(native.stats().var_count, 0);
+    check(&proved_only);
+    assert_eq!(proved_only.stats().var_count, 0);
 }
 
 /// The query has a kind-level product (a Node beside the XOR summands). Maude
@@ -335,14 +335,14 @@ fn kind_level_xor_decryption_variants_preserve_the_residual_on_maude() {
         }
         assert!(open && specialized);
     };
-    let native =
+    let proved_only =
         AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
-    assert_eq!(native.reduce(&product).unwrap(), residual);
-    let refused = native.variants(&query);
+    assert_eq!(proved_only.reduce(&product).unwrap(), residual);
+    let refused = proved_only.variants(&query);
     assert!(unsupported_variants(&refused), "{refused:?}");
-    assert_eq!(native.stats().var_count, 0);
-    assert_eq!(native.stats().norm_count, 0);
+    assert_eq!(proved_only.stats().var_count, 0);
+    assert_eq!(proved_only.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
         check(&AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap());
     }

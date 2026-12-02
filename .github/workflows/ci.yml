@@ -36,7 +36,7 @@ jobs:
           lake build TamarinCI
           lake env leanchecker TamarinCI
       - name: Proved-only operations without a Maude binary
-        run: cargo test --profile ci -p tamarin-term --features lean-unification --test native_backend --test native_match_components -- --test-threads=1
+        run: cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_backend --test proved_only_match_components -- --test-threads=1
       - name: Measure the public native backend against Lean-generated algebra queries
         run: cargo test --profile ci -p tamarin-term --features lean-unification --test spec_coverage -- --nocapture
       - name: Install Maude oracle
@@ -48,8 +48,8 @@ jobs:
       - name: Compare explicit proved-only sessions with a separate Maude oracle
         run: |
           cargo test --profile ci -p tamarin-term --features lean-unification --lib native_oracle_
-          cargo test --profile ci -p tamarin-term --features lean-unification --test native_match_components first_match_agrees_with_maude
-          cargo test --profile ci -p tamarin-term --features lean-unification --test native_backend -- mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs certified_ground_rule_beyond_frontier certified_mixed_table_retries_reduction_past_the_checked_depth certified_xor_decryption_variants_preserve_the_kind_level_residual joint_groups:: bilinear_certificate::
+          cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_match_components first_match_agrees_with_maude
+          cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_backend -- mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs certified_ground_rule_beyond_frontier certified_mixed_table_retries_reduction_past_the_checked_depth certified_xor_decryption_variants_preserve_the_kind_level_residual joint_groups:: bilinear_certificate::
         env:
           MAUDE_PATH: /opt/maude/maude
       - name: Native Lean bridge and differential tests
@@ -67,7 +67,7 @@ jobs:
         env:
           MAUDE_PATH: /opt/maude/maude
       - name: Interactive mode on the native backend
-        run: cargo test --profile ci -p tamarin-server --features tamarin-term/lean-unification --test routes_native_backend
+        run: cargo test --profile ci -p tamarin-server --features tamarin-term/lean-unification --test routes_proved_only_backend
         env:
           MAUDE_PATH: /opt/maude/maude
       # The native backend's answers are proved; that it answers at all and
