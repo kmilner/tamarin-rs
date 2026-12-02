@@ -618,6 +618,33 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     );
 }
 
+/// The Maude backend refuses a theory whose equations have a name constant
+/// before it starts Maude, and names the backends that support it.
+#[test]
+fn the_maude_backend_refuses_a_name_constant_in_the_equations() {
+    let fixture = Fixture::new(include_str!("fixtures/native_named_equation.spthy"));
+    let output = fixture
+        .command_on("maude")
+        .arg("--prove")
+        .arg(fixture.dir.join("input.spthy"))
+        .output()
+        .unwrap();
+    let (code, stdout, _) = outcome(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains(
+            "the equations have a name constant, which the Maude backend does not support"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--algebra-backend=native"), "{stderr}");
+    assert!(
+        !stdout.contains("verified") && !stdout.contains("falsified"),
+        "{stdout}"
+    );
+}
+
 /// An equation with a fresh name constant, `f(x, ~'c') = x`. The name is one
 /// constant in the rewrite table, the module's equations and every variants
 /// query, so each backend proves what depends on the equation and on `~'c'`

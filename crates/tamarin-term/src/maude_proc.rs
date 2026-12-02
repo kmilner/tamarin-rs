@@ -33,6 +33,9 @@ use crate::rewriting::Equal;
 use tamarin_utils::cancellation;
 
 const PROMPT: &[u8] = b"Maude> ";
+/// The refusal of a theory whose equations have a name constant on the Maude
+/// backend.
+pub const NAMED_EQUATIONS_ON_MAUDE: &str = "the equations have a name constant, which the Maude backend does not support: it would send the one name to Maude as several constants. The in-process backends --algebra-backend=native and --algebra-backend=proved-only support it";
 
 /// Errors that can arise from the Maude bridge.
 #[derive(Debug)]
@@ -2281,6 +2284,14 @@ impl MaudeHandle {
         caches: Arc<SharedMaudeCaches>,
     ) -> Result<Self, MaudeError> {
         backend.validate().map_err(MaudeError::Other)?;
+        // The Maude backend numbers a name constant anew in the module text
+        // and in every request, so one name of the equations would reach
+        // Maude as several constants: a reply that has it cannot be read back,
+        // and a reduction can give a wrong normal form. The in-process
+        // backends give it one atom.
+        if backend.uses_maude() && !crate::maude_types::equation_names(&sig).is_empty() {
+            return Err(MaudeError::Other(NAMED_EQUATIONS_ON_MAUDE.to_owned()));
+        }
         caches.backend.get_or_init(|| backend);
         let sig = Arc::new(sig);
         // stderr: INHERIT, not pipe.  HS uses `runInteractiveCommand`
