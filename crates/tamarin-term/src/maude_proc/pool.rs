@@ -116,8 +116,9 @@ impl MaudePool {
     /// start (the caller warns and falls back to the single shared Maude);
     /// the remaining `n - 1` members spawn on demand in `acquire` /
     /// `try_acquire`.  Every member consults `caches`; the session caller
-    /// (run.rs) passes the same instance to its `file_maude` handle so the
-    /// whole theory session shares one memo set (see `SharedMaudeCaches`).
+    /// (tamarin-server's `theory_loader.rs`) passes the same instance to the
+    /// theory's session handle so the whole theory session shares one memo
+    /// set (see `SharedMaudeCaches`).
     pub fn new(
         path: &str,
         sig: MaudeSig,
