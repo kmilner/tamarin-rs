@@ -351,7 +351,7 @@ pub struct IntruderVariantsCertificate {
 pub fn certify_intruder_variant_rules(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
-) -> Result<IntruderVariantsCertificate, tamarin_term::maude_proc::MaudeError> {
+) -> Result<IntruderVariantsCertificate, tamarin_term::maude_proc::AlgebraError> {
     certify(file, rules).map_err(CertifyFailure::into_error)
 }
 
@@ -360,22 +360,22 @@ enum CertifyFailure {
     /// The rules were compared and are not the ones built from the proved
     /// variants, or the answers they were compared with were not all
     /// proved. The same rules get the same verdict again.
-    Refused(tamarin_term::maude_proc::MaudeError),
+    Refused(tamarin_term::maude_proc::AlgebraError),
     /// The session did not answer: a backend error, a bound that ran out,
     /// or a cancellation. Nothing was decided about the rules.
-    Unanswered(tamarin_term::maude_proc::MaudeError),
+    Unanswered(tamarin_term::maude_proc::AlgebraError),
 }
 
 impl CertifyFailure {
-    fn into_error(self) -> tamarin_term::maude_proc::MaudeError {
+    fn into_error(self) -> tamarin_term::maude_proc::AlgebraError {
         match self {
             Self::Refused(error) | Self::Unanswered(error) => error,
         }
     }
 }
 
-impl From<tamarin_term::maude_proc::MaudeError> for CertifyFailure {
-    fn from(error: tamarin_term::maude_proc::MaudeError) -> Self {
+impl From<tamarin_term::maude_proc::AlgebraError> for CertifyFailure {
+    fn from(error: tamarin_term::maude_proc::AlgebraError) -> Self {
         Self::Unanswered(error)
     }
 }
@@ -388,7 +388,7 @@ fn certify(
         intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
         same_intruder_rule_up_to_renaming,
     };
-    use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+    use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
     let maude = AlgebraSession::start_for_tamarin_theory(
         "",
         file.signature(),
@@ -398,7 +398,7 @@ fn certify(
     .with_default_settings();
     let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &maude)?;
     let refuse = |what: String| {
-        CertifyFailure::Refused(MaudeError::Other(format!(
+        CertifyFailure::Refused(AlgebraError::Other(format!(
             "the precomputed intruder rules in {} are not certified by the proved variants: {what}; \
              proved-only does not use them",
             file.path()
@@ -624,8 +624,8 @@ pub(crate) fn require_certified(
     file: IntruderVariantsFile,
     rules: &[IntrRuleAC],
     backend: tamarin_term::algebra_backend::AlgebraBackend,
-) -> Result<(), tamarin_term::maude_proc::MaudeError> {
-    use tamarin_term::maude_proc::MaudeError;
+) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
+    use tamarin_term::maude_proc::AlgebraError;
     if backend.may_supply_variants_in_rust() {
         return Ok(());
     }
@@ -638,7 +638,7 @@ pub(crate) fn require_certified(
         .iter()
         .find(|(seen, read, _)| *seen == file && read.as_slice() == rules)
     {
-        return verdict.clone().map_err(MaudeError::Other);
+        return verdict.clone().map_err(AlgebraError::Other);
     }
     let started = std::time::Instant::now();
     let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS")
@@ -687,7 +687,7 @@ pub(crate) fn require_certified(
         Err(CertifyFailure::Refused(error)) => Err(error.to_string()),
     };
     verdicts.push((file, rules.to_vec(), verdict.clone()));
-    verdict.map_err(MaudeError::Other)
+    verdict.map_err(AlgebraError::Other)
 }
 
 // =============================================================================

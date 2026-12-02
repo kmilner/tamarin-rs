@@ -596,7 +596,7 @@ impl ProofContext {
         sig: &tamarin_term::maude_sig::MaudeSig,
         maude: &AlgebraSession,
         initial: &[IntrRuleAC],
-    ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
+    ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::AlgebraError> {
         let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(maude, sig)?;
         intruder_rules.extend(crate::intruder_rules::special_intruder_rules());
         // Union construction and decomposition supply multiset KU sources
@@ -971,7 +971,7 @@ impl ProofContext {
 pub(crate) fn annotate_loop_breakers(
     rules: &mut [&mut OpenProtoRule],
     maude: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<(), tamarin_term::maude_proc::MaudeError> {
+) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
     use crate::rule::PremIdx;
 
     // HS keys the relation nodes by the WHOLE closed theory item under its
@@ -1178,7 +1178,7 @@ pub(crate) fn annotate_loop_breakers(
 pub fn annotate_theory_loop_breakers(
     theory: &mut crate::theory::Theory,
     maude: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<(), tamarin_term::maude_proc::MaudeError> {
+) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
     use crate::theory::TheoryItem;
     let mut rules: Vec<&mut OpenProtoRule> = theory
         .items

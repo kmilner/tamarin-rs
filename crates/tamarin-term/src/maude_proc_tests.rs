@@ -42,7 +42,7 @@ fn native_matching_and_reduction_check_declarations_before_returning_an_identity
                     .match_eqs_skolemize_both(&query, &Default::default())
                     .map(|_| ()),
             ] {
-                assert!(matches!(result, Err(MaudeError::UnsupportedOperation(_))));
+                assert!(matches!(result, Err(AlgebraError::UnsupportedOperation(_))));
             }
         }
     }
@@ -661,7 +661,7 @@ fn pool_recovers_after_a_panicking_exchange() {
     pool.acquire()
         .variants(&reducible_fst_pair("restored", "b"))
         .expect("replacement Maude");
-    pool.warn_spawn_failed(&MaudeError::Cancelled);
+    pool.warn_spawn_failed(&AlgebraError::Cancelled);
     assert!(!pool.spawn_warned.load(Ordering::Relaxed));
 }
 
@@ -1083,7 +1083,7 @@ fn check_cancellation_restart(path: &str) {
             inner.execute_raw(b"reduce in CANCEL : spin .\n")
         });
         done_tx
-            .send(matches!(result, Err(MaudeError::Cancelled)))
+            .send(matches!(result, Err(AlgebraError::Cancelled)))
             .unwrap();
     });
     started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1131,7 +1131,7 @@ fn cancelling_a_maude_lock_waiter_does_not_interrupt_the_owner() {
         done_tx
             .send(matches!(
                 waiter_handle.reduce(&reducible_fst_pair("waiter", "b")),
-                Err(MaudeError::Cancelled)
+                Err(AlgebraError::Cancelled)
             ))
             .unwrap();
     });
@@ -1170,7 +1170,7 @@ fn deferred_cancellation_before_initialize_preserves_recovery() {
             token.request_cancel();
             inner.initialize()
         });
-        assert!(matches!(result, Err(MaudeError::Cancelled)));
+        assert!(matches!(result, Err(AlgebraError::Cancelled)));
     }
     let fresh =
         AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
@@ -1271,13 +1271,13 @@ fn a_cancelled_job_latches_no_failure() {
         let _guard = CancellationGuard::new(Some(job.token()));
         request.request_cancel();
         let error = caches.fail(|| NativeFailure::Unsupported("matching"));
-        assert!(matches!(error, MaudeError::Cancelled), "{error:?}");
+        assert!(matches!(error, AlgebraError::Cancelled), "{error:?}");
     }
     assert!(caches.native_failure.get().is_none());
     let error = caches.fail(|| NativeFailure::Unsupported("matching"));
     assert!(matches!(
         error,
-        MaudeError::UnsupportedOperation("matching")
+        AlgebraError::UnsupportedOperation("matching")
     ));
     // The first failure stays the session's.
     let error = caches.fail(|| NativeFailure::Absorbed {
@@ -1286,7 +1286,7 @@ fn a_cancelled_job_latches_no_failure() {
     });
     assert!(matches!(
         error,
-        MaudeError::UnsupportedOperation("matching")
+        AlgebraError::UnsupportedOperation("matching")
     ));
 }
 
@@ -1307,11 +1307,11 @@ fn a_job_holds_its_failure_until_its_result_is_used() {
         let error = caches.fail(|| NativeFailure::Unsupported("matching"));
         assert!(matches!(
             error,
-            MaudeError::UnsupportedOperation("matching")
+            AlgebraError::UnsupportedOperation("matching")
         ));
         assert!(matches!(
             job_status(),
-            Err(MaudeError::UnsupportedOperation("matching"))
+            Err(AlgebraError::UnsupportedOperation("matching"))
         ));
     }
     {
@@ -1399,7 +1399,7 @@ fn a_failed_job_writes_to_no_memo_of_a_maude_session() {
     let job = CancellationScope::job(None);
     {
         let _guard = CancellationGuard::new(Some(job.token()));
-        assert!(handle.absorb(Err(MaudeError::Other("boom".into())), || true));
+        assert!(handle.absorb(Err(AlgebraError::Other("boom".into())), || true));
         for error in [
             handle.reduce(&term).unwrap_err(),
             handle.unifiable(&eqs).unwrap_err(),
@@ -1486,7 +1486,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
     let job = CancellationScope::job(None);
     {
         let _guard = CancellationGuard::new(Some(job.token()));
-        assert!(handle.absorb(Err(MaudeError::Other("boom".into())), || true));
+        assert!(handle.absorb(Err(AlgebraError::Other("boom".into())), || true));
         for error in [
             handle.reduce(&term).unwrap_err(),
             handle.unifiable(&eqs).unwrap_err(),
@@ -1618,23 +1618,23 @@ fn absorbed_backend_errors_latch_and_cancellation_does_not() {
     handle.check_backend_status().unwrap();
 
     assert_eq!(handle.absorb(Ok(1), || 2), 1);
-    assert_eq!(handle.absorb(Err(MaudeError::Cancelled), || 2), 2);
+    assert_eq!(handle.absorb(Err(AlgebraError::Cancelled), || 2), 2);
     {
         let token = CancellationToken::default();
         token.request_cancel();
         let _guard = CancellationGuard::new(Some(token));
-        handle.record_failure(&MaudeError::Other("collateral".into()));
+        handle.record_failure(&AlgebraError::Other("collateral".into()));
     }
     clone.check_backend_status().unwrap();
 
     assert_eq!(
-        handle.absorb(Err(MaudeError::Other("boom".into())), || 2),
+        handle.absorb(Err(AlgebraError::Other("boom".into())), || 2),
         2
     );
     let latched = clone.check_backend_status().unwrap_err().to_string();
     assert!(latched.contains("boom"), "{latched}");
     // The first failure is the one reported.
-    handle.record_failure(&MaudeError::Other("later".into()));
+    handle.record_failure(&AlgebraError::Other("later".into()));
     let latched = handle.check_backend_status().unwrap_err().to_string();
     assert!(latched.contains("boom"), "{latched}");
 }
@@ -1713,13 +1713,13 @@ mod maude_listing {
 
     /// The reason of the error that stopped the session because no in-process
     /// route listed the variants of a request.
-    fn stopped(result: Result<Substitutions, MaudeError>) -> String {
+    fn stopped(result: Result<Substitutions, AlgebraError>) -> String {
         assert!(
             crate::maude_proc::unsupported_variants(&result),
             "{result:?}"
         );
         match result {
-            Err(MaudeError::NativeFailure { reason, .. }) => reason,
+            Err(AlgebraError::NativeFailure { reason, .. }) => reason,
             other => unreachable!("{other:?}"),
         }
     }
@@ -1901,8 +1901,11 @@ fn a_cancelled_job_gets_no_cached_reply() {
     let token = CancellationToken::default();
     token.cancel();
     let _guard = CancellationGuard::new(Some(token));
-    assert!(matches!(handle.reduce(&term), Err(MaudeError::Cancelled)));
-    assert!(matches!(handle.variants(&term), Err(MaudeError::Cancelled)));
+    assert!(matches!(handle.reduce(&term), Err(AlgebraError::Cancelled)));
+    assert!(matches!(
+        handle.variants(&term),
+        Err(AlgebraError::Cancelled)
+    ));
 }
 
 /// HS `unskolemizeBTerm` is an `fmapTerm`: restoring the variables re-sorts
@@ -2091,7 +2094,7 @@ mod certified_unifiers {
         h.check_backend_status().unwrap();
         let mut h = start(AlgebraBackend::ProvedOnly);
         h.set_proposer_fault(Some(ProposerFault::Export(Error::Cancelled)));
-        assert!(matches!(h.unify(&eqs), Err(MaudeError::Cancelled)));
+        assert!(matches!(h.unify(&eqs), Err(AlgebraError::Cancelled)));
         assert_eq!(counts(&h), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -2318,7 +2321,7 @@ mod certified_unifiers {
             let mut h = start(AlgebraBackend::ProvedOnly);
             h.set_split_fault(Some(fault));
             assert!(
-                matches!(h.certified_unify_split(&eqs), Err(MaudeError::Cancelled)),
+                matches!(h.certified_unify_split(&eqs), Err(AlgebraError::Cancelled)),
                 "{fault:?}"
             );
             assert_eq!(failed(&h), 0, "{fault:?}");

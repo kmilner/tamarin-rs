@@ -124,7 +124,7 @@ impl MaudePool {
         sig: MaudeSig,
         n: usize,
         caches: Arc<SharedMaudeCaches>,
-    ) -> Result<Self, MaudeError> {
+    ) -> Result<Self, AlgebraError> {
         Self::new_with_backend(path, sig, n, caches, AlgebraBackend::Maude)
     }
 
@@ -134,7 +134,7 @@ impl MaudePool {
         n: usize,
         caches: Arc<SharedMaudeCaches>,
         backend: AlgebraBackend,
-    ) -> Result<Self, MaudeError> {
+    ) -> Result<Self, AlgebraError> {
         assert!(n >= 1, "MaudePool::new requires n >= 1");
         let first = AlgebraSession::start_with_backend_and_caches(
             path,
@@ -160,8 +160,9 @@ impl MaudePool {
     /// Warn (once per pool) that a lazy member failed to start.  The pool
     /// keeps serving the members already spawned (≥ 1 always exists), so
     /// this is a soft degradation, not a fatal error.
-    pub(super) fn warn_spawn_failed(&self, e: &MaudeError) {
-        if !matches!(e, MaudeError::Cancelled) && !self.spawn_warned.swap(true, Ordering::Relaxed) {
+    pub(super) fn warn_spawn_failed(&self, e: &AlgebraError) {
+        if !matches!(e, AlgebraError::Cancelled) && !self.spawn_warned.swap(true, Ordering::Relaxed)
+        {
             eprintln!(
                 "[warn] MaudePool: starting a Maude process failed ({}); \
                 continuing with the members already started",
@@ -223,7 +224,7 @@ impl MaudePool {
     /// Start the member whose slot the caller just reserved in `spawned`.
     /// If startup fails or panics, the slot is released and a blocked
     /// `acquire` is woken so it can use it.
-    fn spawn_reserved(&self) -> Result<AlgebraSession, MaudeError> {
+    fn spawn_reserved(&self) -> Result<AlgebraSession, AlgebraError> {
         struct Reserved<'a>(&'a MaudePool);
         impl Drop for Reserved<'_> {
             fn drop(&mut self) {
@@ -263,7 +264,7 @@ impl MaudePool {
         self.try_borrow().ok().flatten()
     }
 
-    fn try_borrow(&self) -> Result<Option<PooledMaude<'_>>, MaudeError> {
+    fn try_borrow(&self) -> Result<Option<PooledMaude<'_>>, AlgebraError> {
         let mut state = self.state.lock().unwrap();
         if let Some(h) = state.pop() {
             return Ok(Some(PooledMaude {
@@ -315,7 +316,7 @@ impl MaudePool {
             return Some(lease);
         }
         let ready = cancellation::lock(&lease.handle().inner)
-            .map_err(MaudeError::from)
+            .map_err(AlgebraError::from)
             .and_then(|mut inner| inner.with_cancellation(MaudeProcessInner::prepare_worker));
         if let Err(error) = ready {
             self.warn_spawn_failed(&error);

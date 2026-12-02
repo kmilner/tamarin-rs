@@ -41,7 +41,7 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
     let uncertified = |h: &AlgebraSession| {
         assert!(matches!(
             h.reduce(&input),
-            Err(MaudeError::UnsupportedOperation(
+            Err(AlgebraError::UnsupportedOperation(
                 tamarin_term::maude_proc::UNCERTIFIED_TABLE
             ))
         ));

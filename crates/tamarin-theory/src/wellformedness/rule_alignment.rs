@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{frees, rename_avoiding, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
@@ -166,7 +166,7 @@ impl Alignment<'_> {
         actions: &[(usize, LNFact)],
         expected: &[LNFact],
         selected: &mut Vec<LNFact>,
-    ) -> Result<Option<Vec<LNFact>>, MaudeError> {
+    ) -> Result<Option<Vec<LNFact>>, AlgebraError> {
         let Some((env, bounds)) = self.bounds(env, actions, expected) else {
             return Ok(None);
         };
@@ -190,7 +190,7 @@ impl Alignment<'_> {
         expected: &[LNFact],
         bounds: &[(usize, usize)],
         selected: &mut Vec<LNFact>,
-    ) -> Result<Option<Vec<LNFact>>, MaudeError> {
+    ) -> Result<Option<Vec<LNFact>>, AlgebraError> {
         let Some(e) = expected.first() else {
             let actual: Vec<_> = self
                 .actual_fixed
@@ -272,7 +272,7 @@ pub(super) fn align_rule(
     maude: &AlgebraSession,
     member: &ProtoRuleE,
     computed: &ProtoRuleE,
-) -> Result<Option<Vec<LNFact>>, MaudeError> {
+) -> Result<Option<Vec<LNFact>>, AlgebraError> {
     if member.info.name != computed.info.name
         || member.premises.len() != computed.premises.len()
         || member.conclusions.len() != computed.conclusions.len()

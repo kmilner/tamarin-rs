@@ -517,7 +517,7 @@ impl TranslatedTheory {
         .map_err(|e| {
             let refused = matches!(
                 &e,
-                tamarin_term::maude_proc::MaudeError::Other(reason)
+                tamarin_term::maude_proc::AlgebraError::Other(reason)
                     if reason == tamarin_term::maude_proc::NAMED_EQUATIONS_ON_MAUDE
             );
             if opts.algebra_backend.uses_maude() && !refused {

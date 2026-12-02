@@ -19,7 +19,7 @@
 
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeError;
+use tamarin_term::maude_proc::AlgebraError;
 use tamarin_term::vterm::var_term;
 use tamarin_utils::fresh::{after_index, FastFreshState};
 
@@ -292,7 +292,7 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 pub fn subterm_constructor_rules(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     sig: &tamarin_term::maude_sig::MaudeSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let mut out = construction_rules(&sig.user_defined_st_fun_syms());
     out.extend(private_constructor_rules(&sig.st_rules));
     minimize_intruder_rules(maude, out)
@@ -422,7 +422,7 @@ fn private_constructor_rules(
 fn minimize_intruder_rules(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     rules: Vec<IntrRuleAC>,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     debug_assert!(rules.iter().all(|r| !r.conclusions.is_empty()));
     let n = rules.len();
     let rules = std::sync::Arc::new(rules);
@@ -490,7 +490,7 @@ fn minimize_intruder_rules(
 fn pair_tests_ahead(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     rules: &std::sync::Arc<Vec<IntrRuleAC>>,
-) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, MaudeError> {
+) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, AlgebraError> {
     use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope};
     let n = rules.len();
     if maude.backend().uses_maude() || rayon::current_num_threads() < 2 || n < 2 {
@@ -853,7 +853,7 @@ pub fn is_private_function(t: &LNTerm) -> bool {
 pub fn destruction_rules_ac(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::AcFctFunSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::{AcSym, Privacy};
     use tamarin_term::term::f_app_ac;
 
@@ -970,7 +970,7 @@ fn decompose_not_subterm(f: FunSym, rules: &[IntrRuleAC]) -> Vec<IntrRuleAC> {
 pub fn destruction_rules_no_eq(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::NoEqFunSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::Privacy;
     use tamarin_term::term::f_app_no_eq;
 
@@ -1036,7 +1036,7 @@ pub fn destruction_rules_no_eq(
 fn max_applications(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     mut ir: IntrRuleAC,
-) -> Result<IntrRuleAC, MaudeError> {
+) -> Result<IntrRuleAC, AlgebraError> {
     use tamarin_term::lterm::contains_only_no_eq;
     use tamarin_term::positions::positions;
     use tamarin_term::rewriting::Equal;
@@ -1148,7 +1148,7 @@ fn max_applications(
 pub fn variants_intruder(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // HS hardcodes `minimizeVariants = id` for every call except the BP
     // `em` destructor (`variantsIntruder hnd id True diff ...`).
     variants_intruder_with(maude, &|s| s, ru)
@@ -1177,7 +1177,7 @@ fn variants_intruder_with(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let candidates = intruder_variant_candidates(maude, minimize_variants, ru)?;
     let produced = screen_intruder_variants(ru, candidates);
     dedup_intruder_variants(maude, produced)
@@ -1195,7 +1195,7 @@ fn intruder_variant_candidates(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::lterm::frees;
     use tamarin_term::subst::{apply_vterm, Subst};
     use tamarin_term::subst_vfresh::LNSubstVFresh;
@@ -1253,8 +1253,8 @@ fn intruder_variant_candidates(
         // Build the variant rule by applying sigma + normalising every term
         // (`normRule'`).
         let norm_t =
-            |t: LNTerm| -> Result<LNTerm, MaudeError> { maude.reduce(&apply_vterm(&sigma, t)) };
-        let map_facts = |fs: &[LNFact]| -> Result<Vec<LNFact>, MaudeError> {
+            |t: LNTerm| -> Result<LNTerm, AlgebraError> { maude.reduce(&apply_vterm(&sigma, t)) };
+        let map_facts = |fs: &[LNFact]| -> Result<Vec<LNFact>, AlgebraError> {
             fs.iter()
                 .map(|f| {
                     // norm/subst rebuild — frees can change; recompute the bloom.
@@ -1359,7 +1359,7 @@ fn screen_intruder_variants(
 fn dedup_intruder_variants(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     mut produced: Vec<IntrRuleAC>,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // `go [] $ reverse $ ...` — HS walks the reversed-produced list and
     // prepends each kept rule via `r:checked`.  At walk-step `p` the peer
     // set is `checked ++ unchecked` = {kept so far} ∪ {rev[p+1..]}; a
@@ -1443,7 +1443,7 @@ fn intr_mk_empty(_: LNFact) -> Vec<LNFact> {
 /// serves the `variants` command, which regenerates that file.
 pub fn dh_intruder_rules(
     maude: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (constrs, [exp_destr, inv_destr]) = dh_intruder_rule_bases();
     // `concatMap (variantsIntruder hnd id True diff) [exp-destr, inv-destr]`.
     let mut destr_variants: Vec<IntrRuleAC> = Vec::new();
@@ -1589,7 +1589,7 @@ fn dh_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 /// ([`crate::intruder_variants::mk_bp_intruder_variants`]).
 pub fn bp_intruder_rules(
     maude: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (constrs, [pmult_destr, emap_destr]) = bp_intruder_rule_bases();
     // pmult destructor variants — `variantsIntruder hnd id True diff`
     // (like DH `exp`).
@@ -1700,7 +1700,7 @@ fn bp_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 fn bp_variants_intruder(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let variants = variants_intruder_with(maude, &bp_em_minimize_variants, ru)?;
     Ok(variants.into_iter().map(bp_em_premise_to_ku).collect())
 }
@@ -1770,7 +1770,7 @@ fn bp_em_premise_to_ku(mut rv: IntrRuleAC) -> IntrRuleAC {
 pub fn intruder_rule_candidates(
     bp: bool,
     maude: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (mut all, destrs) = if bp {
         bp_intruder_rule_bases()
     } else {
@@ -1800,7 +1800,7 @@ fn renames_onto(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     general: &[&LNFact],
     rule: &[&LNFact],
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
     if general.len() != rule.len()
@@ -1843,7 +1843,7 @@ pub fn same_intruder_rule_up_to_renaming(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     a: &IntrRuleAC,
     b: &IntrRuleAC,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     if a.info != b.info
         || a.premises.len() != b.premises.len()
         || a.conclusions.len() != b.conclusions.len()
@@ -1868,7 +1868,7 @@ pub fn intruder_rule_subsumes(
     maude: &tamarin_term::maude_proc::AlgebraSession,
     general: &IntrRuleAC,
     rule: &IntrRuleAC,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     if general.conclusions.len() != rule.conclusions.len()
         || general.actions.len() != rule.actions.len()
         || general.premises.len() > rule.premises.len()

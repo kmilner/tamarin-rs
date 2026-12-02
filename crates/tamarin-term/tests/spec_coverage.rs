@@ -15,7 +15,7 @@ use tamarin_term::function_symbols::{
     nat_one_sym, AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy,
 };
 use tamarin_term::lterm::{frees, pub_term, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::maude_sig::{
     bp_maude_sig, dh_maude_sig, hash_maude_sig, mset_maude_sig, nat_maude_sig, pair_maude_sig,
     xor_maude_sig, MaudeSig,
@@ -242,7 +242,7 @@ fn exercise(
     op: &str,
     expected: &str,
     ts: &[LNTerm],
-) -> Result<Answers, MaudeError> {
+) -> Result<Answers, AlgebraError> {
     match (op, ts) {
         ("reduce", [t, nf]) if expected == "exact" => {
             assert_eq!(&h.reduce(t)?, nf, "{t}");
@@ -486,7 +486,7 @@ fn public_backend_meets_generated_coverage_floor() {
             // one, and the session stops with an error that says why.
             let stopped = exercise(&h, op, check, &ts);
             assert!(
-                matches!(&stopped, Err(MaudeError::NativeFailure { reason, .. })
+                matches!(&stopped, Err(AlgebraError::NativeFailure { reason, .. })
                     if reason.starts_with(tamarin_term::maude_proc::VARIANTS_UNSUPPORTED)
                         && reason.contains("the equations are not AC-coherent")),
                 "{line}: {stopped:?}"
@@ -514,7 +514,7 @@ fn public_backend_meets_generated_coverage_floor() {
                     coverage.required += 1
                 }
             }
-            Err(MaudeError::UnsupportedOperation(_)) if exploratory => {
+            Err(AlgebraError::UnsupportedOperation(_)) if exploratory => {
                 coverage.deferred += 1;
                 let size = line.split('\t').skip(3).map(|t| t.split('.').count()).sum();
                 let witness = (size, line);

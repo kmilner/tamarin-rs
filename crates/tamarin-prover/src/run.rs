@@ -477,7 +477,7 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // Two separate handles, as HS: `dhIntruderRules False` on `dhMaudeSig`,
     // then `bpIntruderRules False` on `bpMaudeSig`, generated at runtime.
     // HS computes the variants purely, so a Maude failure aborts the mode.
-    let generation_failed = |e: tamarin_term::maude_proc::MaudeError| {
+    let generation_failed = |e: tamarin_term::maude_proc::AlgebraError| {
         RunError::Regular(format!("intruder variant generation failed: {e}"))
     };
     let maude = start_maude(tamarin_term::maude_sig::dh_maude_sig())?;

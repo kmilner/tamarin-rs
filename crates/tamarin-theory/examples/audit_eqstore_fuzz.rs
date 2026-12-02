@@ -715,7 +715,7 @@ impl Ctx {
     }
     fn maude<T>(
         &mut self,
-        f: impl FnOnce(&AlgebraSession) -> Result<T, tamarin_term::maude_proc::MaudeError>,
+        f: impl FnOnce(&AlgebraSession) -> Result<T, tamarin_term::maude_proc::AlgebraError>,
     ) -> Result<T, String> {
         let h = self.oracle[self.cur].as_ref().unwrap();
         f(h).map_err(|e| e.to_string())

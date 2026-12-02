@@ -1539,14 +1539,14 @@ fn xorr_contradiction_system() -> crate::constraint::system::System {
 
 #[test]
 fn a_cancelled_maude_call_stays_a_cancellation() {
-    use tamarin_term::maude_proc::MaudeError;
+    use tamarin_term::maude_proc::AlgebraError;
     assert!(matches!(
-        ProveError::maude("last-node unification", MaudeError::Cancelled),
+        ProveError::maude("last-node unification", AlgebraError::Cancelled),
         ProveError::Cancelled
     ));
     match ProveError::maude(
         "source matching failed",
-        MaudeError::Spawn("no maude".into()),
+        AlgebraError::Spawn("no maude".into()),
     ) {
         ProveError::Maude(message) => assert!(message.starts_with("source matching failed: ")),
         other => panic!("expected a Maude error, got {other:?}"),
@@ -1558,8 +1558,8 @@ fn a_cancelled_maude_call_stays_a_cancellation() {
 #[test]
 fn an_in_process_failure_is_not_reported_as_a_maude_error() {
     use tamarin_term::algebra_backend::AlgebraBackend;
-    use tamarin_term::maude_proc::MaudeError;
-    let failure = || MaudeError::NativeFailure {
+    use tamarin_term::maude_proc::AlgebraError;
+    let failure = || AlgebraError::NativeFailure {
         backend: AlgebraBackend::ProvedOnly,
         reason: "boom".into(),
     };
@@ -1573,13 +1573,13 @@ fn an_in_process_failure_is_not_reported_as_a_maude_error() {
         ProveError::from(failure()).to_string(),
         "proved-only algebra backend failed: boom"
     );
-    let unsupported = ProveError::from(MaudeError::UnsupportedOperation("matching"));
+    let unsupported = ProveError::from(AlgebraError::UnsupportedOperation("matching"));
     assert!(
         matches!(unsupported, ProveError::InProcess(_)),
         "{unsupported:?}"
     );
     assert_eq!(
-        ProveError::from(MaudeError::Spawn("no maude".into())).to_string(),
+        ProveError::from(AlgebraError::Spawn("no maude".into())).to_string(),
         "Maude error: spawn error: no maude"
     );
     let variants = crate::tools::rule_variants::VariantsError::from(failure());

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraSession, MaudeError, MaudePool, SharedMaudeCaches};
+use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool, SharedMaudeCaches};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
@@ -27,9 +27,9 @@ fn variable(name: &str) -> LNTerm {
 
 /// Whether `result` is the error that stops a native or proved-only session
 /// when no in-process route lists the variants of a request.
-fn unsupported_variants<T: std::fmt::Debug>(result: &Result<T, MaudeError>) -> bool {
+fn unsupported_variants<T: std::fmt::Debug>(result: &Result<T, AlgebraError>) -> bool {
     use tamarin_term::maude_proc::VARIANTS_UNSUPPORTED;
-    matches!(result, Err(MaudeError::NativeFailure { reason, .. })
+    matches!(result, Err(AlgebraError::NativeFailure { reason, .. })
         if reason.starts_with(VARIANTS_UNSUPPORTED) && reason.contains("--algebra-backend=maude"))
 }
 
@@ -117,7 +117,7 @@ fn unsupported_unification_is_an_error_and_latches_across_clones() {
     };
     assert!(matches!(
         h.unify(&[eq]),
-        Err(MaudeError::UnsupportedOperation("AC/C unification"))
+        Err(AlgebraError::UnsupportedOperation("AC/C unification"))
     ));
     assert!(clone.check_backend_status().is_err());
     assert!(
@@ -136,11 +136,11 @@ fn an_unencodable_factoring_failure_is_reported_as_unsupported() {
     }];
     assert!(matches!(
         native().unify(&query),
-        Err(MaudeError::UnsupportedOperation(_))
+        Err(AlgebraError::UnsupportedOperation(_))
     ));
     assert!(matches!(
         native().unifiable(&query),
-        Err(MaudeError::UnsupportedOperation(_))
+        Err(AlgebraError::UnsupportedOperation(_))
     ));
 }
 
@@ -157,11 +157,11 @@ fn an_unencodable_successful_factor_cannot_answer_an_ac_free_query() {
     )];
     assert!(matches!(
         handle().unify(&query),
-        Err(MaudeError::UnsupportedOperation(_))
+        Err(AlgebraError::UnsupportedOperation(_))
     ));
     assert!(matches!(
         handle().unifiable(&query),
-        Err(MaudeError::UnsupportedOperation(_))
+        Err(AlgebraError::UnsupportedOperation(_))
     ));
 }
 
@@ -177,7 +177,7 @@ fn missing_operations_return_explicit_errors() {
             lhs: tamarin_term::builtin::fst(variable("subject")), // undeclared in this signature
             rhs: variable("x")
         }]),
-        Err(MaudeError::UnsupportedOperation("matching"))
+        Err(AlgebraError::UnsupportedOperation("matching"))
     ));
 }
 
@@ -362,7 +362,7 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
         let token = CancellationToken::default();
         token.request_cancel();
         let _guard = CancellationGuard::new(Some(token));
-        assert!(matches!(h.variants(&query), Err(MaudeError::Cancelled)));
+        assert!(matches!(h.variants(&query), Err(AlgebraError::Cancelled)));
     }
     peer.check_backend_status().unwrap();
     assert_eq!(peer.variants(&query).unwrap(), expected);
@@ -378,7 +378,7 @@ fn native_runtime_failures_latch_across_handles_and_cancellation_does_not() {
     h.set_maude_variants_work(1);
     assert!(matches!(
         h.variants(&too_large),
-        Err(MaudeError::NativeFailure { .. })
+        Err(AlgebraError::NativeFailure { .. })
     ));
     let reason = peer.check_backend_status().unwrap_err().to_string();
     assert!(
@@ -1702,7 +1702,7 @@ fn compound_offsets_reconcile_equalizable_heads_and_check_declarations() {
     assert!(h().unify(&[ill_sorted]).unwrap().is_empty());
     assert!(matches!(
         native().unify(&[query(one, hash(z))]),
-        Err(MaudeError::UnsupportedOperation("AC/C unification"))
+        Err(AlgebraError::UnsupportedOperation("AC/C unification"))
     ));
 }
 
@@ -1824,7 +1824,7 @@ fn commutative_cancellation_discards_incomplete_searches() {
         let token = CancellationToken::default();
         token.request_cancel();
         let _guard = CancellationGuard::new(Some(token));
-        assert!(matches!(h.unify(&qs), Err(MaudeError::Cancelled)));
+        assert!(matches!(h.unify(&qs), Err(AlgebraError::Cancelled)));
     }
     h.check_backend_status().unwrap();
     assert_eq!(h.unify(&qs[..2]).unwrap().len(), 4);
@@ -2097,7 +2097,7 @@ fn reduction_lifts_through_declared_free_constructors() {
             value,
             f_app_no_eq(wrap, vec![zero_const(), zero_const(), a])
         ),
-        Err(MaudeError::UnsupportedOperation("normalization")) => {}
+        Err(AlgebraError::UnsupportedOperation("normalization")) => {}
         other => panic!("unexpected reduction result: {other:?}"),
     }
 }
@@ -2175,7 +2175,7 @@ fn fresh_xor_variants_share_a_fresh_witness_and_require_the_exact_live_rules() {
             None => assert!(
                 matches!(
                     reduced,
-                    Err(MaudeError::UnsupportedOperation(
+                    Err(AlgebraError::UnsupportedOperation(
                         tamarin_term::maude_proc::UNCERTIFIED_TABLE
                     ))
                 ),
@@ -3160,13 +3160,13 @@ fn rigid_match_accepts_kind_level_raw_terms_and_defers_invalid_declarations() {
     };
     assert!(matches!(
         native().match_eqs(&[eq]),
-        Err(MaudeError::UnsupportedOperation("matching"))
+        Err(AlgebraError::UnsupportedOperation("matching"))
     ));
     let empty = Term::App(FunSym::Ac(AcSym::Union), vec![].into());
     let malformed = Equal { lhs: empty, rhs: a };
     assert!(matches!(
         native().match_eqs_skolemize_both(&[malformed], &Default::default()),
-        Err(MaudeError::UnsupportedOperation("rigid-context matching"))
+        Err(AlgebraError::UnsupportedOperation("rigid-context matching"))
     ));
 }
 
@@ -3772,7 +3772,7 @@ fn an_uncertified_table_is_reported_or_marked_assumed_never_silently_trusted() {
     for term in [&decided, &ambiguous] {
         assert!(matches!(
             raw.reduce(term),
-            Err(MaudeError::UnsupportedOperation(operation)) if operation.contains("certifier")
+            Err(AlgebraError::UnsupportedOperation(operation)) if operation.contains("certifier")
         ));
     }
     assert_eq!(raw.provenance().fresh(Command::Reduce, Origin::Proved), 0);
