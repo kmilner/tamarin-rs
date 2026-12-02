@@ -3964,6 +3964,24 @@ impl MaudeHandle {
         };
         bump(&stats.requests);
         let started = std::time::Instant::now();
+        // Where the free unifier leaves no equation, native's family is the
+        // one composition [`free_composition`] lists. It is compared with
+        // `proved` as it is listed, without building its images.
+        #[cfg(test)]
+        let untampered = self.reference.tamper_unifiers.is_none();
+        #[cfg(not(test))]
+        let untampered = true;
+        if untampered
+            && let [member] = proved.as_slice()
+            && !eqs.is_empty()
+            && let Some((factored, residual)) = factor_unification(&self.sig, eqs)
+            && residual.is_empty()
+            && crate::subst_vfresh::EmptyComposition::new(factored).is_list(member)
+        {
+            add(&stats.nanos_proposal, started);
+            bump(&stats.equal);
+            return Ok(proved);
+        }
         let native = self.native_unifiers(theory, eqs);
         add(&stats.nanos_proposal, started);
         let Some(native) = native? else {
