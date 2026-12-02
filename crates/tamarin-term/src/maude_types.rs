@@ -124,7 +124,6 @@ impl ConvCtx {
 /// left-to-right walk: the numbering [`ConvCtx::with_names`] and the rewrite
 /// table of the in-process backends share. Empty for almost every theory:
 /// only a user equation can have a name, and only a fresh one (`~'c'`).
-#[cfg(feature = "lean-unification")]
 pub(crate) fn equation_names(sig: &crate::maude_sig::MaudeSig) -> Vec<Name> {
     fn walk(t: &LNTerm, names: &mut Vec<Name>) {
         match t {
