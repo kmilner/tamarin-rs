@@ -186,7 +186,7 @@ fn the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run() {
             command.env("TAM_RS_VARIANT_CHECK_WORK", work);
         }
         let output = command
-            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .env("TAM_ALGEBRA_STATS", "1")
             .args(["--processors", "1"])
             .arg("--prove")
             .arg(fixture.dir.join("input.spthy"))
@@ -278,7 +278,7 @@ fn the_variant_checkers_search_bound_stops_the_run_and_the_default_does_not() {
             command.env("TAM_RS_VARIANT_CHECK_SEARCH", search);
         }
         let output = command
-            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .env("TAM_ALGEBRA_STATS", "1")
             .args(["--processors", "1"])
             .arg("--prove")
             .arg(fixture.dir.join("input.spthy"))
@@ -354,7 +354,7 @@ fn the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error() 
     let count = |stderr: &str, key: &str| {
         stderr
             .lines()
-            .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+            .filter_map(|line| line.strip_prefix("[ALGEBRA_STATS] "))
             .flat_map(|line| line.split(' '))
             .filter_map(|cell| cell.split_once('='))
             .filter(|(name, _)| *name == key)
@@ -364,6 +364,7 @@ fn the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error() 
     for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
+            // The old name of TAM_ALGEBRA_STATS, which is still read.
             .env("TAM_MAUDE_CACHE_STATS", "1")
             .args(["--processors=1", "--prove"])
             .arg(fixture.dir.join("input.spthy"))
@@ -432,7 +433,7 @@ fn proved_only_takes_no_normal_form_verdict_from_rust() {
         let prove = |backend: &str| {
             let output = fixture
                 .command_on(backend)
-                .env("TAM_MAUDE_CACHE_STATS", "1")
+                .env("TAM_ALGEBRA_STATS", "1")
                 .args(["--processors=1", "--prove"])
                 .arg(fixture.dir.join("input.spthy"))
                 .output()
@@ -661,7 +662,7 @@ fn a_name_constant_in_the_equations_is_one_name_on_every_route() {
     for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
-            .env("TAM_MAUDE_CACHE_STATS", "1")
+            .env("TAM_ALGEBRA_STATS", "1")
             .arg("--prove")
             .arg(fixture.dir.join("input.spthy"))
             .output()

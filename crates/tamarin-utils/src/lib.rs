@@ -10,6 +10,7 @@ pub mod dot;
 /// The `env_gate!` macro is exported at the crate root via
 /// `#[macro_export]`; this (private) module just holds its definition.
 mod env_gate;
+pub use env_gate::algebra_stats;
 pub mod fresh;
 pub mod parallel;
 pub mod prelude_ext;

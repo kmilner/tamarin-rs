@@ -18,7 +18,7 @@ fn run(backend: &str) -> (String, String) {
         .arg(common::fixture("lean_unification.spthy"))
         .arg("--processors=2")
         .arg("--maude-processes=2")
-        .env("TAM_MAUDE_CACHE_STATS", "1")
+        .env("TAM_ALGEBRA_STATS", "1")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
         .env_remove("TAM_RS_VARIANT_CHECK_WORK");
     let output = command.output().expect("run prover");
@@ -136,7 +136,7 @@ fn proved_only_proof_rests_on_the_proved_exports_and_matches_maude() {
 fn proved_only_solver_asks_the_proved_matcher_for_every_match() {
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tamarin-prover/examples/Tutorial.spthy");
-    let stats = [("TAM_MAUDE_CACHE_STATS", "1")];
+    let stats = [("TAM_ALGEBRA_STATS", "1")];
     let (proved_stdout, proved_stderr) =
         run_model_with(&example, "proved-only", &["--prove"], &stats);
     assert!(
@@ -459,7 +459,7 @@ fn proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers() {
         &path,
         "proved-only",
         &["--prove"],
-        &[("TAM_MAUDE_CACHE_STATS", "1")],
+        &[("TAM_ALGEBRA_STATS", "1")],
     );
     assert_parity(Parity::Output, &stdout, &reference, example);
     let count = |key: &str| {
@@ -510,16 +510,13 @@ fn native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_ma
             &path,
             backend,
             &["--prove"],
-            &[
-                ("TAM_MAUDE_CACHE_STATS", "1"),
-                ("TAM_DBG_VARIANT_CHECK", "1"),
-            ],
+            &[("TAM_ALGEBRA_STATS", "1"), ("TAM_DBG_VARIANT_CHECK", "1")],
         );
         assert_parity(Parity::Output, &stdout, &reference, backend);
         let count = |key: &str| {
             stderr
                 .lines()
-                .filter_map(|line| line.strip_prefix("[MAUDE_CACHE_STATS] "))
+                .filter_map(|line| line.strip_prefix("[ALGEBRA_STATS] "))
                 .flat_map(|line| line.split(' '))
                 .filter_map(|cell| cell.split_once('='))
                 .filter(|(name, _)| *name == key)
@@ -1067,6 +1064,7 @@ fn prove_fixture(backend: &str, fixture: &str, extra: &[&str]) -> (String, Strin
         .arg("--processors=1")
         .arg("--prove")
         .arg(common::fixture(fixture))
+        .env_remove("TAM_ALGEBRA_STATS")
         .env_remove("TAM_MAUDE_CACHE_STATS")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
         .env_remove("TAM_RS_VARIANT_CHECK_WORK");
@@ -1164,7 +1162,7 @@ fn refuted_convergence_lines(stderr: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `[ALGEBRA_PROVENANCE] rewrite table: …` of a `TAM_MAUDE_CACHE_STATS` run,
+/// `[ALGEBRA_PROVENANCE] rewrite table: …` of a `TAM_ALGEBRA_STATS` run,
 /// one per session, without the refuter's time.
 fn rewrite_table_lines(backend: &str, fixture: &str) -> Vec<String> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
@@ -1178,7 +1176,7 @@ fn rewrite_table_lines(backend: &str, fixture: &str) -> Vec<String> {
         .arg("--processors=1")
         .arg("--prove")
         .arg(common::fixture(fixture))
-        .env("TAM_MAUDE_CACHE_STATS", "1")
+        .env("TAM_ALGEBRA_STATS", "1")
         .env_remove("TAM_RS_NATIVE_REFERENCE")
         .env_remove("TAM_RS_VARIANT_CHECK_WORK");
     let output = command.output().expect("run prover");

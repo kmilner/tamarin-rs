@@ -309,7 +309,7 @@ pub struct SessionStats {
 /// computed the value and inserted it.  The bumps are always
 /// maintained (negligible cost); only the one-line-per-session summary is
 /// gated, printed to STDERR (never stdout) from `SessionCaches`'s
-/// `Drop` when `TAM_MAUDE_CACHE_STATS` is set.  Diagnostic only — reaches
+/// `Drop` when `TAM_ALGEBRA_STATS` is set.  Diagnostic only — reaches
 /// no `--prove` output path.
 #[derive(Default)]
 struct SessionCacheStats {
@@ -384,14 +384,14 @@ struct SessionCacheStats {
 
 /// Adds the time from its creation to its drop to a counter of nanoseconds.
 #[cfg(feature = "lean-unification")]
-/// It reads the clock only where `TAM_MAUDE_CACHE_STATS` asks for the
+/// It reads the clock only where `TAM_ALGEBRA_STATS` asks for the
 /// counters, which nothing else reads.
 struct Timed<'a>(&'a AtomicU64, Option<std::time::Instant>);
 
 #[cfg(feature = "lean-unification")]
 impl<'a> Timed<'a> {
     fn new(counter: &'a AtomicU64) -> Self {
-        let start = tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS").then(std::time::Instant::now);
+        let start = tamarin_utils::algebra_stats().then(std::time::Instant::now);
         Self(counter, start)
     }
 }
@@ -826,15 +826,15 @@ pub fn job_status() -> Result<(), AlgebraError> {
 }
 
 impl Drop for SessionCaches {
-    /// When `TAM_MAUDE_CACHE_STATS` is set, emit one summary line for the
+    /// When `TAM_ALGEBRA_STATS` is set, emit one summary line for the
     /// session to STDERR, and which component answered each command.
     /// Nothing reaches stdout.
     fn drop(&mut self) {
-        if tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS") {
+        if tamarin_utils::algebra_stats() {
             let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
             let s = &self.stats;
             eprintln!(
-                "[MAUDE_CACHE_STATS] reduce={}/{} unifiable={}/{} reply={}/{} spelled={} unspelled={} self_named={} self_declined={} maude_port={} maude_port_gave_up={} maude_port_declined={} maude_variants_proved={} maude_variants_proved_gave_up={} maude_variants_proved_gave_up_exhausted={} maude_variants_proved_gave_up_incoherent={} maude_variants_proved_gave_up_rules={} maude_variants_proved_gave_up_check={} maude_variants_proved_gave_up_other={} maude_variants_refused={} maude_variants_declined={} lean_exists={} lean_unify={}",
+                "[ALGEBRA_STATS] reduce={}/{} unifiable={}/{} reply={}/{} spelled={} unspelled={} self_named={} self_declined={} maude_port={} maude_port_gave_up={} maude_port_declined={} maude_variants_proved={} maude_variants_proved_gave_up={} maude_variants_proved_gave_up_exhausted={} maude_variants_proved_gave_up_incoherent={} maude_variants_proved_gave_up_rules={} maude_variants_proved_gave_up_check={} maude_variants_proved_gave_up_other={} maude_variants_refused={} maude_variants_declined={} lean_exists={} lean_unify={}",
                 count(&s.reduce_hits),
                 count(&s.reduce_misses),
                 count(&s.unifiable_hits),
@@ -2145,7 +2145,7 @@ impl AlgebraSession {
 
     /// Count an algebra question the constraint solver settled in trusted
     /// Rust, or passed on to this handle, in this session's tally
-    /// (`TAM_MAUDE_CACHE_STATS`). Counting changes no answer.
+    /// (`TAM_ALGEBRA_STATS`). Counting changes no answer.
     pub fn record_solver(&self, answer: crate::algebra_provenance::SolverAnswer) {
         self.caches.provenance.record_solver(answer);
     }
@@ -3554,7 +3554,7 @@ impl AlgebraSession {
     /// Where it cannot be listed or written, or the export refuses it, finds
     /// its rows malformed or gives up, `proved` answers; a refusal on a real
     /// request means native's factoring disagrees with the proved unifier and
-    /// is reported on stderr under `TAM_MAUDE_CACHE_STATS`, once per session.
+    /// is reported on stderr under `TAM_ALGEBRA_STATS`, once per session.
     /// Only a cancellation of the check is an error. A check that runs out of
     /// its work bound ([`UNIFY_CHECK_WORK`]) leaves `proved` the answer.
     #[cfg(feature = "lean-unification")]
@@ -3707,7 +3707,7 @@ impl AlgebraSession {
         }
     }
 
-    /// Say on stderr, under `TAM_MAUDE_CACHE_STATS` and for the first
+    /// Say on stderr, under `TAM_ALGEBRA_STATS` and for the first
     /// refusal of the session (under `TAM_DBG_UNIFY_CHECK`, for every one),
     /// that the check did not accept native's family for `eqs`.
     #[cfg(feature = "lean-unification")]
@@ -3720,7 +3720,7 @@ impl AlgebraSession {
     ) {
         use crate::lean_unification::UnifyCheck;
         let every = tamarin_utils::env_gate!("TAM_DBG_UNIFY_CHECK");
-        if !every && !tamarin_utils::env_gate!("TAM_MAUDE_CACHE_STATS") {
+        if !every && !tamarin_utils::algebra_stats() {
             return;
         }
         let warned = &self.caches.stats.unify_check.warned;

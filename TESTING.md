@@ -1092,7 +1092,7 @@ under `[NORMAL_FORMS]` instead (below).
 `proved_only_solver_asks_the_proved_matcher_for_every_match`
 (`crates/tamarin-prover/tests/lean_unification.rs`) checks this on
 `Tutorial.spthy`, and that the output equals native's. In the proved-only
-corpus run of November 2026 (451 theories, `TAM_MAUDE_CACHE_STATS=1`; 449
+corpus run of November 2026 (451 theories, `TAM_ALGEBRA_STATS=1`; 449
 finished within 300 s, and `sapic/export/5G_AKA/5G_AKA` and
 `sapic/export/States/canauth`, which did not, print no counters) the cells
 summed to `unify free_mgu=0 contradiction=0 sent_on=10212143`,
@@ -1105,7 +1105,7 @@ On proved-only the solver's normal-form verdicts (`has_non_normal_terms`,
 `SubstNfChecker` in `contradictions.rs`) come from the proved normalizer,
 never from `norm::go_nf` (README, "What is trusted"). The cells
 `normal_form structural=` and `sent_on=` of `[ALGEBRA_PROVENANCE] solver (…)`
-in `TAM_MAUDE_CACHE_STATS=1` count `go_nf`'s verdicts, and are 0 on every
+in `TAM_ALGEBRA_STATS=1` count `go_nf`'s verdicts, and are 0 on every
 proved-only run. On proved-only a variable and a constant are asked too,
 and so is every candidate on a signature without reducible symbols, where
 the other two backends check nothing. `[NORMAL_FORMS]` counts the
@@ -1125,7 +1125,7 @@ and `proved_only_normal_forms_agree_with_go_nf_without_asking_it`
 On native and proved-only a proved certifier examines the session's rewrite
 table. The three built-in tables are certified; a table with user equations
 may not be, and then normalizations and variant answers are counted under
-the origin `assumed` (`TAM_MAUDE_CACHE_STATS=1` prints the counts as
+the origin `assumed` (`TAM_ALGEBRA_STATS=1` prints the counts as
 `[ALGEBRA_PROVENANCE]`, and the certifier's verdict as
 `[ALGEBRA_PROVENANCE] rewrite table: certified|uncertified`). The
 exception is proved-only's normal-form verdicts, counted on the `reduce`
@@ -1225,7 +1225,7 @@ text is not the certified one, or when the library is another build
 (`-dirty`, `+toolchain:`, `+lake:`, another commit; a path patch to a
 tamarin-algebra tree that is not the pinned commit, or has local changes,
 is one). With `TAM_DBG_VARIANTS=1` or
-`TAM_MAUDE_CACHE_STATS=1` a run says on stderr which it did
+`TAM_ALGEBRA_STATS=1` a run says on stderr which it did
 (`[INTRUDER_RULES] … taken on the build's certificate` or `… certified at
 run time`), and with `TAM_DBG_VARIANTS=1` a run-time certification prints
 the comparison's counts. The certificate is that test's run of the proved
@@ -1380,11 +1380,11 @@ the search and are for experiments, never for a gate:
 | `TAM_RS_NO_SOURCE_CACHE=1` | disable persistent session source-case reuse (recompute for each proof/source context; A/B oracle) |
 | `TAM_RS_DISABLE_PARALLEL_EXPAND=1` | expand proof-tree siblings serially instead of per-child in parallel |
 | `TAM_RS_KEEP_SYS=1` | keep every proof node's `System` instead of dropping the ones the search no longer needs |
-| `TAM_MAUDE_CACHE_STATS=1` | one reduce/unify/reply cache hit-rate line per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra questions of the constraint solver that it settled in trusted Rust, which only maude and native do, or passed on to the backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, those decided afresh and, of those, the ones refuted) and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) and `[MATCH_WORDS]` (of those requests, the ones whose reply was read from the memo of the matcher's replies by the words of the request, which differ only in the names of their variables and constants from an earlier one, and the ones that called the export) |
+| `TAM_ALGEBRA_STATS=1` (or its old name `TAM_MAUDE_CACHE_STATS=1`) | one reduce/unify/reply cache hit-rate line (`[ALGEBRA_STATS]`) per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra questions of the constraint solver that it settled in trusted Rust, which only maude and native do, or passed on to the backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, those decided afresh and, of those, the ones refuted) and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) and `[MATCH_WORDS]` (of those requests, the ones whose reply was read from the memo of the matcher's replies by the words of the request, which differ only in the names of their variables and constants from an earlier one, and the ones that called the export) |
 | `TAM_DBG_VARIANTS=1` | every variant family as handed to the caller, one member per line, and on native and proved-only what the contract export of Maude's listings made of the request; compare two backends' dumps to find a family listed differently |
 | `TAM_DBG_UNIFY=1` | every unification request with its answers as handed to the caller, on every backend |
 | `TAM_DBG_NORMAL_FORMS=1` | proved-only: also run `norm::go_nf` on every normal-form question of the solver and print each term on which its verdict differs from the proved normalizer's (`[NORMAL_FORMS] disagree:`); `go_nf`'s verdict is never used |
-| `TAM_DBG_UNIFY_CHECK=1` | proved-only: every unification request on which the check of native's family of unifiers did not accept it, with the reason (`TAM_MAUDE_CACHE_STATS=1` reports the first of a session); see "What Rust does with a unifier" |
+| `TAM_DBG_UNIFY_CHECK=1` | proved-only: every unification request on which the check of native's family of unifiers did not accept it, with the reason (`TAM_ALGEBRA_STATS=1` reports the first of a session); see "What Rust does with a unifier" |
 | `TAM_DBG_STORE_UNIFY=1` | proved-only: every unification of the equation store whose split by the free unifier did not stand for the proved family, with both; see "What Rust does with a unifier" |
 | `TAM_RS_NATIVE_REFERENCE=<ops>` | native and proved-only: answer the listed operations (comma separated `reduce`, `unify`; `1` for both, `0` for none) from the whole-command exports alone. `reduce` skips the normal-form shortcuts and the memo, and follows one rewrite path on a table the certifier did not accept; `unify` (proved-only) answers every unification with the proved total unifier's family, without proposing native's family to the check |
 | `TAM_DBG_VARIANT_CHECK=1` | proved-only: every family submitted to the Lean variant certificate checker with its member count, its charge against the work bound, the verdict and the time |
@@ -1598,7 +1598,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   export takes them when they rename each answer injectively and apart from
   the request, and the answer keeps them when it is then read back as the
   composition; otherwise every range variable is called `x` and numbered
-  above the request (`unspelled=` in `TAM_MAUDE_CACHE_STATS=1` counts those
+  above the request (`unspelled=` in `TAM_ALGEBRA_STATS=1` counts those
   families).
 - **Lean's own proposal.** For a request the Maude backend's free unifier
   solves alone, by a test that unifies nothing (`solved_by_free_unifier`: no
@@ -1636,7 +1636,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   21504, and its time grows faster than the family), or the export refuses it
   (`refused_shape=`, `refused_sort=`, `refused_unsound=`,
   `refused_uncovered=`), finds its rows malformed or gives up, the proved
-  family answers. `TAM_MAUDE_CACHE_STATS=1` prints these counters on a
+  family answers. `TAM_ALGEBRA_STATS=1` prints these counters on a
   `[UNIFY_CHECK]` line, with `requests=`, `equal=`, `checked=`, `accepted=`,
   `reused=` (verdicts taken from the session's store, kept by the words of
   the request and of the rows) and the milliseconds spent listing native's
@@ -1691,7 +1691,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   Maude's.
 
   In the proved-only corpus run of November 2026 (451 theories,
-  `TAM_MAUDE_CACHE_STATS=1`; the two that did not finish within 300 s print
+  `TAM_ALGEBRA_STATS=1`; the two that did not finish within 300 s print
   no counters), of 1843888 requests answered afresh native's family was
   the proved one on 1830929 and 12959 went to the check (10492 of them with
   a stored verdict); all were accepted, and none was refused, too large,
@@ -1732,7 +1732,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   that the unifier leaves unbound renamed to a fresh one, so the two have
   the same instances. A request with no unifier in the proved family is a
   contradiction, whatever the free unifier says. The answers are kept by
-  the equations as sent. `[STORE_UNIFY]` in `TAM_MAUDE_CACHE_STATS=1`
+  the equations as sent. `[STORE_UNIFY]` in `TAM_ALGEBRA_STATS=1`
   counts the store's requests answered from that memo (`memo=`), with no
   unifier (`none=`), as a split equal to the proved family (`equal=`) or
   accepted by the check (`checked=`), of those two the splits with native's
@@ -1778,7 +1778,7 @@ reply into the form of a parsed Maude reply, and decodes and composes it with
 the Maude backend's own code (`decode_unify_reply`). Where the port gives up
 or cannot take a request, the total unifier above answers instead
 (`maude_port=`, `maude_port_gave_up=` and `maude_port_declined=` in
-`TAM_MAUDE_CACHE_STATS=1` count the three; in the corpus runs of November
+`TAM_ALGEBRA_STATS=1` count the three; in the corpus runs of November
 2026 only the first was nonzero). `native_lists_maudes_*` in
 `crates/tamarin-term/src/algebra_session/lean_unification_integration_tests.rs` compare the
 answers with the Maude backend's.
@@ -1833,7 +1833,7 @@ export, `tamarin_maude_variants`, after a give-up until November 2026; over
 the corpus it answered 15 requests, all of `native_ac_marker_trace`, and it
 was retired.
 
-In `TAM_MAUDE_CACHE_STATS=1`, `maude_variants_proved=` and
+In `TAM_ALGEBRA_STATS=1`, `maude_variants_proved=` and
 `maude_variants_proved_gave_up=` count the requests the export answered and
 gave up on, and `maude_variants_proved_gave_up_exhausted=`, `_incoherent=`,
 `_rules=`, `_check=` and `_other=` the give-ups by reason;
