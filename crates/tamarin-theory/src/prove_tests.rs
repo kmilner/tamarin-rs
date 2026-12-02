@@ -44,9 +44,9 @@ fn elaborated(pt: &tamarin_parser::ast::Theory) -> crate::theory::Theory {
 /// Closes `theory` as the loader does before a prover session is built.
 fn closed(
     theory: crate::theory::Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> crate::closed_theory::ClosedTheory {
-    crate::closed_theory::close_theory(theory, maude, None)
+    crate::closed_theory::close_theory(theory, algebra, None)
         .expect("close theory")
         .0
 }
@@ -510,7 +510,7 @@ fn source_cache_fills_only_what_consumers_force() {
     let disabled = source_cache_disabled();
     let goal_ctx = |session: &ProverSession| {
         let (lemma, prepared) = session.lemma_and_prepared("goal").expect("goal lemma");
-        session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.maude)
+        session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.algebra)
     };
     // A batch whose proofs need no source cases: any filled slot comes from
     // the batch phase, and every renderer already sees it filled.
@@ -572,7 +572,7 @@ fn source_cache_fills_only_what_consumers_force() {
             RAW_AND_REFINED_LEMMAS,
             Box::new(|session| {
                 let raw = session.template_context();
-                let mut refined = raw.with_swapped_maude(raw.maude.clone());
+                let mut refined = raw.with_swapped_algebra(raw.algebra.clone());
                 refined.typing_assumptions = session
                     .source_assumptions
                     .as_ref()
@@ -589,7 +589,7 @@ fn source_cache_fills_only_what_consumers_force() {
                     assert!(kinds
                         .iter()
                         .all(|kind| *kind == Some(SourceKind::RefinedSources)));
-                    let worker: ProofContext = ctx.with_swapped_maude(ctx.maude.clone());
+                    let worker: ProofContext = ctx.with_swapped_algebra(ctx.algebra.clone());
                     assert!(Arc::ptr_eq(
                         &ctx.ensure_saturated().unwrap(),
                         &worker.ensure_saturated().unwrap()
@@ -782,7 +782,7 @@ fn deferred_errors_surface_in_declaration_order() {
     // A lemma context whose ranking cannot fail before sources are forced.
     let lemma_ctx = |session: &ProverSession| {
         let (lemma, prepared) = session.lemma_and_prepared("goal").expect("goal lemma");
-        let mut ctx = session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.maude);
+        let mut ctx = session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.algebra);
         ctx.heuristic = Some(
             crate::constraint::solver::goals::parse_heuristic_str_with_tactics(
                 "{missing}",
@@ -1322,7 +1322,7 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
                 let ctx = &sources_ctx;
                 scope.spawn(move || {
                     let _guard = CancellationGuard::new(Some(waiter_token));
-                    let worker = ctx.with_swapped_maude(ctx.maude.clone());
+                    let worker = ctx.with_swapped_algebra(ctx.algebra.clone());
                     started.send(()).unwrap();
                     done.send(worker.source_cases().map(drop)).unwrap();
                 });
@@ -1634,7 +1634,7 @@ impl Backend {
         options: crate::constraint::solver::context::ProofContextOptions,
     ) -> ProofContext {
         let mut ctx = ProofContext::with_options(self.healthy(sig.clone()), Vec::new(), options);
-        ctx.maude = self.maude(sig);
+        ctx.algebra = self.maude(sig);
         ctx
     }
 
@@ -2071,7 +2071,7 @@ fn backend_normal_forms(backend: &Backend, subst: bool) -> Result<(), ProveError
             LVar::new("k", LSort::Fresh, 0),
             var_term(LVar::new("m", LSort::Fresh, 0)),
         )]);
-        crate::constraint::solver::contradictions::SubstNfChecker::new(&ctx.maude, &sys)
+        crate::constraint::solver::contradictions::SubstNfChecker::new(&ctx.algebra, &sys)
             .check(&LNSubst::empty(), &renaming)
             .map_err(|error| ProveError::maude("normal forms", error))?
     } else {
@@ -2161,7 +2161,7 @@ fn backend_session_sources(backend: &Backend) -> Result<(), ProveError> {
     // materialisation must consult the row's backend rather than that cache.
     std::sync::Arc::get_mut(&mut session.template_ctx)
         .unwrap()
-        .maude = backend.maude(theory.signature.clone());
+        .algebra = backend.maude(theory.signature.clone());
     let mut results = Vec::new();
     for kind in [SourceKind::RawSources, SourceKind::RefinedSources] {
         for _ in 0..2 {

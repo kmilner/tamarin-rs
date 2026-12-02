@@ -575,7 +575,7 @@ fn may_match_rejects_only_pairs_the_matcher_rejects() {
 /// the `may_match` filter and the session memo: every pair goes through
 /// both `equalUpToRenaming` calls.
 fn reference_remove_permutations(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     substs: &[LNSubstVFresh],
     v1: &LVar,
     v2: &LVar,
@@ -632,8 +632,8 @@ fn reference_remove_permutations(
             Term::App(tamarin_term::function_symbols::FunSym::List, args) => args.to_vec(),
             other => vec![other],
         };
-        equal_subst_up_to_renaming(maude, &subst1_permuted, &renamed2).expect("match")
-            || equal_subst_up_to_renaming(maude, &subst1_fixed, &renamed2).expect("match")
+        equal_subst_up_to_renaming(algebra, &subst1_permuted, &renamed2).expect("match")
+            || equal_subst_up_to_renaming(algebra, &subst1_fixed, &renamed2).expect("match")
     };
 
     let mut rest: Vec<LNSubstVFresh> = substs.to_vec();

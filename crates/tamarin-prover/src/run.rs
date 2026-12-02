@@ -460,7 +460,7 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // HS runs `ensureMaude` before starting either handle; its verdict is
     // discarded.
     let _ = ensure_maude(args, &maude_path);
-    let start_maude = |sig| {
+    let start_algebra = |sig| {
         AlgebraSession::start_for_tamarin_theory(
             &maude_path,
             sig,
@@ -480,12 +480,12 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     let generation_failed = |e: tamarin_term::maude_proc::AlgebraError| {
         RunError::Regular(format!("intruder variant generation failed: {e}"))
     };
-    let maude = start_maude(tamarin_term::maude_sig::dh_maude_sig())?;
+    let algebra = start_algebra(tamarin_term::maude_sig::dh_maude_sig())?;
     let dh_rules =
-        tamarin_theory::intruder_rules::dh_intruder_rules(&maude).map_err(generation_failed)?;
-    let bp_maude = start_maude(tamarin_term::maude_sig::bp_maude_sig())?;
-    let bp_rules =
-        tamarin_theory::intruder_rules::bp_intruder_rules(&bp_maude).map_err(generation_failed)?;
+        tamarin_theory::intruder_rules::dh_intruder_rules(&algebra).map_err(generation_failed)?;
+    let bp_algebra = start_algebra(tamarin_term::maude_sig::bp_maude_sig())?;
+    let bp_rules = tamarin_theory::intruder_rules::bp_intruder_rules(&bp_algebra)
+        .map_err(generation_failed)?;
     // HS `putStrLn (dhS ++ bpS)` where each block is `renderDoc .
     // prettyIntruderVariants` (Theory/Model/Rule.hs):
     // blank-line-separated `rule (modulo AC) NAME:` rules with HughesPJ body
@@ -493,8 +493,10 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // so the DH and BP blocks abut (the DH `d_inv` body directly precedes the
     // BP `c_pmult` header with no separating newline).  `putStrLn` appends the
     // single trailing newline.
-    maude.check_backend_status().map_err(generation_failed)?;
-    bp_maude.check_backend_status().map_err(generation_failed)?;
+    algebra.check_backend_status().map_err(generation_failed)?;
+    bp_algebra
+        .check_backend_status()
+        .map_err(generation_failed)?;
     let dh_s = tamarin_theory::pretty_formula::pretty_intruder_variants(&dh_rules);
     let bp_s = tamarin_theory::pretty_formula::pretty_intruder_variants(&bp_rules);
     print!("{}{}", dh_s, bp_s);
@@ -1073,7 +1075,7 @@ fn build_prover_session(
 ) -> Result<tamarin_theory::prove::ProverSession, RunError> {
     Ok(tamarin_theory::prove::ProverSession::build(
         &st.theory,
-        st.maude.clone(),
+        st.algebra.clone(),
         tamarin_theory::prove::ProverSessionOptions {
             maude_pool: st.maude_pool.clone(),
             cli_heuristic,
@@ -1160,7 +1162,7 @@ fn prove_theory(
     // Each proof was released only while the backend was intact
     // (`publish_proof`); a failure latched by a later job of the batch still
     // withdraws them all.
-    st.maude
+    st.algebra
         .check_backend_status()
         .map_err(|e| RunError::Regular(e.to_string()))?;
     let mut outcome = ClosedOutcome {
@@ -1421,7 +1423,7 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
                 tamarin_theory::prove::CliHeuristic::default(),
             )
             .and_then(|session| {
-                st.maude
+                st.algebra
                     .check_backend_status()
                     .map_err(|e| RunError::Regular(e.to_string()))?;
                 Ok(session)
@@ -1438,7 +1440,7 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             let stats = session.precomputation_stats().map_err(RunError::from)?;
             session
                 .template_context()
-                .maude
+                .algebra
                 .check_backend_status()
                 .map_err(|e| RunError::Regular(e.to_string()))?;
             let wf_len = st.wf_report.len();

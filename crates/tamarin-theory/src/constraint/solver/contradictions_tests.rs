@@ -134,7 +134,7 @@ fn non_injective_fact_witness_emitted() {
 }
 
 /// The [`NfMemo`] must never change a verdict: every candidate answered
-/// from the memo agrees with a fresh `nf_via_haskell_maude`
+/// from the memo agrees with a fresh `nf_via_session`
 /// call, including for builtin-AC-headed and user-`[AC]`-headed terms
 /// (whose st-rule LHSes are matched over Maude).  The second pass
 /// rebuilds every term from scratch, so the hits go through `Term`'s
@@ -220,7 +220,7 @@ fn nf_memo_agrees_with_unmemoized_verdicts() {
     let mut verdicts = Vec::new();
     for pass in 0..2 {
         for t in candidates() {
-            let expected = tamarin_term::norm::nf_via_haskell_maude(&sig, &maude, &t).unwrap();
+            let expected = tamarin_term::norm::nf_via_session(&sig, &maude, &t).unwrap();
             assert_eq!(
                 nf_memoized(&sig, &maude, &mut memo, &t).unwrap(),
                 expected,

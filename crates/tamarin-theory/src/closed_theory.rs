@@ -34,11 +34,11 @@ pub struct PreparedTheory(Theory);
 impl PreparedTheory {
     pub fn prepare(
         mut theory: Theory,
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         pool: Option<&MaudePool>,
     ) -> Result<(Self, WfReport), VariantsError> {
         let report =
-            crate::tools::rule_variants::prepare_theory_rules(&mut theory, maude, pool, true)?;
+            crate::tools::rule_variants::prepare_theory_rules(&mut theory, algebra, pool, true)?;
         Ok((Self(theory), report))
     }
 
@@ -46,8 +46,8 @@ impl PreparedTheory {
         &self.0
     }
 
-    pub fn close(mut self, maude: &AlgebraSession) -> Result<ClosedTheory, VariantsError> {
-        crate::tools::rule_variants::finish_theory_rules(&mut self.0, maude)?;
+    pub fn close(mut self, algebra: &AlgebraSession) -> Result<ClosedTheory, VariantsError> {
+        crate::tools::rule_variants::finish_theory_rules(&mut self.0, algebra)?;
         Ok(ClosedTheory(Arc::new(self.0)))
     }
 }
@@ -55,11 +55,11 @@ impl PreparedTheory {
 /// Validate and close the protocol rules, returning the wellformedness report.
 pub fn close_theory(
     theory: Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(ClosedTheory, WfReport), VariantsError> {
-    let (prepared, report) = PreparedTheory::prepare(theory, maude, pool)?;
-    Ok((prepared.close(maude)?, report))
+    let (prepared, report) = PreparedTheory::prepare(theory, algebra, pool)?;
+    Ok((prepared.close(algebra)?, report))
 }
 
 impl ClosedTheory {
@@ -88,14 +88,14 @@ impl ClosedTheory {
     /// ([`crate::auto_sources::apply_auto_sources`]).
     pub fn apply_auto_sources(
         &mut self,
-        maude: AlgebraSession,
+        algebra: AlgebraSession,
         pool: Option<Arc<MaudePool>>,
         ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
         parameters: crate::constraint::solver::sources::IntegerParameters,
     ) -> Result<bool, crate::prove::ProveError> {
         crate::auto_sources::apply_auto_sources(
             self.theory_mut(),
-            maude,
+            algebra,
             pool,
             ndc_cache,
             parameters,
@@ -109,13 +109,13 @@ impl ClosedTheory {
     /// re-close succeeds.
     pub fn apply_partial_evaluation(
         &mut self,
-        maude: &AlgebraSession,
+        algebra: &AlgebraSession,
         pool: Option<&MaudePool>,
         style: crate::tools::EvaluationStyle,
     ) -> Result<String, VariantsError> {
         let mut theory = (*self.0).clone();
-        let trace = crate::tools::apply_partial_evaluation(&mut theory, maude, style)?;
-        crate::tools::rule_variants::reprepare_theory_rules(&mut theory, maude, pool)?;
+        let trace = crate::tools::apply_partial_evaluation(&mut theory, algebra, style)?;
+        crate::tools::rule_variants::reprepare_theory_rules(&mut theory, algebra, pool)?;
         self.0 = Arc::new(theory);
         Ok(trace)
     }

@@ -214,13 +214,13 @@ fn complete_solve(
 /// exist and their rule instances do not unify, so they are distinct in every
 /// model.
 pub(crate) fn non_unifiable_nodes(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     rules: &crate::constraint::system::NodeRuleMap<'_>,
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
 ) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
     match (rules.get(i), rules.get(j)) {
-        (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(maude, a, b)?),
+        (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(algebra, a, b)?),
         _ => Ok(false),
     }
 }
@@ -272,7 +272,7 @@ fn non_injective_fact_instances_pairs(
         |id: &NodeId| -> Option<&crate::rule::RuleACInst> { node_rule_map.get(id).copied() };
     // HS runs the unifier purely, so a failed backend aborts the pass.
     let non_unifiable_nodes = |i: &NodeId, j: &NodeId| {
-        non_unifiable_nodes(&ctxt.maude, &node_rule_map, i, j)
+        non_unifiable_nodes(&ctxt.algebra, &node_rule_map, i, j)
             .map_err(|error| crate::prove::ProveError::maude("injective-fact unification", error))
     };
     // HS walks `S.toList sEdges` and `M.toList sNodes`.
@@ -384,14 +384,14 @@ pub(crate) fn eval_formula_atoms_pass(
     // `valuation`, then applied in order.
     let mut change_list: Vec<(Guarded, Guarded)> = Vec::new();
     {
-        let maude = red.ctx.maude.clone();
+        let algebra = red.ctx.algebra.clone();
         let ab_adj = red.sys.build_always_before_adj();
         let node_rule_map = red.sys.node_rule_map();
-        let reducible = maude.maude_sig().reducible_fun_syms_fast.clone();
+        let reducible = algebra.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
         let val = |a: &crate::atom::Atom<tamarin_term::lterm::LNTerm>| {
-            partial_atom_valuation_with(&red.sys, &maude, &ab_adj, &node_rule_map, &subterms, a)
+            partial_atom_valuation_with(&red.sys, &algebra, &ab_adj, &node_rule_map, &subterms, a)
         };
         for fm in formulas.into_iter() {
             let simp = simplify_guarded_with(fm, &val)?;
@@ -463,7 +463,7 @@ fn apply_formula_atom_changes(
 /// purely, so a failed backend is an error, never "unknown".
 fn partial_atom_valuation_with(
     sys: &crate::constraint::system::System,
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     ab_adj: &crate::constraint::system::PrebuiltAdj,
     node_rule: &tamarin_utils::FastMap<
         &crate::constraint::constraints::NodeId,
@@ -476,7 +476,7 @@ fn partial_atom_valuation_with(
     let failed = |error| crate::prove::ProveError::maude("atom valuation unification", error);
     let non_unifiable_nodes =
         |i: &crate::constraint::constraints::NodeId, j: &crate::constraint::constraints::NodeId| {
-            non_unifiable_nodes(maude, node_rule, i, j).map_err(failed)
+            non_unifiable_nodes(algebra, node_rule, i, j).map_err(failed)
         };
     Ok(match atom {
         ProtoAtom::Less(i, j) => {
@@ -506,7 +506,7 @@ fn partial_atom_valuation_with(
                 return Ok(Some(true));
             }
             // HS asks `unifiableLNTerms` before reading node ids.
-            let unifiable = maude
+            let unifiable = algebra
                 .unifiable(&[tamarin_term::rewriting::Equal {
                     lhs: x.clone(),
                     rhs: y.clone(),
@@ -548,7 +548,7 @@ fn partial_atom_valuation_with(
             }
             // False when no action unifies with `fa`.
             for a in &rule.actions {
-                if crate::rule::unifiable_ln_facts(maude, lnfa, a).map_err(failed)? {
+                if crate::rule::unifiable_ln_facts(algebra, lnfa, a).map_err(failed)? {
                     return Ok(None);
                 }
             }
@@ -673,7 +673,7 @@ fn insert_implied_formulas_pass(
         actions_by_tag.entry(fa.tag).or_default().push(ai as u32);
     }
 
-    let maude = red.ctx.maude.clone();
+    let algebra = red.ctx.algebra.clone();
     let mut new_formulas: Vec<Guarded> = Vec::new();
     // Stored formulas are kept in stored normal form, so a normalised
     // candidate is compared structurally, as `Stored.notMember` does.
@@ -706,7 +706,7 @@ fn insert_implied_formulas_pass(
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
         try_match_all_guards(
-            &maude,
+            &algebra,
             vars,
             &driving_guards,
             &sys_actions,
@@ -728,7 +728,7 @@ fn insert_implied_formulas_pass(
 /// guards. For each consistent assignment that binds all universal
 /// vars, instantiate the body and add to `new_formulas`.
 pub(crate) fn try_match_all_guards(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     action_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
@@ -749,7 +749,7 @@ pub(crate) fn try_match_all_guards(
         vars.iter().map(|v| (v.name, v.idx)).collect();
 
     fn rec(
-        maude: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::maude_proc::AlgebraSession,
         vars: &[tamarin_term::lterm::LVar],
         pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
         guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
@@ -805,8 +805,8 @@ pub(crate) fn try_match_all_guards(
                         continue;
                     }
                     // Each AC matcher is its own candidate (`candidateSubsts`).
-                    let substs_here = match_atom_via_maude(
-                        maude,
+                    let substs_here = match_atom_via_session(
+                        algebra,
                         vars,
                         pattern_vars,
                         &g_fact_subst,
@@ -819,7 +819,7 @@ pub(crate) fn try_match_all_guards(
                             continue;
                         };
                         rec(
-                            maude,
+                            algebra,
                             vars,
                             pattern_vars,
                             guards,
@@ -850,13 +850,13 @@ pub(crate) fn try_match_all_guards(
                     (true, true) => return Ok(()),
                 };
                 // `matchTerm term pat` (Guarded.hs).
-                for m in match_skolemized(maude, pattern_vars, vec![(subj_term, pat_term)])? {
+                for m in match_skolemized(algebra, pattern_vars, vec![(subj_term, pat_term)])? {
                     let subst_here = LNSubst::from_list(m);
                     let Some(combined) = combine_substs(acc, &subst_here) else {
                         continue;
                     };
                     rec(
-                        maude,
+                        algebra,
                         vars,
                         pattern_vars,
                         guards,
@@ -877,7 +877,7 @@ pub(crate) fn try_match_all_guards(
     }
 
     rec(
-        maude,
+        algebra,
         vars,
         &pattern_vars,
         action_guards,
@@ -930,8 +930,8 @@ fn atom_has_unbound_pattern_var(
 
 /// HS `matchAction` (Guarded.hs) for one guard against one system action:
 /// the matchers binding the universal's variables (`pattern_vars`).
-fn match_atom_via_maude(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+fn match_atom_via_session(
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     g_fact: &crate::fact::LNFact,
@@ -972,7 +972,7 @@ fn match_atom_via_maude(
         .cloned()
         .zip(g_fact.terms().iter().cloned())
         .collect();
-    Ok(match_skolemized(maude, pattern_vars, pairs)?
+    Ok(match_skolemized(algebra, pattern_vars, pairs)?
         .into_iter()
         .map(|m| {
             let mut subst = base_subst.clone();
@@ -987,7 +987,7 @@ fn match_atom_via_maude(
 /// (`pattern_vars`) bind, and only an AC problem goes to Maude. Returns each
 /// matcher's bindings of those variables.
 fn match_skolemized(
-    maude: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::maude_proc::AlgebraSession,
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     pairs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)>,
 ) -> Result<
@@ -1003,13 +1003,13 @@ fn match_skolemized(
     let bindable = |v: &tamarin_term::lterm::LVar| pattern_vars.contains(&(v.name, v.idx));
     // Proved-only asks the matcher every time
     // (`AlgebraBackend::may_settle_matches_in_rust`).
-    let local = if maude.backend().may_settle_matches_in_rust() {
+    let local = if algebra.backend().may_settle_matches_in_rust() {
         let problem = tamarin_term::rewriting::Match::DelayedMatches(pairs.clone());
         solve_match_lterm(&tamarin_term::lterm::sort_of_name, &bindable, problem)
     } else {
         MatchOutcome::NeedsAc
     };
-    maude.record_solver(match local {
+    algebra.record_solver(match local {
         MatchOutcome::NeedsAc => SolverAnswer::GuardMatchSentOn,
         _ => SolverAnswer::GuardMatchLocal,
     });
@@ -1025,7 +1025,7 @@ fn match_skolemized(
                 })
                 .collect();
             // A Maude failure is an error, never an absent match.
-            let matches = maude
+            let matches = algebra
                 .match_eqs_skolemize_both(&eqs, pattern_vars)
                 .map_err(|error| crate::prove::ProveError::maude("", error))?;
             Ok(matches
@@ -1513,12 +1513,12 @@ pub(crate) fn enforce_fresh_ordering_pass(
     for (id, rule) in nodes_snapshot.iter() {
         node_rules.entry(id).or_insert(rule);
     }
-    let maude = red.ctx.maude.clone();
+    let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
     // pass rather than reading as "unifiable".
     let non_unifiable = |i: &crate::constraint::constraints::NodeId,
                          j: &crate::constraint::constraints::NodeId| {
-        non_unifiable_nodes(&maude, &node_rules, i, j)
+        non_unifiable_nodes(&algebra, &node_rules, i, j)
             .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
     };
 
@@ -1540,7 +1540,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
 
     // Containment is `elemNotBelowReducible`, through the `floodFill` of the
     // positive subterm graph.
-    let reducible = &maude.maude_sig().reducible_fun_syms_fast;
+    let reducible = &algebra.maude_sig().reducible_fun_syms_fast;
     let raw_subterms: Vec<_> = red
         .sys
         .subterm_store
@@ -1902,7 +1902,7 @@ fn simp_injective_fact_eq_mon_pass(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
     )> = Vec::new();
-    let reducible = red.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+    let reducible = red.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
     // HS `triviallySmaller` / `triviallyNotSmaller`.
     let valuation =
         crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
@@ -2090,7 +2090,7 @@ fn propagate_subterm_obvious(
     let previous_pos = pairs(&red.sys.subterm_store.subterms);
     let previous_solved = pairs(&red.sys.subterm_store.solved_subterms);
     let mut changed_goals = false;
-    let reducible = red.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+    let reducible = red.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
 
     let mut new_formulas: Vec<crate::guarded::Guarded> = Vec::new();
     // Build an Eq atom from two LNTerms.

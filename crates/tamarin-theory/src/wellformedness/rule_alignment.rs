@@ -67,7 +67,7 @@ fn force_pairs(env: &mut Renaming, a: &LNTerm, b: &LNTerm) -> Option<()> {
 }
 
 struct Alignment<'a> {
-    maude: &'a AlgebraSession,
+    algebra: &'a AlgebraSession,
     actual_fixed: Vec<LNFact>,
     expected_fixed: Vec<LNFact>,
     expected: Vec<LNFact>,
@@ -206,7 +206,7 @@ impl Alignment<'_> {
                 .collect::<Vec<_>>();
             let actual_vars = frees(&actual);
             let expected_vars = frees(&self.expected);
-            let matches = self.maude.unify(&equations)?.into_iter().any(|bindings| {
+            let matches = self.algebra.unify(&equations)?.into_iter().any(|bindings| {
                 let subst = LNSubstVFresh::from_list(bindings);
                 subst.restrict(&actual_vars).is_renaming()
                     && subst.restrict(&expected_vars).is_renaming()
@@ -269,7 +269,7 @@ impl Alignment<'_> {
 }
 
 pub(super) fn align_rule(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     member: &ProtoRuleE,
     computed: &ProtoRuleE,
 ) -> Result<Option<Vec<LNFact>>, AlgebraError> {
@@ -315,7 +315,7 @@ pub(super) fn align_rule(
         .map(|f| (f.clone(), frees(f).into_iter().collect()))
         .collect();
     let alignment = Alignment {
-        maude,
+        algebra,
         actual_fixed,
         expected_fixed: fixed.to_vec(),
         fact_counts: variables

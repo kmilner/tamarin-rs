@@ -40,7 +40,7 @@ pub fn fatal_wf_errors(report: &[WfError]) -> WfReport {
 /// Report each rule in source order: invalid members, no variants, then added actions.
 pub fn explicit_variants_report(
     thy: &Theory,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> Result<WfReport, VariantsError> {
     let mut report = Vec::new();
     let macros: Vec<_> = thy.macros().cloned().collect();
@@ -52,7 +52,7 @@ pub fn explicit_variants_report(
                 &parent.variants,
                 crate::theory::RuleVariants::Closed { variants, .. } if variants.is_empty()
             );
-            if empty_disjunction || open_rule_has_no_variants(maude, parent)? {
+            if empty_disjunction || open_rule_has_no_variants(algebra, parent)? {
                 report.push(super::rules::no_variants_report(&parent.rule));
             }
             continue;
@@ -64,7 +64,7 @@ pub fn explicit_variants_report(
             .map(|member| crate::rule::apply_macro_in_rule_preserving_new_vars(&macros, member))
             .collect();
         let source = crate::rule::apply_macro_in_rule(&macros, parent.rule_e().clone());
-        let mut computed = computed_variants(parent, source, maude)?;
+        let mut computed = computed_variants(parent, source, algebra)?;
         // A parsed member never reuses the parent's name, so a sole trivial
         // variant is compared under its numbered name.
         if let [computed] = computed.as_mut_slice() {
@@ -77,7 +77,7 @@ pub fn explicit_variants_report(
         let mut alignments = Vec::new();
         for member in &supplied_members {
             alignments.push(match by_name.get(&member.info.name) {
-                Some(computed) => alignment::align_rule(maude, member, computed)?,
+                Some(computed) => alignment::align_rule(algebra, member, computed)?,
                 None => None,
             });
         }
@@ -100,7 +100,7 @@ pub fn explicit_variants_report(
         }
         for (member, inherited) in supplied_members.iter().zip(alignments) {
             if let Some(inherited) = inherited {
-                report.extend(added_action_report(maude, member, &inherited));
+                report.extend(added_action_report(algebra, member, &inherited));
             }
         }
     }
@@ -115,14 +115,14 @@ fn rule_doc(rule: &ProtoRuleE) -> Doc {
 fn computed_variants(
     parent: &OpenProtoRule,
     source: ProtoRuleE,
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
 ) -> Result<Vec<ProtoRuleE>, VariantsError> {
     // Validate against the original E rule, never a compiled member or its
     // cached abstraction/substitutions. Keep the unexpanded E half for the
     // same trivial-variant and naming decisions as HS ClosedProtoRule.
     let mut computed = OpenProtoRule::new(source);
     computed.rule_e = Some(Box::new(parent.rule_e().clone()));
-    computed.variants = variants_proto_rule(maude, &computed.rule)?;
+    computed.variants = variants_proto_rule(algebra, &computed.rule)?;
     if computed.variants == RuleVariants::NoVariants {
         return Ok(vec![]);
     }
@@ -134,7 +134,7 @@ fn computed_variants(
 }
 
 fn added_action_report(
-    maude: &AlgebraSession,
+    algebra: &AlgebraSession,
     member: &ProtoRuleE,
     inherited: &[LNFact],
 ) -> WfReport {
@@ -182,7 +182,7 @@ fn added_action_report(
     for term in added.iter().flat_map(|f| f.terms().iter()) {
         risky(
             term,
-            &maude.maude_sig().irreducible_fun_syms,
+            &algebra.maude_sig().irreducible_fun_syms,
             &covered,
             &mut uncovered,
         );

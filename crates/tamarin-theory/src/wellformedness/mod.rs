@@ -188,14 +188,14 @@ pub type WfReport = Vec<WfError>;
 /// which owns that ordering and the subsequent fatal-error policy.
 pub fn check_wellformedness(
     thy: &Theory,
-    maude: Option<&AlgebraSession>,
+    algebra: Option<&AlgebraSession>,
 ) -> Result<WfReport, VariantsError> {
     // WF reports are plain text even when the interactive caller is building
     // an HTML document. Keep that invariant at the pass boundary so every
     // current and future sub-report is covered uniformly.
     let _plain = crate::pretty_hpj::HtmlDocGuard::disable();
-    let variants = match maude {
-        Some(maude) => variants::explicit_variants_report(thy, maude)?,
+    let variants = match algebra {
+        Some(algebra) => variants::explicit_variants_report(thy, algebra)?,
         None if thy.rules().any(|r| !r.rule_ac.is_empty()) => {
             return Err(VariantsError::MissingMaudeForExplicitVariants);
         }
@@ -216,8 +216,8 @@ pub fn check_wellformedness(
     // HS appends `acCoherenceReport sig` after the list. It asks the
     // signature's algebra backend, so it is absent without a handle, like
     // `ruleVariantsReport`.
-    if let Some(maude) = maude {
-        report.extend(equations::ac_coherence_report(maude));
+    if let Some(algebra) = algebra {
+        report.extend(equations::ac_coherence_report(algebra));
     }
     Ok(report)
 }

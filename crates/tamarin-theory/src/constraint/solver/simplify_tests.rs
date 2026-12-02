@@ -672,7 +672,7 @@ fn contradictory_unique_action_discards_the_continuation() {
         Vec::new(),
         vec![action("expected")],
     );
-    let ctx = ProofContext::new(base.maude.clone(), vec![OpenProtoRule::new(rule)]);
+    let ctx = ProofContext::new(base.algebra.clone(), vec![OpenProtoRule::new(rule)]);
     let node = LVar::new("i", LSort::Node, 0);
     let mut sys = System::empty();
     sys.add_goal(Goal::Action(node, action("impossible")));
@@ -1200,11 +1200,11 @@ fn simplify_marks_subterm_self_contradiction() {
 }
 
 // =========================================================================
-// match_atom_via_maude correctness
+// match_atom_via_session correctness
 // =========================================================================
 
 /// The `(name, idx)` projection `try_match_all_guards` hoists and passes
-/// to `match_atom_via_maude` in production.
+/// to `match_atom_via_session` in production.
 fn mk_pattern_vars(
     vars: &[tamarin_term::lterm::LVar],
 ) -> std::collections::BTreeSet<(&'static str, u64)> {
@@ -1234,7 +1234,7 @@ fn subst_pairs(s: &crate::tools::equation_store::LNSubst) -> Vec<(String, u64, S
 }
 
 #[test]
-fn match_atom_via_maude_simple_var_to_var() {
+fn match_atom_via_session_simple_var_to_var() {
     let Some(h) = maude() else { return };
     // Pattern: All k #i. Setup(k)@i — guard: Action(Setup(k), #i).
     let vars = vec![
@@ -1249,7 +1249,7 @@ fn match_atom_via_maude_simple_var_to_var() {
     let g_time = mk_var_l("i", 0, tamarin_term::lterm::LSort::Node);
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 7);
     let sys_arg = mk_var_l("alpha", 3, tamarin_term::lterm::LSort::Msg);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1276,7 +1276,7 @@ fn match_atom_via_maude_simple_var_to_var() {
 }
 
 #[test]
-fn match_atom_via_maude_pattern_with_pair_against_pair() {
+fn match_atom_via_session_pattern_with_pair_against_pair() {
     let Some(h) = maude() else { return };
     // Pattern: All a b #i. Action(<a, b>) @ i.
     let vars = vec![
@@ -1313,7 +1313,7 @@ fn match_atom_via_maude_pattern_with_pair_against_pair() {
             mk_var_l("y", 6, tamarin_term::lterm::LSort::Msg),
         ],
     );
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1339,14 +1339,14 @@ fn match_atom_via_maude_pattern_with_pair_against_pair() {
     );
 }
 
-/// `match_atom_via_maude` does NOT itself filter on arity — its caller
+/// `match_atom_via_session` does NOT itself filter on arity — its caller
 /// does (`simplify.rs`'s `g_fact_subst.args.len() != fa_sys.arity()`
 /// guard just above the call).  With no subject args the pairwise
 /// equation list is empty, so the function short-circuits to the single
 /// time-only substitution and never reaches Maude.  Pinned so that a
 /// future rewrite cannot start silently binding unmatched pattern vars.
 #[test]
-fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
+fn match_atom_via_session_zero_subject_args_binds_only_the_time() {
     let Some(h) = maude() else { return };
     // Pattern wants 1 arg; system has 0.
     let vars = vec![
@@ -1360,7 +1360,7 @@ fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
     );
     let g_time = mk_var_l("i", 0, tamarin_term::lterm::LSort::Node);
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 0);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1395,7 +1395,7 @@ fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
 }
 
 #[test]
-fn match_atom_via_maude_rejects_non_var_time() {
+fn match_atom_via_session_rejects_non_var_time() {
     let Some(h) = maude() else { return };
     // Time is a literal — pattern matcher should reject.
     let vars: Vec<tamarin_term::lterm::LVar> = Vec::new();
@@ -1405,7 +1405,7 @@ fn match_atom_via_maude_rejects_non_var_time() {
         "notavar",
     ));
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 0);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1751,7 +1751,7 @@ fn restriction_guard_nested_ac_keeps_rigid_system_variables_and_time() {
     let vars = [x, y, time];
     for backend in [AlgebraBackend::Maude, AlgebraBackend::default()] {
         let h = AlgebraSession::start_with_backend(&path, sig.clone(), backend).unwrap();
-        let matches = match_atom_via_maude(
+        let matches = match_atom_via_session(
             &h,
             &vars,
             &mk_pattern_vars(&vars),
