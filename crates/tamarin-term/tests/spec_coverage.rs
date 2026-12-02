@@ -482,7 +482,7 @@ fn public_backend_meets_generated_coverage_floor() {
             // one, and the session stops with an error that says why.
             let stopped = exercise(&h, op, check, &ts);
             assert!(
-                matches!(&stopped, Err(MaudeError::NativeFailure(reason))
+                matches!(&stopped, Err(MaudeError::NativeFailure { reason, .. })
                     if reason.starts_with(tamarin_term::maude_proc::VARIANTS_UNSUPPORTED)
                         && reason.contains("the equations are not AC-coherent")),
                 "{line}: {stopped:?}"

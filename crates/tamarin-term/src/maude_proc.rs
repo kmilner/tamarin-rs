@@ -43,8 +43,12 @@ pub enum MaudeError {
     Cancelled,
     /// The proved exports cannot complete this operation (proved-only or native).
     UnsupportedOperation(&'static str),
-    /// A native runtime/packet error invalidated this session.
-    NativeFailure(String),
+    /// A failure of an in-process backend (native or proved-only), such as a
+    /// runtime error of the Lean exports, invalidated this session.
+    NativeFailure {
+        backend: AlgebraBackend,
+        reason: String,
+    },
     /// stdin/stdout I/O failure talking to the Maude subprocess.
     Io(std::io::Error),
     /// The `maude` binary could not be launched (e.g. not found on PATH).
@@ -61,8 +65,8 @@ impl std::fmt::Display for MaudeError {
             MaudeError::UnsupportedOperation(op) => {
                 write!(f, "the proved algebra exports do not support {op}")
             }
-            MaudeError::NativeFailure(reason) => {
-                write!(f, "native algebra backend failed: {reason}")
+            MaudeError::NativeFailure { backend, reason } => {
+                write!(f, "{} algebra backend failed: {reason}", backend.name())
             }
             MaudeError::Cancelled => f.write_str("request cancelled"),
             MaudeError::Io(e) => write!(f, "io error: {}", e),
@@ -73,6 +77,18 @@ impl std::fmt::Display for MaudeError {
     }
 }
 impl std::error::Error for MaudeError {}
+impl MaudeError {
+    /// Whether this is a failure of an in-process backend (native or
+    /// proved-only), whose message says so, rather than one of the Maude
+    /// subprocess or of a request to it. Callers that report the error
+    /// prefix only the others with "Maude error".
+    pub fn in_process(&self) -> bool {
+        matches!(
+            self,
+            MaudeError::UnsupportedOperation(_) | MaudeError::NativeFailure { .. }
+        )
+    }
+}
 impl From<cancellation::Cancelled> for MaudeError {
     fn from(_: cancellation::Cancelled) -> Self {
         Self::Cancelled
@@ -1592,7 +1608,7 @@ pub fn is_variant_failure(message: &str) -> bool {
 /// Whether `result` is the error above.
 #[cfg(all(test, feature = "lean-unification"))]
 pub(crate) fn unsupported_variants<T>(result: &Result<T, MaudeError>) -> bool {
-    matches!(result, Err(MaudeError::NativeFailure(reason)) if reason.starts_with(VARIANTS_UNSUPPORTED))
+    matches!(result, Err(MaudeError::NativeFailure { reason, .. }) if reason.starts_with(VARIANTS_UNSUPPORTED))
 }
 
 /// The work bound of one call of the unify check on proved-only
@@ -1694,9 +1710,16 @@ impl Reference {
 enum NativeFailure {
     Unsupported(&'static str),
     #[cfg(feature = "lean-unification")]
-    Runtime(String),
-    /// A backend error absorbed by a caller that cannot return one.
-    Absorbed(String),
+    Runtime {
+        backend: AlgebraBackend,
+        reason: String,
+    },
+    /// A backend error absorbed by a caller that cannot return one; on an
+    /// in-process backend, that backend and the error's reason.
+    Absorbed {
+        in_process: Option<AlgebraBackend>,
+        reason: String,
+    },
 }
 
 /// Map a native runtime error. Cancellation stays a clean cancellation and
@@ -1711,14 +1734,21 @@ enum NativeFailure {
 #[cfg(feature = "lean-unification")]
 fn native_runtime_error(
     caches: &Arc<SharedMaudeCaches>,
+    backend: AlgebraBackend,
     error: crate::lean_unification::Error,
 ) -> MaudeError {
     if error == crate::lean_unification::Error::Cancelled || cancellation::check().is_err() {
         MaudeError::Cancelled
     } else if PROPOSING.get() != 0 {
-        MaudeError::NativeFailure(error.to_string())
+        MaudeError::NativeFailure {
+            backend,
+            reason: error.to_string(),
+        }
     } else {
-        caches.fail(|| NativeFailure::Runtime(error.to_string()))
+        caches.fail(|| NativeFailure::Runtime {
+            backend,
+            reason: error.to_string(),
+        })
     }
 }
 
@@ -1755,10 +1785,21 @@ impl NativeFailure {
         match self {
             Self::Unsupported(operation) => MaudeError::UnsupportedOperation(operation),
             #[cfg(feature = "lean-unification")]
-            Self::Runtime(reason) => MaudeError::NativeFailure(reason.clone()),
-            Self::Absorbed(reason) => {
-                MaudeError::Other(format!("algebra backend failed: {reason}"))
-            }
+            Self::Runtime { backend, reason } => MaudeError::NativeFailure {
+                backend: *backend,
+                reason: reason.clone(),
+            },
+            Self::Absorbed {
+                in_process: Some(backend),
+                reason,
+            } => MaudeError::NativeFailure {
+                backend: *backend,
+                reason: reason.clone(),
+            },
+            Self::Absorbed {
+                in_process: None,
+                reason,
+            } => MaudeError::Other(format!("algebra backend failed: {reason}")),
         }
     }
 }
@@ -2593,8 +2634,15 @@ impl MaudeHandle {
         if matches!(error, MaudeError::Cancelled) {
             return;
         }
+        // An in-process failure keeps its backend and reason, so that the
+        // latched error reads like the one absorbed.
+        let (in_process, reason) = match error {
+            MaudeError::NativeFailure { backend, reason } => (Some(*backend), reason.clone()),
+            error if !self.backend.uses_maude() => (Some(self.backend), error.to_string()),
+            error => (None, error.to_string()),
+        };
         self.caches
-            .fail(|| NativeFailure::Absorbed(error.to_string()));
+            .fail(|| NativeFailure::Absorbed { in_process, reason });
     }
 
     /// The value of `result`, or `placeholder` after latching its error with
@@ -4222,7 +4270,7 @@ impl MaudeHandle {
 
     #[cfg(feature = "lean-unification")]
     fn lean_error(&self, error: crate::lean_unification::Error) -> MaudeError {
-        native_runtime_error(&self.caches, error)
+        native_runtime_error(&self.caches, self.backend, error)
     }
 
     /// The Maude backend's unifier: HS `unifyLTermFactored` solves the free
@@ -5168,12 +5216,13 @@ impl MaudeHandle {
             }
             _ => "--algebra-backend=maude computes them with Maude",
         };
-        self.caches.fail(|| {
-            NativeFailure::Runtime(format!(
+        self.caches.fail(|| NativeFailure::Runtime {
+            backend: self.backend,
+            reason: format!(
                 "{VARIANTS_UNSUPPORTED} {t} on --algebra-backend={backend}: {}. No \
                  incomplete set of variants was used; {elsewhere}",
                 miss.describe()
-            ))
+            ),
         })
     }
 
