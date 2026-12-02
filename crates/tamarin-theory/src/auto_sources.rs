@@ -30,7 +30,7 @@ use crate::rule::{print_fact_position, print_position, rule_name_string, Extende
 use crate::theory::{OpenProtoRule, RuleVariants, TheoryItem};
 use crate::tools::rule_variants::unfold_closed_rule;
 use tamarin_term::lterm::{rename_avoiding, BVar, LNTerm, LSort};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::positions::{at_pos, deepest_prot_subterm, find_pos};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::all_prot_subterms;
@@ -280,7 +280,7 @@ fn rule_e_name(o: &OpenProtoRule) -> &str {
 /// theory-item plumbing: given the protocol rules and the open-chain cases,
 /// compute the rule AUTO annotations and the source-lemma formula.
 pub(crate) fn add_auto_sources_lemma(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     rules: &[OpenProtoRule],
     chains: &[((NodeConc, NodePrem), System)],
 ) -> Result<AutoSourcesResult, tamarin_term::maude_proc::MaudeError> {
@@ -650,7 +650,7 @@ fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) {
 /// re-running the check.  Returns `true` iff anything was added.
 pub fn apply_auto_sources(
     elaborated: &mut crate::theory::Theory,
-    maude: MaudeHandle,
+    maude: AlgebraSession,
     pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
     ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -811,14 +811,14 @@ mod tests {
         use crate::rule::{PremIdx, ProtoRuleEInfo, Rule};
         use crate::theory::{OpenProtoRule, Theory, TheoryItem};
         use tamarin_term::builtin::{fresh_var, fst, msg_var};
-        use tamarin_term::maude_proc::MaudeHandle;
+        use tamarin_term::maude_proc::AlgebraSession;
         use tamarin_term::maude_sig::pair_maude_sig;
 
         let Some(path) = tamarin_test_support::require_maude_path() else {
             eprintln!("skipping: no maude");
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
 
         // NT: [In(x)] --> [Out(fst(x))] — `fst` is reducible under the pair
         // signature, so the variant disjunction has the identity AND the

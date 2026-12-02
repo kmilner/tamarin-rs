@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{avoid, rename, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::{f_app, Term};
@@ -127,13 +127,13 @@ fn abs_fact(fa: &LNFact) -> LNFact {
 /// starts from the incoming value (HS `mplus` on `StateT Integer []` runs
 /// both alternatives from the same state).
 fn refine_rule<I: Clone + PartialEq>(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     state_facts: &[&LNFact],
     ru: &Rule<I>,
     out: &mut Vec<Rule<I>>,
 ) -> Result<(), MaudeError> {
     fn go<I: Clone + PartialEq>(
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         state_facts: &[&LNFact],
         ru: &Rule<I>,
         prem_idx: usize,
@@ -190,7 +190,7 @@ fn refine_rule<I: Clone + PartialEq>(
 /// fixpoint iteration itself contributes no trace line: HS traces adjacent
 /// pairs, and the final pair's state equals its predecessor's successor.
 fn interpret_abstractly<I: Clone + PartialEq>(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     style: EvaluationStyle,
     rules: &[Rule<I>],
 ) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), MaudeError> {
@@ -332,7 +332,7 @@ fn render_numbered_facts(facts: impl ExactSizeIterator<Item = Doc>, indent: usiz
 ///   after the `[Theory X] Theory closed` marker, so the caller must
 ///   `eprint!` the returned string at that point.
 fn partial_evaluation<I: Clone + PartialEq>(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     style: EvaluationStyle,
     ru_es: &[Rule<I>],
 ) -> Result<(BTreeSet<LNFact>, Vec<Rule<I>>, String), MaudeError> {
@@ -399,7 +399,7 @@ fn abs_state_report(
 /// The caller re-closes the resulting theory before proof search.
 pub fn apply_partial_evaluation(
     elaborated: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     style: EvaluationStyle,
 ) -> Result<String, crate::tools::rule_variants::VariantsError> {
     use crate::rule::{rule_products_outside_exponents, ProtoRuleName};

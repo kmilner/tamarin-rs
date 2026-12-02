@@ -277,7 +277,7 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 /// `subtermConstructorRules` — direct port:
 ///
 /// ```haskell
-/// subtermConstructorRules :: Bool -> MaudeHandle -> MaudeSig -> [IntrRuleAC]
+/// subtermConstructorRules :: Bool -> AlgebraSession -> MaudeSig -> [IntrRuleAC]
 /// subtermConstructorRules diff hnd maudeSig =
 ///     minimizeIntruderRules diff hnd
 ///       (constructionRules (userDefinedSTFunSyms maudeSig)
@@ -290,7 +290,7 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 /// generated separately by the narrowing-based [`destruction_rules_no_eq`]
 /// / [`destruction_rules_ac`].
 pub fn subterm_constructor_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     sig: &tamarin_term::maude_sig::MaudeSig,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     let mut out = construction_rules(&sig.user_defined_st_fun_syms());
@@ -420,7 +420,7 @@ fn private_constructor_rules(
 /// Every generator feeding this pass emits rules with one conclusion, which
 /// HS's `head co` in `equalSubsetRuleUpToRenaming` needs.
 fn minimize_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     rules: Vec<IntrRuleAC>,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     debug_assert!(rules.iter().all(|r| !r.conclusions.is_empty()));
@@ -488,7 +488,7 @@ fn minimize_intruder_rules(
 /// time, not time to the answer.
 #[allow(clippy::type_complexity)]
 fn pair_tests_ahead(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     rules: &std::sync::Arc<Vec<IntrRuleAC>>,
 ) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, MaudeError> {
     use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope};
@@ -851,7 +851,7 @@ pub fn is_private_function(t: &LNTerm) -> bool {
 /// (the built-in destructor names are skipped), narrowed and decomposed
 /// into concrete destructor rules.
 pub fn destruction_rules_ac(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::AcFctFunSig,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     use tamarin_term::function_symbols::{AcSym, Privacy};
@@ -968,7 +968,7 @@ fn decompose_not_subterm(f: FunSym, rules: &[IntrRuleAC]) -> Vec<IntrRuleAC> {
 /// KU premises carry `x_0 .. x_{k-2}`, and the conclusion applies `f` to
 /// the REVERSED variable list `f(x_{k-1}, .., x_0)`.
 pub fn destruction_rules_no_eq(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::NoEqFunSig,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     use tamarin_term::function_symbols::Privacy;
@@ -1034,7 +1034,7 @@ pub fn destruction_rules_no_eq(
 /// not); only rules failing that pattern reach the built-in-suffix
 /// passthrough and the subterm=False error clause.
 fn max_applications(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     mut ir: IntrRuleAC,
 ) -> Result<IntrRuleAC, MaudeError> {
     use tamarin_term::lterm::contains_only_no_eq;
@@ -1146,7 +1146,7 @@ fn max_applications(
 /// Every HS caller passes `applyFilters = True`, so the filters always apply
 /// here.
 pub fn variants_intruder(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     // HS hardcodes `minimizeVariants = id` for every call except the BP
@@ -1159,7 +1159,7 @@ pub fn variants_intruder(
 ///
 /// HS:
 /// ```haskell
-/// variantsIntruder :: MaudeHandle -> ([LNSubstVFresh] -> [LNSubstVFresh])
+/// variantsIntruder :: AlgebraSession -> ([LNSubstVFresh] -> [LNSubstVFresh])
 ///                  -> Bool -> Bool -> IntrRuleAC -> [IntrRuleAC]
 /// variantsIntruder hnd minimizeVariants applyFilters diff ru = go [] $ reverse $ do
 ///     let ruleTerms = concatMap factTerms (rPrems ++ rConcs ++ rActs)
@@ -1174,7 +1174,7 @@ pub fn variants_intruder(
 /// exactly; the BP `emap` destructor passes `nub . map canonize` via
 /// [`bp_variants_intruder`].
 fn variants_intruder_with(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
@@ -1192,7 +1192,7 @@ type MinimizeVariants = dyn Fn(
 /// [`screen_intruder_variants`]: the variant substitution applied to `ru`
 /// and every term normalized by `maude`.
 fn intruder_variant_candidates(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
@@ -1357,7 +1357,7 @@ fn screen_intruder_variants(
 /// HS `variantsIntruder`'s `go [] $ reverse $ ...`: drop each rule that is
 /// equal up to renaming to a peer.
 fn dedup_intruder_variants(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     mut produced: Vec<IntrRuleAC>,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     // `go [] $ reverse $ ...` — HS walks the reversed-produced list and
@@ -1442,7 +1442,7 @@ fn intr_mk_empty(_: LNFact) -> Vec<LNFact> {
 /// ([`crate::intruder_variants::mk_dh_intruder_variants`]); this generator
 /// serves the `variants` command, which regenerates that file.
 pub fn dh_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     let (constrs, [exp_destr, inv_destr]) = dh_intruder_rule_bases();
     // `concatMap (variantsIntruder hnd id True diff) [exp-destr, inv-destr]`.
@@ -1588,7 +1588,7 @@ fn dh_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 /// `data/intruder_variants_bp.spthy`
 /// ([`crate::intruder_variants::mk_bp_intruder_variants`]).
 pub fn bp_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     let (constrs, [pmult_destr, emap_destr]) = bp_intruder_rule_bases();
     // pmult destructor variants — `variantsIntruder hnd id True diff`
@@ -1698,7 +1698,7 @@ fn bp_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 /// `x, pmult(y,z) -> em(x,z)^y` / `pmult(y,z), x -> em(z,x)^y` variants a
 /// KU premise (the `x` becomes adversary-known).
 fn bp_variants_intruder(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     let variants = variants_intruder_with(maude, &bp_em_minimize_variants, ru)?;
@@ -1769,7 +1769,7 @@ fn bp_em_premise_to_ku(mut rv: IntrRuleAC) -> IntrRuleAC {
 /// them (`intruder_variants::certify_intruder_variant_rules`).
 pub fn intruder_rule_candidates(
     bp: bool,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, MaudeError> {
     let (mut all, destrs) = if bp {
         bp_intruder_rule_bases()
@@ -1797,7 +1797,7 @@ pub fn intruder_rule_candidates(
 /// the matches of `general`'s terms onto `rule`'s and looks for one that is
 /// such a renaming. Fact tags, annotations and arities must agree.
 fn renames_onto(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     general: &[&LNFact],
     rule: &[&LNFact],
 ) -> Result<bool, MaudeError> {
@@ -1840,7 +1840,7 @@ fn renames_onto(
 /// sort-preserving renaming of `a`'s variables (terms compared modulo the
 /// theory by `maude`'s matcher).
 pub fn same_intruder_rule_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     a: &IntrRuleAC,
     b: &IntrRuleAC,
 ) -> Result<bool, MaudeError> {
@@ -1865,7 +1865,7 @@ pub fn same_intruder_rule_up_to_renaming(
 /// have no actions; comparing them anyway keeps a rule whose actions differ
 /// from being taken as redundant.
 pub fn intruder_rule_subsumes(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     general: &IntrRuleAC,
     rule: &IntrRuleAC,
 ) -> Result<bool, MaudeError> {

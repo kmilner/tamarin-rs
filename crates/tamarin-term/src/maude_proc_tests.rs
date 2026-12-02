@@ -12,7 +12,7 @@ use tamarin_test_support::require_maude_path;
 #[test]
 fn native_matching_and_reduction_check_declarations_before_returning_an_identity() {
     let native = |reference| {
-        let mut h = MaudeHandle::start_with_backend(
+        let mut h = AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             pair_maude_sig(),
             AlgebraBackend::ProvedOnly,
@@ -87,8 +87,8 @@ fn variable_sort_order_is_independent_of_history() {
         let mut sig = crate::maude_sig::minimal_maude_sig(false);
         sig.enable_mset = true;
         sig.enable_nat = enable_nat;
-        let first = MaudeHandle::start(&path, sig.clone()).unwrap();
-        let second = MaudeHandle::start(&path, sig).unwrap();
+        let first = AlgebraSession::start(&path, sig.clone()).unwrap();
+        let second = AlgebraSession::start(&path, sig).unwrap();
         // With identical name order, creating Fresh's variable symbol before
         // Pub's (versus the reverse) must not change the unifiers.
         first
@@ -124,8 +124,8 @@ fn variable_order_is_independent_of_history_beyond_2000_names() {
     };
     let mut sig = crate::maude_sig::xor_maude_sig();
     sig.enable_mset = true;
-    let fresh = MaudeHandle::start(&path, sig.clone()).unwrap();
-    let used = MaudeHandle::start(&path, sig).unwrap();
+    let fresh = AlgebraSession::start(&path, sig.clone()).unwrap();
+    let used = AlgebraSession::start(&path, sig).unwrap();
     // Generate # and % names before extending the input-name range.
     for cmd in [
         "unify in MSG : tamxor(x0:Msg,x1:Msg) =? tamxor(x2:Msg,x3:Msg) .\n",
@@ -168,8 +168,8 @@ fn variable_order_cache_hits_and_restarts() {
     };
     let sig = crate::maude_sig::xor_maude_sig();
     let caches = Arc::new(SharedMaudeCaches::default());
-    let first = MaudeHandle::start_with_caches(&path, sig.clone(), caches.clone()).unwrap();
-    let second = MaudeHandle::start_with_caches(&path, sig, caches).unwrap();
+    let first = AlgebraSession::start_with_caches(&path, sig.clone(), caches.clone()).unwrap();
+    let second = AlgebraSession::start_with_caches(&path, sig, caches).unwrap();
     let cmd = b"unify in MSG : tamxor(x2048:Msg,x2049:Msg) =? tamxor(x2050:Msg,x2051:Msg) .\n";
     let expected = first.execute_memo(cmd, 2052, Asked::Unify, |_| {}).unwrap();
     assert_eq!(
@@ -248,7 +248,7 @@ fn spawn_and_reduce_pair() {
             return;
         }
     };
-    let h = MaudeHandle::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude)
+    let h = AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude)
         .expect("start");
     let r = h.reduce(&reducible_fst_pair("a", "b")).expect("reduce");
     let a: LNTerm = crate::term::Term::Lit(Lit::Con(crate::lterm::Name::new(
@@ -268,7 +268,7 @@ fn unify_two_vars() {
             return;
         }
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).expect("start");
+    let h = AlgebraSession::start(&path, pair_maude_sig()).expect("start");
     let x = LVar::new("x", LSort::Msg, 0);
     let y = LVar::new("y", LSort::Msg, 0);
     let tx: LNTerm = crate::term::Term::Lit(Lit::Var(x));
@@ -303,7 +303,7 @@ fn unify_xor_terms_ac() {
         }
     };
     let sig = crate::maude_sig::xor_maude_sig();
-    let h = MaudeHandle::start(&path, sig).expect("start");
+    let h = AlgebraSession::start(&path, sig).expect("start");
     // x XOR a =? b XOR y — has multiple AC unifiers.
     let x = LVar::new("x", LSort::Msg, 0);
     let y = LVar::new("y", LSort::Msg, 0);
@@ -352,7 +352,7 @@ fn unify_narrows_msg_var_to_pub() {
         Some(p) => p,
         None => return,
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).expect("start");
+    let h = AlgebraSession::start(&path, pair_maude_sig()).expect("start");
     let x_msg = LVar::new("x", LSort::Msg, 0);
     let y_pub = LVar::new("y", LSort::Pub, 0);
     let tx: LNTerm = crate::term::Term::Lit(Lit::Var(x_msg));
@@ -394,7 +394,7 @@ fn unify_pub_var_with_pk_msg_term_fails() {
         Constructability::Constructor,
     );
     let sig = pair_maude_sig().add_fun_sym(UserDefinedSym::NoEqUser(pk_sym));
-    let h = MaudeHandle::start(&path, sig).expect("start");
+    let h = AlgebraSession::start(&path, sig).expect("start");
     let a_pub = LVar::new("A", LSort::Pub, 0);
     let ltka = LVar::new("ltkA", LSort::Fresh, 0);
     let mk = |v: LVar| -> LNTerm { crate::term::Term::Lit(Lit::Var(v)) };
@@ -545,7 +545,7 @@ fn failed_exchange_leaves_the_primary_available_for_the_next_request() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let primary = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let primary = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     assert!(primary.inner.lock().execute(b"quit .\n", 0).is_err());
     primary.variants(&reducible_fst_pair("next", "b")).unwrap();
 }
@@ -769,9 +769,9 @@ fn shared_caches_elide_round_trip_across_handles() {
     };
     let sig = crate::maude_sig::xor_maude_sig();
     let caches = Arc::new(SharedMaudeCaches::default());
-    let a =
-        MaudeHandle::start_with_caches(&path, sig.clone(), Arc::clone(&caches)).expect("start a");
-    let b = MaudeHandle::start_with_caches(&path, sig, Arc::clone(&caches)).expect("start b");
+    let a = AlgebraSession::start_with_caches(&path, sig.clone(), Arc::clone(&caches))
+        .expect("start a");
+    let b = AlgebraSession::start_with_caches(&path, sig, Arc::clone(&caches)).expect("start b");
     let x = LVar::new("x", LSort::Msg, 0);
     let t = crate::term::f_app_ac(
         crate::function_symbols::AcSym::Xor,
@@ -809,7 +809,7 @@ fn reduce_nf_fast_path_on_ac_signature() {
             return;
         }
     };
-    let h = MaudeHandle::start(&path, crate::maude_sig::xor_maude_sig()).expect("start");
+    let h = AlgebraSession::start(&path, crate::maude_sig::xor_maude_sig()).expect("start");
     let mk =
         |name: &str| -> LNTerm { crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0))) };
     let nf = crate::term::f_app_ac(crate::function_symbols::AcSym::Xor, vec![mk("x"), mk("y")]);
@@ -855,7 +855,7 @@ fn match_eqs_skolemize_both_mset_var_to_submultiset() {
         Constructability::Constructor,
     );
     let sig = crate::maude_sig::mset_maude_sig().add_fun_sym(UserDefinedSym::NoEqUser(pair_sym));
-    let h = MaudeHandle::start(&path, sig).expect("start");
+    let h = AlgebraSession::start(&path, sig).expect("start");
     let mk = |v: LVar| -> LNTerm { crate::term::Term::Lit(Lit::Var(v)) };
     // ground "pair" payload a,b -> use public name constants
     let a = crate::term::Term::Lit(Lit::Con(crate::lterm::Name::new(
@@ -916,7 +916,7 @@ fn skolemize_both_match_treats_free_pattern_vars_as_constants() {
     };
     use crate::function_symbols::{exp_sym, FunSym};
     let sig = crate::maude_sig::dh_maude_sig();
-    let h = MaudeHandle::start(&path, sig).expect("start");
+    let h = AlgebraSession::start(&path, sig).expect("start");
     let mk = |v: LVar| -> LNTerm { crate::term::Term::Lit(Lit::Var(v)) };
     let g = crate::term::Term::Lit(Lit::Con(crate::lterm::Name::new(
         crate::lterm::NameTag::Pub,
@@ -987,7 +987,7 @@ fn match_eqs_direction_matches_hs() {
         Constructability::Constructor,
     );
     let sig = pair_maude_sig().add_fun_sym(UserDefinedSym::NoEqUser(h_sym));
-    let hnd = MaudeHandle::start(&path, sig).expect("start");
+    let hnd = AlgebraSession::start(&path, sig).expect("start");
     let mk = |v: LVar| -> LNTerm { crate::term::Term::Lit(Lit::Var(v)) };
     let x = LVar::new("x", LSort::Msg, 0);
     let a = crate::term::Term::Lit(Lit::Con(crate::lterm::Name::new(
@@ -1055,7 +1055,7 @@ fn check_cancellation_restart(path: &str) {
     // A concurrent test can fork while the wrapper script is still open for
     // writing. Its child holds that descriptor until it execs (ETXTBSY).
     let handle = loop {
-        match MaudeHandle::start_with_backend(path, pair_maude_sig(), AlgebraBackend::Maude) {
+        match AlgebraSession::start_with_backend(path, pair_maude_sig(), AlgebraBackend::Maude) {
             Err(error) if error.to_string().contains("Text file busy") => {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1095,7 +1095,7 @@ fn check_cancellation_restart(path: &str) {
     owner.join().unwrap();
     let actual = other.join().unwrap().unwrap();
     let fresh =
-        MaudeHandle::start_with_backend(path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
     assert_eq!(
         actual,
         fresh
@@ -1120,7 +1120,7 @@ fn cancelling_a_maude_lock_waiter_does_not_interrupt_the_owner() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let handle = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let handle = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let lock = handle.inner.lock();
     let token = CancellationToken::default();
     let waiter_token = token.clone();
@@ -1159,7 +1159,7 @@ fn deferred_cancellation_before_initialize_preserves_recovery() {
         return;
     };
     let handle =
-        MaudeHandle::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
     let old_pid = handle.child.lock().unwrap().child.as_ref().unwrap().id();
     let token = CancellationToken::default();
     {
@@ -1173,7 +1173,7 @@ fn deferred_cancellation_before_initialize_preserves_recovery() {
         assert!(matches!(result, Err(MaudeError::Cancelled)));
     }
     let fresh =
-        MaudeHandle::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
     assert_eq!(
         handle.reduce(&reducible_fst_pair("retry", "b")).unwrap(),
         fresh.reduce(&reducible_fst_pair("retry", "b")).unwrap()
@@ -1199,7 +1199,7 @@ fn panicking_exchange_cannot_leave_a_reply_for_the_next_request() {
         return;
     };
     let handle =
-        MaudeHandle::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
     let old_pid = handle.child.lock().unwrap().child.as_ref().unwrap().id();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         handle.inner.lock().with_cancellation::<()>(|inner| {
@@ -1367,7 +1367,7 @@ fn a_failed_job_writes_to_no_memo_of_a_maude_session() {
         return;
     };
     let sig = crate::maude_sig::xor_maude_sig();
-    let handle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let handle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let peer = handle.clone();
     let var = |name: &'static str| crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let xor = |l: LNTerm, r: LNTerm| {
@@ -1387,7 +1387,7 @@ fn a_failed_job_writes_to_no_memo_of_a_maude_session() {
         cmd.extend_from_slice(b" .\n");
         (cmd, ctx.variable_bound())
     };
-    let stored = |handle: &MaudeHandle| {
+    let stored = |handle: &AlgebraSession| {
         let caches = &handle.caches;
         (
             caches.reduce.lock().unwrap().len(),
@@ -1441,7 +1441,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
     use tamarin_utils::cancellation::{CancellationGuard, CancellationScope};
     let sig = crate::maude_sig::xor_maude_sig();
     let handle =
-        MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
             .unwrap();
     let peer = handle.clone();
     let var = |name: &'static str| crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
@@ -1453,7 +1453,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
         rhs: xor(var("b"), var("y")),
     }];
     let term = xor(xor(var("x"), var("x")), var("a"));
-    let stored = |handle: &MaudeHandle| {
+    let stored = |handle: &AlgebraSession| {
         let caches = &handle.caches;
         [
             caches.reduce.lock().unwrap().len(),
@@ -1469,7 +1469,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
             usize::from(caches.reduction_table.lock().unwrap().is_some()),
         ]
     };
-    let below_the_entry_points = |handle: &MaudeHandle| {
+    let below_the_entry_points = |handle: &AlgebraSession| {
         // Each decision comes before the family that would answer it.
         assert!(handle.proved_unifiable(&eqs).unwrap());
         assert!(handle
@@ -1520,7 +1520,7 @@ fn a_failed_job_writes_to_no_memo_of_a_native_session() {
 fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
     let sig = crate::maude_sig::xor_maude_sig();
     let handle =
-        MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
             .unwrap();
     let var = |name: &'static str| crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let xor = |l: LNTerm, r: LNTerm| {
@@ -1533,7 +1533,7 @@ fn a_renamed_match_request_reads_the_stored_reply_through_its_own_names() {
             rhs: xor(var(names[2]), var(names[3])),
         }]
     };
-    let counts = |handle: &MaudeHandle| {
+    let counts = |handle: &AlgebraSession| {
         let replies = &handle.caches.unify_replies;
         [&replies.match_hits, &replies.match_misses].map(|n| n.load(Ordering::Relaxed))
     };
@@ -1613,7 +1613,7 @@ fn absorbed_backend_errors_latch_and_cancellation_does_not() {
         return;
     };
     let handle =
-        MaudeHandle::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, pair_maude_sig(), AlgebraBackend::Maude).unwrap();
     let clone = handle.clone();
     handle.check_backend_status().unwrap();
 
@@ -1649,7 +1649,7 @@ fn a_failed_normal_form_match_latches_the_session() {
         return;
     };
     let sig = crate::maude_sig::xor_maude_sig();
-    let handle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let handle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let var = |name: &'static str| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
     let xor = |args: Vec<LNTerm>| Term::App(FunSym::Ac(AcSym::Xor), args.into());
     let lhs = xor(vec![var("x"), var("y")]);
@@ -1682,8 +1682,8 @@ mod maude_listing {
         Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, idx)))
     }
 
-    fn start(backend: AlgebraBackend) -> MaudeHandle {
-        MaudeHandle::start_with_backend("/nonexistent/maude", pair_maude_sig(), backend).unwrap()
+    fn start(backend: AlgebraBackend) -> AlgebraSession {
+        AlgebraSession::start_with_backend("/nonexistent/maude", pair_maude_sig(), backend).unwrap()
     }
 
     /// fst(x) and x: the identity and x := pair(y, z).
@@ -1694,7 +1694,7 @@ mod maude_listing {
     /// The four counters of the statistics line: families the contract
     /// export answered and requests it gave up on; requests whose family the
     /// checker refused and requests the export did not take.
-    fn counts(h: &MaudeHandle) -> [u64; 4] {
+    fn counts(h: &AlgebraSession) -> [u64; 4] {
         let s = &h.caches.stats;
         [
             &s.maude_variants_proved,
@@ -1707,7 +1707,7 @@ mod maude_listing {
 
     /// The certificate checks a session ran, whose accepted families its memo
     /// keeps.
-    fn checks(h: &MaudeHandle) -> usize {
+    fn checks(h: &AlgebraSession) -> usize {
         h.caches.variant_checks.lock().unwrap().len()
     }
 
@@ -1795,7 +1795,7 @@ mod maude_listing {
 
     /// A theory session on a table the certifier does not accept: `f(g(x))
     /// -> x` and `g(a) -> b` beside pairing.
-    fn uncertified(backend: AlgebraBackend) -> MaudeHandle {
+    fn uncertified(backend: AlgebraBackend) -> AlgebraSession {
         use crate::function_symbols::{Constructability, NoEqSym, Privacy};
         use crate::rewriting::RRule;
         use crate::subterm_rule::rrule_to_ctxt_st_rule;
@@ -1816,7 +1816,7 @@ mod maude_listing {
         ] {
             sig.st_rules.insert(rrule_to_ctxt_st_rule(&rule).unwrap());
         }
-        MaudeHandle::start_for_tamarin_theory(
+        AlgebraSession::start_for_tamarin_theory(
             "/nonexistent/maude",
             sig.refresh(),
             backend,
@@ -1894,7 +1894,7 @@ fn a_cancelled_job_gets_no_cached_reply() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let handle = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let handle = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let term = reducible_fst_pair("cached", "b");
     handle.reduce(&term).unwrap();
     handle.variants(&term).unwrap();
@@ -1939,7 +1939,7 @@ fn variants_use_the_hs_back_conversion() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let fst = NoEqSym::new(
         b"fst".to_vec(),
         1,
@@ -1991,8 +1991,8 @@ mod certified_unifiers {
         )]
     }
 
-    fn start(backend: AlgebraBackend) -> MaudeHandle {
-        MaudeHandle::start_with_backend(
+    fn start(backend: AlgebraBackend) -> AlgebraSession {
+        AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             crate::maude_sig::xor_maude_sig(),
             backend,
@@ -2001,7 +2001,7 @@ mod certified_unifiers {
     }
 
     /// Proved-only with native's family replaced by `tamper` before the check.
-    fn tampered(tamper: fn(&mut Substitutions)) -> MaudeHandle {
+    fn tampered(tamper: fn(&mut Substitutions)) -> AlgebraSession {
         let mut h = start(AlgebraBackend::ProvedOnly);
         h.set_unify_reference(false, Some(tamper));
         h
@@ -2018,7 +2018,7 @@ mod certified_unifiers {
 
     /// Requests, equal, unavailable, unencodable, checked, accepted, refused
     /// for reasons 1 to 4, malformed and gave up.
-    fn counts(h: &MaudeHandle) -> [u64; 12] {
+    fn counts(h: &AlgebraSession) -> [u64; 12] {
         let u = &h.caches.stats.unify_check;
         [
             &u.requests,
@@ -2184,7 +2184,7 @@ mod certified_unifiers {
             .merge(crate::maude_sig::hash_maude_sig())
             .merge(pair_maude_sig());
         let start = |backend| {
-            MaudeHandle::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
+            AlgebraSession::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
         };
         let eqs = renamed_onto_the_request();
         let native = start(AlgebraBackend::Native).unify(&eqs).unwrap();
@@ -2221,7 +2221,7 @@ mod certified_unifiers {
     }
 
     /// Memo, none, equal, checked and whole of `[STORE_UNIFY]`.
-    fn store(h: &MaudeHandle) -> [u64; 5] {
+    fn store(h: &AlgebraSession) -> [u64; 5] {
         let s = &h.caches.stats.store_split;
         [&s.memo, &s.none, &s.equal, &s.checked, &s.whole].map(|n| n.load(Ordering::Relaxed))
     }
@@ -2288,7 +2288,7 @@ mod certified_unifiers {
     }
 
     /// The splits that failed after the proved family was in hand.
-    fn failed(h: &MaudeHandle) -> u64 {
+    fn failed(h: &AlgebraSession) -> u64 {
         h.caches.stats.store_split.failed.load(Ordering::Relaxed)
     }
 
@@ -2331,7 +2331,7 @@ mod certified_unifiers {
     /// backend sends such a request to its engine whole.
     #[test]
     fn the_store_does_not_split_an_open_natural_sum() {
-        let h = MaudeHandle::start_with_backend(
+        let h = AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             crate::maude_sig::nat_maude_sig(),
             AlgebraBackend::ProvedOnly,

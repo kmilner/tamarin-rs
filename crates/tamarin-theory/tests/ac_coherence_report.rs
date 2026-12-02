@@ -13,7 +13,7 @@
 
 use tamarin_parser::parse_theory;
 use tamarin_term::algebra_backend::AlgebraBackend;
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_test_support::require_maude_path;
 use tamarin_theory::wellformedness::equations::ac_coherence_report;
 
@@ -59,7 +59,7 @@ fn message(src: &str, maude: &str, backend: AlgebraBackend) -> Option<String> {
     // A theory's session, as the batch driver opens it: on native and
     // proved-only it normalizes over an uncertified table on the author's
     // word, as Maude does.
-    let handle = MaudeHandle::start_for_tamarin_theory(
+    let handle = AlgebraSession::start_for_tamarin_theory(
         maude,
         elaborated.signature.clone(),
         backend,

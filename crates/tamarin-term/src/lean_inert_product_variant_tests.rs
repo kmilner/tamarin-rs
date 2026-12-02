@@ -4,12 +4,12 @@ use crate::algebra_backend::AlgebraBackend;
 use crate::builtin::{fst, msg_var, pair, snd};
 use crate::function_symbols::AcSym;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_proc::MaudeHandle;
+use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::{mset_maude_sig, pair_maude_sig};
 use crate::term::{f_app_ac, f_app_list};
 use tamarin_test_support::require_maude_path;
 
-fn projection_family(handle: &MaudeHandle, width: usize, repeated: bool) {
+fn projection_family(handle: &AlgebraSession, width: usize, repeated: bool) {
     let xs: Vec<_> = (0..width).map(|i| msg_var("source", i as u64)).collect();
     let product = |factors| f_app_ac(AcSym::Union, factors);
     let factors = |i: usize, left: LNTerm, right: LNTerm| {
@@ -55,7 +55,8 @@ fn projection_family(handle: &MaudeHandle, width: usize, repeated: bool) {
 fn native_oracle_inert_product_matches_all_32_symbolic_projection_rows() {
     let sig = mset_maude_sig().merge(pair_maude_sig());
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly).unwrap();
+        AlgebraSession::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly)
+            .unwrap();
     // The ordinary whole-term frontier defers at five inputs. The first
     // and second projections share one input and one choice at each index.
     projection_family(&native, 5, false);
@@ -67,13 +68,13 @@ fn native_oracle_inert_product_matches_all_32_symbolic_projection_rows() {
 fn native_oracle_inert_product_variants_keep_joint_images_and_multiplicities() {
     let sig = mset_maude_sig().merge(pair_maude_sig());
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
     for repeat in [false, true] {
         projection_family(&native, 2, repeat);
     }
     if let Some(path) = require_maude_path() {
-        let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         for repeat in [false, true] {
             projection_family(&maude, 2, repeat);
         }
@@ -122,12 +123,12 @@ fn native_oracle_user_ac_product_keeps_the_other_observations() {
         msg_var("held", 2),
     ];
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
     let family = valued_variant_rows(&native, &slots);
     assert_eq!(family.len(), 4);
     if let Some(path) = require_maude_path() {
-        let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(family, valued_variant_rows(&maude, &slots));
     }
     assert_eq!(native.stats().var_count, 0);
@@ -150,9 +151,12 @@ fn inert_product_cannot_share_an_operand_with_two_possible_normal_values() {
         sig.st_rules
             .insert(rrule_to_ctxt_st_rule(&RRule::new(choose.clone(), output)).unwrap());
     }
-    let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.refresh(), AlgebraBackend::ProvedOnly)
-            .unwrap();
+    let native = AlgebraSession::start_with_backend(
+        "/nonexistent",
+        sig.refresh(),
+        AlgebraBackend::ProvedOnly,
+    )
+    .unwrap();
     // Distinct normal ground values for the two fields can expose three
     // different products. Repeated slots do not justify choosing one value.
     let product = f_app_ac(AcSym::Union, vec![choose.clone(), choose]);

@@ -4,14 +4,14 @@ use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::builtin::pair;
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
 use tamarin_term::vterm::var_term;
 
-fn handle() -> MaudeHandle {
-    MaudeHandle::start_with_backend(
+fn handle() -> AlgebraSession {
+    AlgebraSession::start_with_backend(
         "/nonexistent",
         mset_maude_sig().merge(pair_maude_sig()),
         AlgebraBackend::ProvedOnly,

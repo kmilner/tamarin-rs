@@ -1119,13 +1119,13 @@ const IRREDUCIBLE_RULES: &str = "theory IrreducibleRules\nbegin\n\
 fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols() {
     use tamarin_term::algebra_backend::AlgebraBackend;
     use tamarin_term::algebra_provenance::{Command, Origin, VariantRoute};
-    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_theory::theory::TheoryItem;
 
     let load = |backend| {
         let parsed = tamarin_parser::parse_theory(IRREDUCIBLE_RULES, &[]).expect("parse");
         let mut theory = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
-        let maude = MaudeHandle::start_for_tamarin_theory(
+        let maude = AlgebraSession::start_for_tamarin_theory(
             "",
             theory.signature.clone(),
             backend,
@@ -1138,7 +1138,7 @@ fn proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symb
     };
     let (native, native_maude) = load(AlgebraBackend::Native);
     let (proved, proved_maude) = load(AlgebraBackend::ProvedOnly);
-    let asked = |maude: &MaudeHandle| maude.provenance().total(Command::Variants);
+    let asked = |maude: &AlgebraSession| maude.provenance().total(Command::Variants);
     // Native asks for the variants of `C` alone, proved-only for all three.
     assert_eq!(asked(&native_maude), 1);
     assert_eq!(asked(&proved_maude), 3);
@@ -1387,7 +1387,7 @@ fn an_answer_on_the_convergence_premise_is_not_proved() {
     use tamarin_term::algebra_backend::AlgebraBackend;
     use tamarin_term::function_symbols::{Constructability, NoEqSym, Privacy};
     use tamarin_term::lterm::{LSort, LVar};
-    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::rewriting::RRule;
     use tamarin_term::subterm_rule::rrule_to_ctxt_st_rule;
     use tamarin_term::term::f_app_no_eq;
@@ -1411,7 +1411,7 @@ fn an_answer_on_the_convergence_premise_is_not_proved() {
     ] {
         sig.st_rules.insert(rrule_to_ctxt_st_rule(&rule).unwrap());
     }
-    let handle = MaudeHandle::start_for_tamarin_theory(
+    let handle = AlgebraSession::start_for_tamarin_theory(
         "/nonexistent/maude",
         sig.refresh(),
         AlgebraBackend::ProvedOnly,

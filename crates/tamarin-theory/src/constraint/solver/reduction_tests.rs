@@ -11,8 +11,8 @@ fn ctx() -> Option<ProofContext> {
     // A maude that resolved but will not start is the same misconfiguration
     // as a dangling MAUDE_PATH: swallowing it with `.ok()?` would silently
     // skip every maude-backed test in this file, so fail loudly instead.
-    let h =
-        tamarin_term::maude_proc::MaudeHandle::start(&path, pair_maude_sig()).unwrap_or_else(|e| {
+    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, pair_maude_sig())
+        .unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  test here would otherwise skip silently"

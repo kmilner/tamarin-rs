@@ -8,13 +8,13 @@
 
 use crate::function_symbols::{AcSym, FunSym, NoEqSym};
 use crate::lterm::LNTerm;
-use crate::maude_proc::{MaudeError, MaudeHandle};
+use crate::maude_proc::{AlgebraSession, MaudeError};
 use crate::maude_sig::MaudeSig;
 use crate::term::Term;
 
 /// `norm` — normalise a term modulo the configured theory by passing
 /// it to the backend's `reduce`.
-pub fn norm(maude: &MaudeHandle, t: &LNTerm) -> Result<LNTerm, MaudeError> {
+pub fn norm(maude: &AlgebraSession, t: &LNTerm) -> Result<LNTerm, MaudeError> {
     // Variable / constant literals are already normal — skip the
     // round-trip for them, except on proved-only.
     if matches!(t, Term::Lit(_)) && maude.backend().may_decide_normal_forms_in_rust() {
@@ -48,7 +48,7 @@ pub fn nf_via_haskell(msig: &MaudeSig, t: &LNTerm) -> bool {
 /// The solver does not call it on proved-only ([`is_normal_on_backend`]).
 pub fn nf_via_haskell_maude(
     msig: &MaudeSig,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     t: &LNTerm,
 ) -> Result<bool, MaudeError> {
     use crate::algebra_provenance::SolverAnswer;
@@ -71,11 +71,11 @@ thread_local! {
 /// The normal-form verdict the constraint solver acts on: HS's `nf'`
 /// ([`nf_via_haskell_maude`]) where the backend may decide normal forms in
 /// Rust, and otherwise (proved-only) the proved normalizer's reply compared
-/// with the term ([`MaudeHandle::is_normal_form`]). A failure of the
+/// with the term ([`AlgebraSession::is_normal_form`]). A failure of the
 /// normalizer is an error, never "in normal form".
 pub fn is_normal_on_backend(
     msig: &MaudeSig,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     t: &LNTerm,
 ) -> Result<bool, MaudeError> {
     if maude.backend().may_decide_normal_forms_in_rust() {
@@ -96,7 +96,7 @@ pub fn is_normal_on_backend(
     Ok(normal)
 }
 
-fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<bool, MaudeError> {
+fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&AlgebraSession>) -> Result<bool, MaudeError> {
     // HS dispatches on `viewTerm2`, which recognises the builtin free symbols
     // by complete symbol identity; every other free symbol (including a
     // user-declared one that only shares a builtin's name) is `FAppNoEq`.
@@ -239,7 +239,11 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
 }
 
 /// `all go ts`, stopping at the first subterm out of normal form.
-fn all_nf(ts: &[LNTerm], msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<bool, MaudeError> {
+fn all_nf(
+    ts: &[LNTerm],
+    msig: &MaudeSig,
+    maude: Option<&AlgebraSession>,
+) -> Result<bool, MaudeError> {
     for t in ts {
         if !go_nf(t, msig, maude)? {
             return Ok(false);
@@ -349,7 +353,7 @@ fn strule_rewrites(t: &LNTerm, rhs: &crate::subterm_rule::StRhs) -> bool {
 /// suffices when several substitutions make the rule applicable.  Without a
 /// handle an AC problem counts as no match; a backend failure is an error.
 fn strule_applicable(
-    maude: Option<&MaudeHandle>,
+    maude: Option<&AlgebraSession>,
     t: &LNTerm,
     rule: &crate::subterm_rule::CtxtStRule,
 ) -> Result<bool, MaudeError> {

@@ -15,7 +15,7 @@ use tamarin_term::function_symbols::{
     nat_one_sym, AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy,
 };
 use tamarin_term::lterm::{frees, pub_term, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
 use tamarin_term::maude_sig::{
     bp_maude_sig, dh_maude_sig, hash_maude_sig, mset_maude_sig, nat_maude_sig, pair_maude_sig,
     xor_maude_sig, MaudeSig,
@@ -209,7 +209,7 @@ fn canonical_row(columns: &[LNTerm]) -> LNTerm {
     best.unwrap()
 }
 
-fn valued_rows(h: &MaudeHandle, op: &str, ts: &[LNTerm], arms: Answers) -> Vec<LNTerm> {
+fn valued_rows(h: &AlgebraSession, op: &str, ts: &[LNTerm], arms: Answers) -> Vec<LNTerm> {
     let keys = frees(&f_app_list(ts.to_vec()));
     let mut rows: Vec<_> = arms
         .into_iter()
@@ -238,7 +238,7 @@ fn valued_rows(h: &MaudeHandle, op: &str, ts: &[LNTerm], arms: Answers) -> Vec<L
 }
 
 fn exercise(
-    h: &MaudeHandle,
+    h: &AlgebraSession,
     op: &str,
     expected: &str,
     ts: &[LNTerm],
@@ -300,7 +300,7 @@ fn exercise(
             let eqs: Vec<_> = pairs
                 .iter()
                 .map(|[pattern, subject]| {
-                    // MaudeHandle takes (subject, pattern) for match_eqs.
+                    // AlgebraSession takes (subject, pattern) for match_eqs.
                     let (l, r) = if op == "match" {
                         (subject, pattern)
                     } else {
@@ -410,7 +410,7 @@ fn public_backend_meets_generated_coverage_floor() {
     let maude_path = tamarin_test_support::configured_maude_path();
     // Generated requests are grouped by theory. Keep only the current
     // presentation's reference process alive throughout that block.
-    let mut active_oracle: Option<(&str, MaudeHandle)> = None;
+    let mut active_oracle: Option<(&str, AlgebraSession)> = None;
     let presentation = |name: &str| match name {
         "bp" => (&bp, AcSym::Mult),
         "dh" => (&dh, AcSym::Mult),
@@ -450,7 +450,7 @@ fn public_backend_meets_generated_coverage_floor() {
                 drop(active_oracle.take());
                 active_oracle = Some((
                     theory,
-                    MaudeHandle::start_with_backend(path, sig.clone(), AlgebraBackend::Maude)
+                    AlgebraSession::start_with_backend(path, sig.clone(), AlgebraBackend::Maude)
                         .unwrap(),
                 ));
             }
@@ -464,14 +464,18 @@ fn public_backend_meets_generated_coverage_floor() {
         // whose author asserts convergence, normalizes on such a table; a
         // raw session reports the table.
         let h = if theory == "markers" {
-            MaudeHandle::start_for_tamarin_theory(
+            AlgebraSession::start_for_tamarin_theory(
                 "/nonexistent",
                 sig.clone(),
                 AlgebraBackend::ProvedOnly,
                 Default::default(),
             )
         } else {
-            MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+            AlgebraSession::start_with_backend(
+                "/nonexistent",
+                sig.clone(),
+                AlgebraBackend::ProvedOnly,
+            )
         }
         .unwrap();
         let coverage = report.entry((theory, op)).or_insert_with(Coverage::default);
@@ -544,7 +548,7 @@ fn public_backend_meets_generated_coverage_floor() {
             println!("  smallest generated deferral: {op}({terms})");
             if let Some(path) = tamarin_test_support::configured_maude_path() {
                 let oracle =
-                    MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude)
+                    AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude)
                         .unwrap();
                 let expected = witness.split('\t').nth(2).unwrap();
                 exercise(

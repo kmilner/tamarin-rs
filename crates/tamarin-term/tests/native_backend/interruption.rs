@@ -36,8 +36,9 @@ fn wide_sums() -> Equal<LNTerm> {
     }
 }
 
-fn naturals() -> MaudeHandle {
-    MaudeHandle::start_with_backend(MISSING, nat_maude_sig(), AlgebraBackend::ProvedOnly).unwrap()
+fn naturals() -> AlgebraSession {
+    AlgebraSession::start_with_backend(MISSING, nat_maude_sig(), AlgebraBackend::ProvedOnly)
+        .unwrap()
 }
 
 /// Run `call` under a token that is cancelled after [`HEAD_START`], and
@@ -136,7 +137,7 @@ fn select(a: LNTerm, b: LNTerm) -> LNTerm {
 /// A theory whose one user rule matches a product of three variables before
 /// the argument that decides the match:
 /// `select(pair(v0+v1+v2, hash(r)), emap(a, b)) -> r`.
-fn selecting() -> MaudeHandle {
+fn selecting() -> AlgebraSession {
     let mut sig = mset_maude_sig()
         .merge(pair_maude_sig())
         .merge(hash_maude_sig())
@@ -149,7 +150,7 @@ fn selecting() -> MaudeHandle {
     );
     sig.st_rules
         .insert(rrule_to_ctxt_st_rule(&RRule::new(lhs, msg_var("r", 0))).unwrap());
-    MaudeHandle::start_for_tamarin_theory(
+    AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.refresh(),
         AlgebraBackend::ProvedOnly,
@@ -214,8 +215,8 @@ fn joint_product_and_quotient() -> LNTerm {
     f_app_list(vec![mult(x.clone(), y.clone()), mult(x, inv(y))])
 }
 
-fn exponents() -> MaudeHandle {
-    MaudeHandle::start_with_backend(
+fn exponents() -> AlgebraSession {
+    AlgebraSession::start_with_backend(
         MISSING,
         tamarin_term::maude_sig::dh_maude_sig(),
         AlgebraBackend::ProvedOnly,
@@ -289,7 +290,7 @@ fn a_runaway_maude_listing_stops_when_its_request_is_cancelled() {
     let sig = tamarin_term::maude_sig::dh_maude_sig()
         .merge(bp_maude_sig())
         .refresh();
-    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::Native).unwrap();
+    let h = AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::Native).unwrap();
     let [x, y, z] = ["x", "y", "z"].map(variable);
     let query = f_app_list(vec![emap(x, pmult(y, z))]);
     let (result, latency) = cancelled(|| h.variants(&query));
@@ -458,7 +459,7 @@ fn jobs_sharing_a_handle_get_the_answers_of_a_sequential_session() {
         Vec<Vec<(LVar, LNTerm)>>,
         LNTerm,
     );
-    let ask = |h: &MaudeHandle, eq: &Equal<LNTerm>| -> Result<Answer, MaudeError> {
+    let ask = |h: &AlgebraSession, eq: &Equal<LNTerm>| -> Result<Answer, MaudeError> {
         let eqs = std::slice::from_ref(eq);
         Ok((
             h.unify(eqs)?,

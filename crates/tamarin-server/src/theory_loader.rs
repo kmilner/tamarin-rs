@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tamarin_term::maude_proc::{MaudeHandle, MaudePool, SharedMaudeCaches};
+use tamarin_term::maude_proc::{AlgebraSession, MaudePool, SharedMaudeCaches};
 use tamarin_theory::close_rule::NdcCheckedCache;
 use tamarin_theory::closed_theory::{ClosedTheory, PreparedTheory};
 use tamarin_theory::constraint::solver::context::{CutStrategy, IntrRuleCache};
@@ -216,7 +216,7 @@ pub fn parse_only_document(
 pub struct ClosedTheoryLoad {
     pub theory: ClosedTheory,
     pub wf_report: WfReport,
-    pub maude: MaudeHandle,
+    pub maude: AlgebraSession,
     pub maude_pool: Option<Arc<MaudePool>>,
     pub ndc_cache: IntrRuleCache,
     pub cut: CutStrategy,
@@ -238,14 +238,14 @@ impl ClosedTheoryLoad {
 /// drops them, and nothing reaches stdout.
 struct BackendNotes {
     theory_name: String,
-    maude: MaudeHandle,
+    maude: AlgebraSession,
     quiet: bool,
     convergence_noted: std::sync::atomic::AtomicBool,
     refutation_noted: std::sync::atomic::AtomicBool,
 }
 
 impl BackendNotes {
-    fn new(opts: &TheoryLoadOptions, theory_name: &str, maude: &MaudeHandle) -> Self {
+    fn new(opts: &TheoryLoadOptions, theory_name: &str, maude: &AlgebraSession) -> Self {
         Self {
             theory_name: theory_name.to_owned(),
             maude: maude.clone(),
@@ -258,7 +258,7 @@ impl BackendNotes {
     /// Tell the user, once per theory, that a proved-only run rests on the
     /// premise that the theory's equations are convergent: the Lean
     /// certifier did not accept the session's rewrite table (see
-    /// `MaudeHandle::convergence_assumed`). The three built-in tables are
+    /// `AlgebraSession::convergence_assumed`). The three built-in tables are
     /// certified, so only theories with user equations can print it, and
     /// Maude never does: it has no certifier, and makes the assumption for
     /// every theory. Called after each stage of the check, so the line
@@ -266,7 +266,7 @@ impl BackendNotes {
     /// attempted, and once more when the load is dropped.
     ///
     /// When the Lean refuter proved the table not convergent (see
-    /// `MaudeHandle::convergence_refuted`), one warning line follows the
+    /// `AlgebraSession::convergence_refuted`), one warning line follows the
     /// note: the premise is false, for every backend.
     fn convergence(&self) {
         use std::sync::atomic::Ordering;
@@ -326,9 +326,9 @@ impl Drop for BackendNotes {
 }
 
 /// A backend failure latched by a caller without an error channel
-/// (`MaudeHandle::record_failure`) stops the load: nothing built on its
+/// (`AlgebraSession::record_failure`) stops the load: nothing built on its
 /// placeholder is published.
-fn backend_status(maude: &MaudeHandle) -> Result<(), LoadError> {
+fn backend_status(maude: &AlgebraSession) -> Result<(), LoadError> {
     maude
         .check_backend_status()
         .map_err(|e| LoadError::Other(e.to_string()))
@@ -370,7 +370,7 @@ pub fn print_equation_warnings(
             .collect(),
         None => {
             let mut warnings = equations::subterm_convergence_report(signature);
-            if let Ok(maude) = MaudeHandle::start_for_tamarin_theory(
+            if let Ok(maude) = AlgebraSession::start_for_tamarin_theory(
                 &opts.maude_path,
                 maude_sig.clone(),
                 opts.algebra_backend,
@@ -507,8 +507,8 @@ impl TranslatedTheory {
         &self,
         opts: &TheoryLoadOptions,
         caches: &Arc<SharedMaudeCaches>,
-    ) -> Result<MaudeHandle, LoadError> {
-        MaudeHandle::start_for_tamarin_theory(
+    ) -> Result<AlgebraSession, LoadError> {
+        AlgebraSession::start_for_tamarin_theory(
             &opts.maude_path,
             self.maude_sig.clone(),
             opts.algebra_backend,
@@ -565,7 +565,7 @@ fn check_derivations(
     theory: &Theory,
     report: &mut WfReport,
     opts: &TheoryLoadOptions,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     pool: Option<&Arc<MaudePool>>,
     notes: &BackendNotes,
 ) -> Result<NdcCheckedCache, LoadError> {

@@ -10,7 +10,7 @@ use crate::algebra_provenance::{Command, Origin};
 use crate::builtin::msg_var;
 use crate::function_symbols::AcSym;
 use crate::lterm::LNTerm;
-use crate::maude_proc::MaudeHandle;
+use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::mset_maude_sig;
 use crate::rewriting::Equal;
 use crate::term::f_app_ac;
@@ -29,8 +29,8 @@ fn equation(left: &[u64], right: &[u64]) -> Equal<LNTerm> {
     }
 }
 
-fn native() -> MaudeHandle {
-    MaudeHandle::start_with_backend("/nonexistent", mset_maude_sig(), AlgebraBackend::ProvedOnly)
+fn native() -> AlgebraSession {
+    AlgebraSession::start_with_backend("/nonexistent", mset_maude_sig(), AlgebraBackend::ProvedOnly)
         .unwrap()
 }
 
@@ -107,7 +107,7 @@ fn native_oracle_ac_existence_matches_small_maude_families() {
     };
     let native = native();
     let oracle =
-        MaudeHandle::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     for (query, expected) in [
         (vec![equation(&[0, 1], &[2, 3])], true),
         (vec![equation(&[0, 0], &[1, 1, 1])], true),
@@ -140,9 +140,9 @@ fn native_oracle_mixed_size_clash_is_empty_and_the_open_row_keeps_its_family() {
     };
     let sig = mset_maude_sig().merge(hash_maude_sig());
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
-    let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let row = |t| Equal {
         lhs: f_app_ac(AcSym::Union, vec![msg_var("x", 0), t]),
         rhs: side(&[2, 3]),
@@ -165,7 +165,7 @@ fn native_oracle_width_clash_and_splittable_residual_agree_with_maude() {
     };
     let native = native();
     let oracle =
-        MaudeHandle::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
+        AlgebraSession::start_with_backend(&path, mset_maude_sig(), AlgebraBackend::Maude).unwrap();
     let (x, y, v) = (msg_var("x", 0), msg_var("y", 1), msg_var("v", 2));
     let atom = crate::lterm::pub_term("a");
     let sum = |xs| f_app_ac(AcSym::Union, xs);

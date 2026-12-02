@@ -327,7 +327,7 @@ fn partial_evaluation_trace_bytes_and_style_invariance() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let init: ProtoRuleE = Rule::new(
         ProtoRuleEInfo::standard("Init"),
         vec![crate::fact::fresh_fact(fresh_var("k", 0))],
@@ -381,7 +381,7 @@ fn apply_partial_evaluation_splices_at_first_rule_item() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
 
     let zebra: ProtoRuleE = Rule::new(
         ProtoRuleEInfo::standard("Zebra"),
@@ -450,7 +450,7 @@ fn apply_partial_evaluation_no_rules_is_noop() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let mut elab: Theory = Theory::new("T", tamarin_term::maude_sig::minimal_maude_sig(false));
     elab.items = vec![text_item("only")];
     let elab_before = elab.clone();
@@ -472,7 +472,7 @@ fn loop_breakers_key_same_named_refined_rules_apart() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     let fact = |name: &'static str, arg: LNTerm| -> LNFact {
         proto_fact(Multiplicity::Linear, name, vec![arg])
     };
@@ -550,7 +550,7 @@ fn apply_partial_evaluation_orders_and_deduplicates_programmatic_metadata() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     for restrictions_only in [false, true] {
         let b: ProtoRuleE = Rule::new(
             ProtoRuleEInfo::standard("R"),

@@ -54,7 +54,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
     let mut sig = crate::maude_sig::pair_maude_sig();
     sig.enable_dh = true;
     sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig.clone()).unwrap();
+    let h = AlgebraSession::start(&path, sig.clone()).unwrap();
     let tid = LVar::new("tid", LSort::Fresh, 0);
     let ekI = LVar::new("ekI", LSort::Fresh, 0);
     let ekR = LVar::new("ekR", LSort::Fresh, 0);
@@ -129,7 +129,7 @@ fn nf_via_haskell_maude_matches_user_ac_strule() {
             .expect("subterm-RHS st rule"),
     );
     let sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig).unwrap();
+    let h = AlgebraSession::start(&path, sig).unwrap();
     let k = crate::builtin::fresh_var("k", 0);
     let na = crate::builtin::fresh_var("na", 0);
     let w = crate::builtin::msg_var("w", 0);
@@ -186,9 +186,9 @@ fn normal_form_check_uses_existence_for_ambiguous_compound_rule() {
         .insert(crate::subterm_rule::rrule_to_ctxt_st_rule(&rule).unwrap());
     let sig = sig.refresh();
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
-    let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let subject = mix(hash(pub_term("a")), hash(pub_term("b")));
     assert!(!nf_via_haskell_maude(&oracle.maude_sig(), &oracle, &subject).unwrap());
     assert!(!nf_via_haskell_maude(&native.maude_sig(), &native, &subject).unwrap());
@@ -251,7 +251,7 @@ fn cross_ac_symbol_strule_never_applies() {
             .expect("subterm-RHS st rule"),
     );
     let sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig).unwrap();
+    let h = AlgebraSession::start(&path, sig).unwrap();
     let k = crate::builtin::fresh_var("k", 0);
     let dup = crate::term::f_app_acfct(yorr, vec![k.clone(), k.clone()]);
     assert!(
@@ -354,7 +354,7 @@ fn bare_variable_strule_lhs_never_reduces_builtin_ac_or_c_terms() {
         Some(p) => p,
         None => return,
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     for s in &subjects {
         assert!(
             nf_via_haskell_maude(&sig, &h, s).unwrap(),
@@ -390,7 +390,7 @@ fn proved_only_normal_forms_agree_with_go_nf_without_asking_it() {
         .merge(xor_maude_sig())
         .refresh();
     let start = |backend| {
-        MaudeHandle::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
+        AlgebraSession::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
     };
     let (proved, native) = (
         start(AlgebraBackend::ProvedOnly),
@@ -447,7 +447,7 @@ fn proved_only_normal_forms_agree_with_go_nf_without_asking_it() {
         );
     }
     proved.check_backend_status().unwrap();
-    let go_nf_verdicts = |h: &MaudeHandle| {
+    let go_nf_verdicts = |h: &AlgebraSession| {
         h.solver_count(SolverAnswer::NormalFormStructural)
             + h.solver_count(SolverAnswer::NormalFormSentOn)
     };

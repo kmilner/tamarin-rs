@@ -69,7 +69,7 @@ pub(crate) mod imp {
     use tamarin_term::lterm::{
         fresh_term, pub_term, sort_compare, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar, NameTag,
     };
-    use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+    use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
     use tamarin_term::maude_sig::{
         asym_enc_maude_sig, hash_maude_sig, pair_maude_sig, signature_maude_sig, sym_enc_maude_sig,
         MaudeSig,
@@ -2076,8 +2076,8 @@ pub(crate) mod imp {
         cfg: Cfg,
         maude_path: String,
         sigs: Vec<SigInfo>,
-        oracle: Vec<Option<MaudeHandle>>,
-        subject: Vec<Option<MaudeHandle>>,
+        oracle: Vec<Option<AlgebraSession>>,
+        subject: Vec<Option<AlgebraSession>>,
         /// Use a protocol-theory session (`start_for_tamarin_theory`).
         theory: bool,
         /// Skip the subject backend (time Maude on a query that hangs natively).
@@ -2110,7 +2110,7 @@ pub(crate) mod imp {
         fn ensure(&mut self, si: usize) {
             if self.oracle[si].is_none() {
                 self.oracle[si] = Some(
-                    MaudeHandle::start_with_backend(
+                    AlgebraSession::start_with_backend(
                         &self.maude_path,
                         self.sigs[si].sig.clone(),
                         AlgebraBackend::Maude,
@@ -2122,10 +2122,10 @@ pub(crate) mod imp {
                 let (path, backend) = (MISSING, AlgebraBackend::ProvedOnly);
                 let sig = self.sigs[si].sig.clone();
                 self.subject[si] = Some(if self.theory {
-                    MaudeHandle::start_for_tamarin_theory(path, sig, backend, Default::default())
+                    AlgebraSession::start_for_tamarin_theory(path, sig, backend, Default::default())
                         .expect("start subject")
                 } else {
-                    MaudeHandle::start_with_backend(path, sig, backend).expect("start subject")
+                    AlgebraSession::start_with_backend(path, sig, backend).expect("start subject")
                 });
             }
         }
@@ -2137,7 +2137,7 @@ pub(crate) mod imp {
             &mut self,
             si: usize,
             q: &str,
-            f: impl FnOnce(&MaudeHandle) -> Result<T, MaudeError>,
+            f: impl FnOnce(&AlgebraSession) -> Result<T, MaudeError>,
         ) -> (Result<T, String>, u64) {
             if self.maude_only {
                 return (Err("skipped (--maude-only)".into()), 0);
@@ -2184,7 +2184,7 @@ pub(crate) mod imp {
             &mut self,
             si: usize,
             q: &str,
-            f: impl FnOnce(&MaudeHandle) -> Result<T, MaudeError>,
+            f: impl FnOnce(&AlgebraSession) -> Result<T, MaudeError>,
         ) -> (Result<T, String>, u64) {
             self.ensure(si);
             wd_set(2, q, None);
@@ -2613,7 +2613,7 @@ pub(crate) mod imp {
                     .iter()
                     .map(|e| Equal::new(e.rhs.clone(), e.lhs.clone()))
                     .collect();
-                let call = |h: &MaudeHandle| match &skolem {
+                let call = |h: &AlgebraSession| match &skolem {
                     Some(b) => h.match_eqs_skolemize_both(&flipped, b),
                     None => h.match_eqs(eqs),
                 };

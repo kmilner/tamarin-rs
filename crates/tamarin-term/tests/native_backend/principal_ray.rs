@@ -36,7 +36,7 @@ fn check_shared_ratio(width: u64, factored: bool) {
                 std::mem::swap(&mut eq.lhs, &mut eq.rhs);
             }
         }
-        let handle = MaudeHandle::start_with_backend(
+        let handle = AlgebraSession::start_with_backend(
             MISSING,
             mset_maude_sig().merge(hash_maude_sig()),
             AlgebraBackend::ProvedOnly,

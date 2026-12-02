@@ -171,7 +171,7 @@ impl ProofState {
     ) -> Result<Self, String> {
         // Under Tamarin's contract for the equations, like the load's
         // session (`theory_loader::close_theory`).
-        let maude = tamarin_term::maude_proc::MaudeHandle::start_for_tamarin_theory(
+        let maude = tamarin_term::maude_proc::AlgebraSession::start_for_tamarin_theory(
             &cfg.load.maude_path,
             (*entry.prover_maude_sig).clone(),
             cfg.load.algebra_backend,

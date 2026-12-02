@@ -47,10 +47,11 @@ fn certified_dh_xor_reduction_crosses_both_groups_and_the_checked_depth() {
     let want = pair(node(), zero_const());
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let maude =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         assert_eq!(maude.reduce(&input).unwrap(), want);
     }
-    let native = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let native =
+        AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     assert_eq!(native.reduce(&input).unwrap(), want);
     assert_eq!(native.stats().norm_count, 0);
 }
@@ -71,7 +72,7 @@ fn kind_level_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node_on_maude(
     let query = f_app_list(vec![scan(input.clone()), input.clone(), mask.clone()]);
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let maude =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         let rows = maude.variants(&query).unwrap();
         let mut seen = [false; 2];
         for row in rows {
@@ -92,7 +93,8 @@ fn kind_level_dh_xor_joint_variants_keep_the_sorted_zero_beside_a_node_on_maude(
         assert_eq!(seen, [true, true]);
         assert_eq!(maude.reduce(&mask).unwrap(), want);
     }
-    let native = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let native =
+        AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     assert_eq!(native.reduce(&mask).unwrap(), want);
     let refused = native.variants(&query);
     assert!(unsupported_variants(&refused), "{refused:?}");

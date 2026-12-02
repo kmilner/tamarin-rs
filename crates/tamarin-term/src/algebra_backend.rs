@@ -2,7 +2,7 @@
 //! README.md, "Algebra backends", describes the three and what each trusts.
 //!
 //! The backend answers the questions that reach the handle
-//! ([`crate::maude_proc::MaudeHandle`]). On Maude and native the constraint
+//! ([`crate::maude_proc::AlgebraSession`]). On Maude and native the constraint
 //! solver settles many algebra questions in trusted Rust first: the free
 //! part of a unification in the equation store, the normal-form check, and
 //! matches that need no AC or C reasoning. On proved-only it settles none of
@@ -44,7 +44,7 @@ pub enum AlgebraBackend {
 /// The backend of a run that names none (`--algebra-backend`): native in a
 /// build with `lean-unification` (a default feature), where it exists and
 /// needs no Maude, and Maude in a build without it (`--no-default-features`). A handle started by a function that starts
-/// Maude ([`crate::maude_proc::MaudeHandle::start`],
+/// Maude ([`crate::maude_proc::AlgebraSession::start`],
 /// [`crate::maude_proc::MaudePool::new`]) runs on Maude in every build.
 impl Default for AlgebraBackend {
     fn default() -> Self {
@@ -77,7 +77,7 @@ impl AlgebraBackend {
     /// Rust shortcut such as "a variable or a constant is normal" or "no
     /// term is non-normal without a reducible symbol". On proved-only every
     /// such verdict is the proved normalizer's reply compared with the term
-    /// ([`crate::maude_proc::MaudeHandle::is_normal_form`]).
+    /// ([`crate::maude_proc::AlgebraSession::is_normal_form`]).
     pub fn may_decide_normal_forms_in_rust(self) -> bool {
         self != Self::ProvedOnly
     }
@@ -88,7 +88,7 @@ impl AlgebraBackend {
     /// its split of the request into that unifier and the AC/C equations it
     /// leaves for the backend. On proved-only the handle answers the whole
     /// request, and the split is used only where it stands for that answer
-    /// ([`crate::maude_proc::MaudeHandle::certified_unify_split`]).
+    /// ([`crate::maude_proc::AlgebraSession::certified_unify_split`]).
     pub fn may_settle_unification_in_rust(self) -> bool {
         self != Self::ProvedOnly
     }
@@ -231,7 +231,7 @@ impl AlgebraBuild {
 /// What a run on native or proved-only tells the user, once per theory, when its results
 /// rest on a rewrite table the Lean certifier did not accept. The wording is
 /// stable: tests and scripts match on it. See
-/// [`crate::maude_proc::MaudeHandle::convergence_assumed`].
+/// [`crate::maude_proc::AlgebraSession::convergence_assumed`].
 pub const ASSUMED_CONVERGENT_NOTICE: &str =
     "the equational theory's convergence was not certified by the proved checker; \
      results assume the user-specified equations are convergent, \
@@ -241,7 +241,7 @@ pub const ASSUMED_CONVERGENT_NOTICE: &str =
 /// the Lean refuter proved its rewrite table not convergent: a fact about the
 /// equations that holds on every backend, Maude included. The wording is
 /// stable: tests and scripts match on it. See
-/// [`crate::maude_proc::MaudeHandle::convergence_refuted`].
+/// [`crate::maude_proc::AlgebraSession::convergence_refuted`].
 pub const REFUTED_CONVERGENCE_WARNING: &str =
     "the user-specified equations are proved not convergent modulo AC: \
      some term rewrites to two irreducible terms that differ modulo AC, \

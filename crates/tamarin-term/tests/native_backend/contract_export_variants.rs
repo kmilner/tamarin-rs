@@ -48,7 +48,8 @@ fn the_contract_export_lists_the_variants_maude_lists() {
         ),
     ];
     for (label, sig, query, members) in cases {
-        let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+        let h =
+            AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
         let family = h.variants(&query).unwrap();
         assert_eq!(family.len(), members, "{label}");
         // Maude lists the variant of the normalized query first.

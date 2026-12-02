@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 
 #[allow(dead_code)]
 pub fn corpus_root() -> PathBuf {
@@ -40,15 +40,18 @@ pub fn collect_spthy(root: &Path) -> Vec<PathBuf> {
 ///
 /// The binary comes from `tamarin_test_support::maude_path`, and a bare
 /// `maude` for the OS to look up on `$PATH` is the last resort.  An example
-/// never skips: whatever it resolved goes to `MaudeHandle::start`, and a
+/// never skips: whatever it resolved goes to `AlgebraSession::start`, and a
 /// machine with no maude stops with that error.
 #[allow(dead_code)]
-pub fn load_theory_with_maude(theory_path: &str) -> (tamarin_theory::theory::Theory, MaudeHandle) {
+pub fn load_theory_with_maude(
+    theory_path: &str,
+) -> (tamarin_theory::theory::Theory, AlgebraSession) {
     let source = std::fs::read_to_string(theory_path).expect("read theory");
     let parsed = tamarin_parser::parse_theory(&source, &[]).expect("parse theory");
     let elaborated = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
     let maude_path = tamarin_test_support::maude_path().unwrap_or_else(|| "maude".to_string());
-    let maude = MaudeHandle::start(&maude_path, elaborated.signature.clone()).expect("start maude");
+    let maude =
+        AlgebraSession::start(&maude_path, elaborated.signature.clone()).expect("start maude");
     (elaborated, maude)
 }
 

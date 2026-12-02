@@ -168,7 +168,7 @@ mod tests {
 
     fn context() -> Option<ProofContext> {
         let path = tamarin_test_support::require_maude_path()?;
-        let maude = tamarin_term::maude_proc::MaudeHandle::start(
+        let maude = tamarin_term::maude_proc::AlgebraSession::start(
             &path,
             tamarin_term::maude_sig::pair_maude_sig(),
         )

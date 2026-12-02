@@ -4,18 +4,19 @@ use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::builtin::{emap, pair};
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{bp_maude_sig, mset_maude_sig, nat_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::f_app_ac;
 use tamarin_term::vterm::var_term as v;
 
-fn native() -> MaudeHandle {
+fn native() -> AlgebraSession {
     let sig = mset_maude_sig()
         .merge(nat_maude_sig())
         .merge(bp_maude_sig())
         .merge(pair_maude_sig());
-    MaudeHandle::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly).unwrap()
+    AlgebraSession::start_with_backend("/nonexistent/maude", sig, AlgebraBackend::ProvedOnly)
+        .unwrap()
 }
 
 fn sum(args: Vec<LNTerm>) -> LNTerm {
@@ -166,7 +167,7 @@ fn first_match_agrees_with_maude_on_shared_identities_and_ambiguous_orientations
         return;
     };
     let sig = bp_maude_sig();
-    let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     let native = native();
     let [x, y, p, q] = keys();
     let i = LVar::new("i", LSort::Node, 0);

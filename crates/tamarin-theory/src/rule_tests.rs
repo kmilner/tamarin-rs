@@ -255,7 +255,7 @@ fn unify_ln_fact_eqs_tag_mismatch_no_unifiers() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = in_fact(msg_var("y", 0));
     let res = unify_ln_fact_eqs(&h, &[Equal { lhs: f1, rhs: f2 }]).unwrap();
@@ -271,7 +271,7 @@ fn unify_ln_fact_eqs_nullary_facts_yield_one_trivial_unifier() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f = crate::fact::proto_fact(crate::fact::Multiplicity::Linear, "P", vec![]);
     let res = unify_ln_fact_eqs(
         &h,
@@ -290,7 +290,7 @@ fn unify_ln_fact_eqs_two_vars() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = out_fact(msg_var("y", 0));
     let res = unify_ln_fact_eqs(&h, &[Equal { lhs: f1, rhs: f2 }]).unwrap();
@@ -304,7 +304,7 @@ fn unifiable_ln_facts_yes_no() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = out_fact(msg_var("y", 0));
     let f3 = in_fact(msg_var("y", 0));
@@ -317,7 +317,7 @@ fn unifiable_rule_ac_insts_same_shape() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let r1: RuleACInst = Rule::new(
         RuleInfo::Intr(IntrRuleACInfo::Coerce),
         vec![in_fact(msg_var("a", 0))],
@@ -338,7 +338,7 @@ fn unifiable_rule_ac_insts_different_info_no() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let r1: RuleACInst = Rule::new(
         RuleInfo::Intr(IntrRuleACInfo::Coerce),
         vec![in_fact(msg_var("a", 0))],

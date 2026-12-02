@@ -388,8 +388,8 @@ fn certify(
         intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
         same_intruder_rule_up_to_renaming,
     };
-    use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
-    let maude = MaudeHandle::start_for_tamarin_theory(
+    use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
+    let maude = AlgebraSession::start_for_tamarin_theory(
         "",
         file.signature(),
         tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly,

@@ -22,7 +22,7 @@
 use super::sources::Source;
 use crate::prove::ProveError;
 use std::sync::{Arc, OnceLock};
-use tamarin_term::maude_proc::{MaudeHandle, MaudePool, OwnedPooledMaude};
+use tamarin_term::maude_proc::{AlgebraSession, MaudePool, OwnedPooledMaude};
 use tamarin_utils::cancellation;
 
 use crate::rule::IntrRuleAC;
@@ -189,7 +189,7 @@ pub struct ProofContextShared {
 /// Minimum-viable context for the solver loop.
 #[derive(Debug, Clone)]
 pub struct ProofContext {
-    pub maude: MaudeHandle,
+    pub maude: AlgebraSession,
     /// Optional pool of additional Maude subprocesses. Parallel work leases
     /// one per task instead of serialising on `maude`'s IPC mutex, and falls
     /// back to `maude` when none is free. `None` means only `maude` exists
@@ -318,7 +318,7 @@ pub(crate) trait SourceProvider: std::fmt::Debug + Send + Sync {
         true
     }
 
-    fn materialize(&self, maude: &MaudeHandle) -> Result<SharedSources, ProveError>;
+    fn materialize(&self, maude: &AlgebraSession) -> Result<SharedSources, ProveError>;
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ pub(crate) struct FailingSourceProvider;
 
 #[cfg(test)]
 impl SourceProvider for FailingSourceProvider {
-    fn materialize(&self, _: &MaudeHandle) -> Result<SharedSources, ProveError> {
+    fn materialize(&self, _: &AlgebraSession) -> Result<SharedSources, ProveError> {
         Err(ProveError::Guarded("bad source".into()))
     }
 }
@@ -448,7 +448,7 @@ pub enum CutStrategy {
 impl ProofContext {
     /// Build a standalone context without theory macros. Use `with_options`
     /// to supply the macro environment when rules retain unexpanded E halves.
-    pub fn new(maude: MaudeHandle, rules: Vec<OpenProtoRule>) -> Self {
+    pub fn new(maude: AlgebraSession, rules: Vec<OpenProtoRule>) -> Self {
         Self::with_options(maude, rules, ProofContextOptions::default())
     }
 
@@ -472,7 +472,7 @@ impl ProofContext {
     }
 
     /// Use the assigned Maude process for this task and its nested reductions.
-    pub fn with_swapped_maude(&self, maude: MaudeHandle) -> Self {
+    pub fn with_swapped_maude(&self, maude: AlgebraSession) -> Self {
         let mut worker = self.clone();
         worker.maude = maude;
         worker.maude_pool = None;
@@ -594,7 +594,7 @@ impl ProofContext {
     /// cache once per theory before checking/permuting it.
     pub(crate) fn assemble_intruder_rules(
         sig: &tamarin_term::maude_sig::MaudeSig,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         initial: &[IntrRuleAC],
     ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
         let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(maude, sig)?;
@@ -802,7 +802,7 @@ impl ProofContext {
 
     /// Build a context with explicit theory-wide options.
     pub fn with_options(
-        maude: MaudeHandle,
+        maude: AlgebraSession,
         rules: Vec<OpenProtoRule>,
         options: ProofContextOptions,
     ) -> Self {
@@ -814,7 +814,7 @@ impl ProofContext {
     /// variant preparation. Frontends use this form so a broken transport
     /// cannot be mistaken for a rule with no variants.
     pub fn try_with_options(
-        maude: MaudeHandle,
+        maude: AlgebraSession,
         rules: Vec<OpenProtoRule>,
         options: ProofContextOptions,
     ) -> Result<Self, crate::tools::rule_variants::VariantsError> {
@@ -970,7 +970,7 @@ impl ProofContext {
 /// variants just to copy that one field back.
 pub(crate) fn annotate_loop_breakers(
     rules: &mut [&mut OpenProtoRule],
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
 ) -> Result<(), tamarin_term::maude_proc::MaudeError> {
     use crate::rule::PremIdx;
 
@@ -1177,7 +1177,7 @@ pub(crate) fn annotate_loop_breakers(
 /// rules they hand the pass, and in what order.
 pub fn annotate_theory_loop_breakers(
     theory: &mut crate::theory::Theory,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
 ) -> Result<(), tamarin_term::maude_proc::MaudeError> {
     use crate::theory::TheoryItem;
     let mut rules: Vec<&mut OpenProtoRule> = theory

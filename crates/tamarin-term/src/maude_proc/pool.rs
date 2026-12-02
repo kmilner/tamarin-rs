@@ -6,7 +6,7 @@ use super::*;
 // ---------------------------------------------------------------------------
 // MaudePool — a pool of independent Maude subprocesses.
 //
-// The single shared `MaudeHandle` serialises every query on an internal
+// The single shared `AlgebraSession` serialises every query on an internal
 // `Mutex<MaudeProcessInner>`.  Under rayon parallelism (rule-variant
 // closure, saturate refinement) every worker contends on that mutex,
 // capping speedup at the point where one Maude subprocess is fully busy
@@ -24,7 +24,7 @@ struct PoolState {
     /// Idle members available for immediate `pop`.  Released handles are
     /// pushed back here and reused LIFO, concentrating queries onto the
     /// warm (already-spawned) members.
-    free: Vec<MaudeHandle>,
+    free: Vec<AlgebraSession>,
     /// Number of members brought into existence so far (in `free` plus the
     /// ones currently borrowed).  Bounded by `size`; grown lazily by
     /// `acquire`/`try_acquire` when no idle member is available.
@@ -35,7 +35,7 @@ impl PoolState {
     /// Pop the most recently returned member. One that exited while idle, or
     /// whose last borrower lost it, restarts on its next exchange.
     /// A native or proved-only member has no process and is always ready.
-    fn pop(&mut self) -> Option<MaudeHandle> {
+    fn pop(&mut self) -> Option<AlgebraSession> {
         let handle = self.free.pop()?;
         if handle.backend.uses_maude() {
             let mut child = handle
@@ -136,7 +136,7 @@ impl MaudePool {
         backend: AlgebraBackend,
     ) -> Result<Self, MaudeError> {
         assert!(n >= 1, "MaudePool::new requires n >= 1");
-        let first = MaudeHandle::start_with_backend_and_caches(
+        let first = AlgebraSession::start_with_backend_and_caches(
             path,
             sig.clone(),
             backend,
@@ -223,7 +223,7 @@ impl MaudePool {
     /// Start the member whose slot the caller just reserved in `spawned`.
     /// If startup fails or panics, the slot is released and a blocked
     /// `acquire` is woken so it can use it.
-    fn spawn_reserved(&self) -> Result<MaudeHandle, MaudeError> {
+    fn spawn_reserved(&self) -> Result<AlgebraSession, MaudeError> {
         struct Reserved<'a>(&'a MaudePool);
         impl Drop for Reserved<'_> {
             fn drop(&mut self) {
@@ -237,7 +237,7 @@ impl MaudePool {
             }
         }
         let reserved = Reserved(self);
-        match MaudeHandle::start_with_backend_and_caches(
+        match AlgebraSession::start_with_backend_and_caches(
             &self.path,
             self.sig.clone(),
             self.backend,
@@ -347,13 +347,13 @@ pub type OwnedPooledMaude = MaudeLease<Arc<MaudePool>>;
 #[must_use = "dropping the lease returns the process to the pool"]
 pub struct MaudeLease<P: Deref<Target = MaudePool>> {
     pool: P,
-    inner: Option<MaudeHandle>,
+    inner: Option<AlgebraSession>,
 }
 
 impl<P: Deref<Target = MaudePool>> MaudeLease<P> {
     /// The leased handle, as `Deref` also returns. A clone of it must not
     /// outlive the lease: the process goes back to the pool on drop.
-    pub fn handle(&self) -> &MaudeHandle {
+    pub fn handle(&self) -> &AlgebraSession {
         self.inner
             .as_ref()
             .expect("lease holds its handle until drop")
@@ -361,8 +361,8 @@ impl<P: Deref<Target = MaudePool>> MaudeLease<P> {
 }
 
 impl<P: Deref<Target = MaudePool>> Deref for MaudeLease<P> {
-    type Target = MaudeHandle;
-    fn deref(&self) -> &MaudeHandle {
+    type Target = AlgebraSession;
+    fn deref(&self) -> &AlgebraSession {
         self.handle()
     }
 }

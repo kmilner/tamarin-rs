@@ -21,7 +21,7 @@ use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::builtin::inv;
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{dh_maude_sig, mset_maude_sig, xor_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, f_app_list, Term};
@@ -57,11 +57,11 @@ fn main() {
         other => panic!("unknown signature {other}"),
     };
     let handle = if args[1] == "native" {
-        MaudeHandle::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig, AlgebraBackend::ProvedOnly)
             .expect("proved-only handle")
     } else {
         let path = tamarin_test_support::maude_path().unwrap_or_else(|| "maude".into());
-        MaudeHandle::start(&path, sig).expect("Maude handle")
+        AlgebraSession::start(&path, sig).expect("Maude handle")
     };
     let warm = [Equal {
         lhs: product(&sym, "WA*WB"),

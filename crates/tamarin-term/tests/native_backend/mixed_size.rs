@@ -5,8 +5,8 @@ use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::vterm::var_term;
 
-fn handle() -> MaudeHandle {
-    MaudeHandle::start_with_backend(
+fn handle() -> AlgebraSession {
+    AlgebraSession::start_with_backend(
         MISSING,
         mset_maude_sig().merge(hash_maude_sig()),
         AlgebraBackend::ProvedOnly,

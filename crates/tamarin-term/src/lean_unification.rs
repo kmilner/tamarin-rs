@@ -36,7 +36,7 @@ use crate::term::Term;
 
 /// Entry points that only tests call: the unifier, the matcher and the
 /// reducer without a session. They are not a supported API; a session
-/// answers through `MaudeHandle`.
+/// answers through `AlgebraSession`.
 #[doc(hidden)]
 pub mod test_support {
     use std::sync::Arc;

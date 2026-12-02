@@ -251,7 +251,7 @@ not proved:
     of the equations it leaves (the family native lists for them, else the
     handle's answer to them) only where their compositions are that family
     or the unify check accepts them
-    (`MaudeHandle::certified_unify_split`), and the proved family whole
+    (`AlgebraSession::certified_unify_split`), and the proved family whole
     otherwise, also where the proposal fails or the request has such a
     natural-number sum. What stays trusted there is the reading of that
     pair as its composition (`composeVFresh`, as the store reads it on
@@ -278,7 +278,7 @@ not proved:
     (`AlgebraBackend::may_decide_normal_forms_in_rust`) every verdict of
     either check, for a variable, a constant or a signature without
     reducible symbols too, is the proved normalizer's reply on the term
-    compared with the term (`MaudeHandle::is_normal_form`): on a certified
+    compared with the term (`AlgebraSession::is_normal_form`): on a certified
     table the reply is the unique normal form, so the comparison decides;
     on any other table it is an irreducible reduct, so an equal reply
     proves the term normal and a different one refutes it, since a
@@ -449,7 +449,7 @@ not proved:
   warning, not a verdict.
 
 So on proved-only, every algebra question that reaches the backend
-(`MaudeHandle`) is answered by a contract export of tamarin-algebra, or
+(`AlgebraSession`) is answered by a contract export of tamarin-algebra, or
 with a family that a contract export has certified, and the constraint
 solver's unifications, normal-form verdicts and matches all reach it. Each
 answer is read through the trusted encoders and decoders above. A table the
