@@ -14,9 +14,6 @@
 //! reuses this factorer when removing common AC children exposes free
 //! equations.
 //!
-//! The standalone non-AC helper `unify_lterm_no_ac` returns `NeedsAC` at the
-//! first equation it would delay.
-//!
 //! Matching (`solve_match_lterm`) reports `NeedsAc` for the caller to send
 //! to Maude.
 
@@ -33,39 +30,12 @@ use crate::vterm::Lit;
 #[derive(Debug)]
 pub enum UnifyError {
     NoUnifier,
-    /// The native matcher met an AC/C problem (HS `ACProblem`), or the
-    /// standalone non-AC unifier met an equation it would delay.
+    /// The native matcher met an AC/C problem (HS `ACProblem`).
     NeedsAC,
-}
-
-/// `unifyLTermNoAC` — non-AC unification. Returns a single most-general
-/// unifier or `Err(UnifyError::NoUnifier)` / `Err(UnifyError::NeedsAC)`,
-/// the latter at the first AC, C or natural-number equation that
-/// `unify_lterm_factored` would delay.
-///
-/// Two LVars with incomparable sorts yield `Err(UnifyError::NoUnifier)`;
-/// when one sort is broader it becomes the elimination key. No witnesses
-/// are minted (cf. HS `unifyRaw`).
-pub fn unify_lterm_no_ac<C, F>(
-    sort_of_const: &F,
-    eqs: Vec<Equal<LTerm<C>>>,
-) -> Result<Subst<C, LVar>, UnifyError>
-where
-    C: Ord + Clone,
-    F: Fn(&C) -> LSort,
-{
-    let mut acc: BTreeMap<LVar, LTerm<C>> = BTreeMap::new();
-    for Equal { lhs, rhs } in eqs {
-        unify_raw(sort_of_const, &mut acc, None, lhs, rhs)?;
-    }
-    Ok(Subst::from_map(acc))
 }
 
 /// Haskell's `unifyRaw` (Unification.hs): solve the non-AC fragment into
 /// `acc` and delay each AC/C/nat pair to `delayed` (HS `tell [Equal l r]`).
-/// Without a `delayed` sink (`unify_lterm_no_ac`) such a pair is
-/// `NeedsAC`, as HS `unifyLTermFactoredNoAC`'s
-/// `error "No AC unification, but AC symbol found."`.
 ///
 /// Var-var orientation is Haskell-faithful (Unification.hs):
 ///   same-sort   → if vl < vr then elim vr l else elim vl r  (LARGER-idx
@@ -79,7 +49,7 @@ where
 fn unify_raw<C, F>(
     sort_of_const: &F,
     acc: &mut BTreeMap<LVar, LTerm<C>>,
-    mut delayed: Option<&mut Vec<Equal<LTerm<C>>>>,
+    delayed: &mut Vec<Equal<LTerm<C>>>,
     lhs: LTerm<C>,
     rhs: LTerm<C>,
 ) -> Result<(), UnifyError>
@@ -132,13 +102,13 @@ where
             if lf == rf && la.len() == ra.len() =>
         {
             for (a, b) in la.iter().cloned().zip(ra.iter().cloned()) {
-                unify_raw(sort_of_const, acc, delayed.as_deref_mut(), a, b)?;
+                unify_raw(sort_of_const, acc, delayed, a, b)?;
             }
             Ok(())
         }
         (Term::App(FunSym::List, la), Term::App(FunSym::List, ra)) if la.len() == ra.len() => {
             for (a, b) in la.iter().cloned().zip(ra.iter().cloned()) {
-                unify_raw(sort_of_const, acc, delayed.as_deref_mut(), a, b)?;
+                unify_raw(sort_of_const, acc, delayed, a, b)?;
             }
             Ok(())
         }
@@ -193,17 +163,12 @@ where
 }
 
 fn delay<C>(
-    delayed: Option<&mut Vec<Equal<LTerm<C>>>>,
+    delayed: &mut Vec<Equal<LTerm<C>>>,
     lhs: LTerm<C>,
     rhs: LTerm<C>,
 ) -> Result<(), UnifyError> {
-    match delayed {
-        Some(delayed) => {
-            delayed.push(Equal { lhs, rhs });
-            Ok(())
-        }
-        None => Err(UnifyError::NeedsAC),
-    }
+    delayed.push(Equal { lhs, rhs });
+    Ok(())
 }
 
 /// `unifyLTermFactored` port (Unification.hs).  Returns the
@@ -222,7 +187,7 @@ where
     let mut acc: BTreeMap<LVar, LTerm<C>> = BTreeMap::new();
     let mut delayed: Vec<Equal<LTerm<C>>> = Vec::new();
     for Equal { lhs, rhs } in eqs {
-        unify_raw(sort_of_const, &mut acc, Some(&mut delayed), lhs, rhs).ok()?;
+        unify_raw(sort_of_const, &mut acc, &mut delayed, lhs, rhs).ok()?;
     }
     let subst = Subst::from_map(acc);
     // Apply the freshly-built subst to the delayed residuals so the backend

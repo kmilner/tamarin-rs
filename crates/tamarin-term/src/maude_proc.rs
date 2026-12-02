@@ -2454,14 +2454,6 @@ impl MaudeHandle {
         self.reference.search_work = work;
     }
 
-    /// Stop one call of the variant certificate checker after `work` search
-    /// steps (zero for no bound), as [`VARIANT_CHECK_SEARCH`] does for a
-    /// whole process.
-    #[cfg(feature = "lean-unification")]
-    pub fn set_variant_check_search(&mut self, work: u64) {
-        self.reference.variant_check_search = work;
-    }
-
     /// What `EquationStore::remove_permutations` kept for `key` earlier in
     /// this session.
     pub fn remembered_permutations(

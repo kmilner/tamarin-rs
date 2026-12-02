@@ -146,14 +146,3 @@ pub fn run_binary(extra: &[&str], inputs: &[&Path]) -> (i32, String, String) {
         String::from_utf8(out.stderr).expect("utf-8 stderr"),
     )
 }
-
-/// Write `theory` to `<temp>/<dir>/<stem>.spthy` and run [`run_binary`] on it.
-/// Each suite passes its own `dir` so concurrent suites cannot collide on a
-/// shared stem.
-pub fn run_raw(dir: &str, stem: &str, theory: &str, extra: &[&str]) -> (i32, String, String) {
-    let dir = std::env::temp_dir().join(dir);
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    let path = dir.join(format!("{stem}.spthy"));
-    std::fs::write(&path, theory).expect("write theory");
-    run_binary(extra, &[&path])
-}

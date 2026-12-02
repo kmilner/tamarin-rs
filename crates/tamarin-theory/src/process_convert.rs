@@ -279,19 +279,9 @@ fn strip_pat_match(t: &p::Term, match_vars: &mut BTreeSet<SapicLVar>) -> p::Term
 /// Convert a parser process into a `PlainProcess`. Nodes start with an empty
 /// [`ProcessParsedAnnotation`] except that `(P) @ location` sets the root
 /// node's location. Names/back-substitution are filled in by later passes
-/// (`propagate_names`, `rename_unique`).
-pub fn convert_process(proc: &p::Process, sig: &MaudeSig) -> Result<PlainProcess, ConvertError> {
-    convert_process_with(proc, sig, &mut |_, _, _| {
-        Err(ConvertError::new(
-            "process calls require convert_process_with_defs",
-        ))
-    })
-}
-
-/// Shared recursive parser-process conversion. Process-call policy is the
-/// only part that depends on the surrounding definition environment, so it is
-/// supplied by the caller rather than duplicating this complete tree walk in
-/// `process_inline`.
+/// (`propagate_names`, `rename_unique`). Process-call policy is the only part
+/// that depends on the surrounding definition environment, so it is supplied
+/// by the caller (`process_inline`).
 pub(crate) fn convert_process_with<F>(
     proc: &p::Process,
     sig: &MaudeSig,
