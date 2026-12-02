@@ -425,7 +425,7 @@ pub fn free_to_fresh_raw<C: Ord + Clone>(s: crate::subst::Subst<C, LVar>) -> LSu
 /// the full 4-stage pipeline in [`compose_vfresh_general`].
 ///
 /// Every locally-solved `unify` runs `flattenUnif` as `[∅ composeVFresh m]`
-/// (maude_proc.rs local fast paths), so `s1_0` is empty by construction there;
+/// (algebra_session.rs local fast paths), so `s1_0` is empty by construction there;
 /// the AC-arm and rule-variant call sites pass a non-empty `s1_0` and take the
 /// general path unchanged.
 pub fn compose_vfresh<C>(

@@ -29,8 +29,8 @@ use tamarin_utils::fresh::{after_index, FastFreshState};
 
 use std::cmp::Ordering;
 
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::lterm::{sort_compare, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::subst::Subst;
 use tamarin_term::subst_vfresh::SubstVFresh;
 use tamarin_term::term::Term;
@@ -236,14 +236,14 @@ impl EquationStore {
     /// where the two premise variables are interchangeable.
     pub fn remove_permutations(
         mut self,
-        algebra: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::algebra_session::AlgebraSession,
         split_id: SplitId,
         v1: &LVar,
         v2: &LVar,
     ) -> Result<Self, AddEqsError> {
         // `filter (not . isPerm s)`, propagating a Maude failure.
         fn drop_perms_of(
-            algebra: &tamarin_term::maude_proc::AlgebraSession,
+            algebra: &tamarin_term::algebra_session::AlgebraSession,
             lhs: &PermLhs<'_>,
             candidates: Vec<PermCandidate>,
         ) -> Result<Vec<PermCandidate>, AddEqsError> {
@@ -320,7 +320,7 @@ impl EquationStore {
     /// when the unifier is not unique.
     pub fn add_eqs(
         &mut self,
-        algebra: &tamarin_term::maude_proc::AlgebraSession,
+        algebra: &tamarin_term::algebra_session::AlgebraSession,
         eqs: &[tamarin_term::rewriting::Equal<LNTerm>],
     ) -> Result<Option<SplitId>, AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -350,7 +350,7 @@ impl EquationStore {
                 Some(split) => (Some((split.free, split.residual)), Some(split.unifiers)),
                 None => (None, None),
             }
-        } else if tamarin_term::maude_proc::has_kind_sum(&algebra.maude_sig(), &eqs) {
+        } else if tamarin_term::algebra_session::has_kind_sum(&algebra.maude_sig(), &eqs) {
             // An open natural sum the free unifier cannot sort goes to the
             // backend whole, as the backend's own factoring sends it.
             (Some((tamarin_term::subst::Subst::empty(), eqs)), None)
@@ -981,7 +981,7 @@ impl PermCandidate {
 /// msg variables (with and without the swap).  Everything that depends on
 /// `s1` alone comes from `lhs`.
 fn is_perm_subst(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     lhs: &PermLhs<'_>,
     candidate: &PermCandidate,
 ) -> Result<bool, AddEqsError> {
@@ -1264,7 +1264,7 @@ fn subst_fixing<'a>(images: impl Iterator<Item = &'a LNTerm>) -> LNSubst {
 /// `renamed2` matches the given `subst1''` — plain or `permute`d — as one
 /// joint AC matching problem with a nonempty matcher set.
 fn equal_subst_up_to_renaming(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     subst1_fixed: &[(LVar, LNTerm)],
     renamed2: &[LNTerm],
 ) -> Result<bool, AddEqsError> {
@@ -1304,7 +1304,7 @@ fn equal_subst_up_to_renaming(
 }
 
 /// A backend failure inside `remove_permutations`, named as such.
-fn remove_permutations_error(error: tamarin_term::maude_proc::AlgebraError) -> AddEqsError {
+fn remove_permutations_error(error: tamarin_term::algebra_session::AlgebraError) -> AddEqsError {
     match AddEqsError::from(error) {
         AddEqsError::Maude(message) => {
             AddEqsError::Maude(format!("remove_permutations: {message}"))

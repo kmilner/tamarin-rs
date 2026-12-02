@@ -13,16 +13,16 @@ use tamarin_test_support::require_maude_path;
 /// set but points at nothing.  A maude that resolves but does not start is
 /// the same misconfiguration.  That case panics.  It does not skip every test
 /// in this file.
-fn maude() -> Option<tamarin_term::maude_proc::AlgebraSession> {
+fn maude() -> Option<tamarin_term::algebra_session::AlgebraSession> {
     maude_with_sig(pair_maude_sig())
 }
 
 fn maude_with_sig(
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> Option<tamarin_term::maude_proc::AlgebraSession> {
+) -> Option<tamarin_term::algebra_session::AlgebraSession> {
     let path = require_maude_path()?;
     Some(
-        tamarin_term::maude_proc::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
+        tamarin_term::algebra_session::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  test here would otherwise skip silently"
@@ -1727,10 +1727,10 @@ fn empty_rule_variant_disjunction_is_contradictory() {
 #[test]
 fn restriction_guard_nested_ac_keeps_rigid_system_variables_and_time() {
     use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::AlgebraSession;
     use tamarin_term::builtin::hash;
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::lterm::{pub_term, LSort, LVar};
-    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::maude_sig::{hash_maude_sig, mset_maude_sig};
     use tamarin_term::term::f_app_ac;
     use tamarin_term::vterm::var_term;

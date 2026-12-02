@@ -1,11 +1,11 @@
 //! Value and substitution checks for finite variant narrowing.
 use super::{canonical_small_ac_answers, valued_variant_rows};
 use crate::algebra_backend::AlgebraBackend;
+use crate::algebra_session::AlgebraSession;
 use crate::builtin::msg_var;
 use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
 use crate::lean_unification::Substitutions;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::{hash_maude_sig, MaudeSig};
 use crate::rewriting::RRule;
 use crate::subterm_rule::rrule_to_ctxt_st_rule;
@@ -225,7 +225,7 @@ fn native_oracle_finite_ac_variants_need_the_coherence_extension() {
         assert_eq!(expected.len(), count);
         let stopped = start(&sig).variants(&f_app_list(slots.to_vec()));
         assert!(
-            crate::maude_proc::unsupported_variants(&stopped),
+            crate::algebra_session::unsupported_variants(&stopped),
             "{}: {stopped:?}",
             slots[0]
         );

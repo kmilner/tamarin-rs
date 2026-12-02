@@ -18,10 +18,10 @@
 use std::time::Instant;
 
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::builtin::inv;
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{dh_maude_sig, mset_maude_sig, xor_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, f_app_list, Term};

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::builtin::{
     bp_rules, dh_neutral, emap, exp, fresh_var, fst, hash, inv, msg_var, one_const, pair, pmult,
     pub_var, snd, zero_const,
@@ -15,7 +16,6 @@ use tamarin_term::function_symbols::{
     nat_one_sym, AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy,
 };
 use tamarin_term::lterm::{frees, pub_term, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::maude_sig::{
     bp_maude_sig, dh_maude_sig, hash_maude_sig, mset_maude_sig, nat_maude_sig, pair_maude_sig,
     xor_maude_sig, MaudeSig,
@@ -487,7 +487,7 @@ fn public_backend_meets_generated_coverage_floor() {
             let stopped = exercise(&h, op, check, &ts);
             assert!(
                 matches!(&stopped, Err(AlgebraError::NativeFailure { reason, .. })
-                    if reason.starts_with(tamarin_term::maude_proc::VARIANTS_UNSUPPORTED)
+                    if reason.starts_with(tamarin_term::algebra_session::VARIANTS_UNSUPPORTED)
                         && reason.contains("the equations are not AC-coherent")),
                 "{line}: {stopped:?}"
             );

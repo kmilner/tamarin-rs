@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tamarin_term::maude_proc::{AlgebraSession, MaudePool, SessionCaches};
+use tamarin_term::algebra_session::{AlgebraSession, MaudePool, SessionCaches};
 use tamarin_theory::close_rule::NdcCheckedCache;
 use tamarin_theory::closed_theory::{ClosedTheory, PreparedTheory};
 use tamarin_theory::constraint::solver::context::{CutStrategy, IntrRuleCache};
@@ -353,7 +353,9 @@ pub fn print_equation_warnings(
     error: &str,
 ) {
     use tamarin_theory::wellformedness::equations;
-    if opts.algebra_backend.uses_maude() || !tamarin_term::maude_proc::is_variant_failure(error) {
+    if opts.algebra_backend.uses_maude()
+        || !tamarin_term::algebra_session::is_variant_failure(error)
+    {
         return;
     }
     let warnings: Vec<_> = match report {
@@ -517,8 +519,8 @@ impl TranslatedTheory {
         .map_err(|e| {
             let refused = matches!(
                 &e,
-                tamarin_term::maude_proc::AlgebraError::Other(reason)
-                    if reason == tamarin_term::maude_proc::NAMED_EQUATIONS_ON_MAUDE
+                tamarin_term::algebra_session::AlgebraError::Other(reason)
+                    if reason == tamarin_term::algebra_session::NAMED_EQUATIONS_ON_MAUDE
             );
             if opts.algebra_backend.uses_maude() && !refused {
                 LoadError::Other(format!("failed to start maude at {:?}", opts.maude_path))

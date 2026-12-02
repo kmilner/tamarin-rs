@@ -27,10 +27,10 @@ fn session_table(sig: &MaudeSig) -> ReductionTable {
 #[test]
 fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraSession;
     use crate::builtin::{fst, pair, pk, sdec, senc, sign, true_const, verify};
     use crate::lean_unification::test_support::reduction_for_convergent_theory;
     use crate::lterm::pub_term;
-    use crate::maude_proc::AlgebraSession;
 
     let sig = dh_with_destructors();
     let message = pub_term("message");
@@ -82,10 +82,10 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
 #[test]
 fn native_oracle_declared_ac_group_composes_with_builtin_groups() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraSession;
     use crate::builtin::{emap, pmult};
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, Privacy};
     use crate::lterm::pub_term;
-    use crate::maude_proc::AlgebraSession;
     use crate::subterm_rule::{CtxtStRule, StRhs};
     use crate::term::f_app_ac;
 
@@ -139,9 +139,9 @@ fn native_oracle_declared_ac_group_composes_with_builtin_groups() {
 #[test]
 fn native_oracle_ac_unit_reduces_only_with_a_message_partner() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraSession;
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::lterm::{pub_term, Name, NameTag};
-    use crate::maude_proc::AlgebraSession;
     use crate::rewriting::RRule;
     use crate::subterm_rule::rrule_to_ctxt_st_rule;
     use crate::term::{f_app_ac, f_app_no_eq, Term};
@@ -202,10 +202,10 @@ fn native_oracle_ac_unit_reduces_only_with_a_message_partner() {
 #[test]
 fn native_oracle_constructor_results_rebuild_the_open_capture() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraSession;
     use crate::builtin::union;
     use crate::function_symbols::{Constructability, FunSym, NoEqSym, Privacy};
     use crate::lterm::{pub_term, LSort, LVar, Name, NameTag};
-    use crate::maude_proc::AlgebraSession;
     use crate::maude_sig::mset_maude_sig;
     use crate::rewriting::RRule;
     use crate::subst::apply_vterm;
@@ -304,10 +304,10 @@ fn native_oracle_constructor_results_rebuild_the_open_capture() {
 #[test]
 fn native_oracle_defined_patterns_and_results_join_on_specialization() {
     use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_session::AlgebraSession;
     use crate::builtin::union;
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::lterm::{pub_term, LSort, LVar, Name, NameTag};
-    use crate::maude_proc::AlgebraSession;
     use crate::maude_sig::mset_maude_sig;
     use crate::rewriting::RRule;
     use crate::subst::apply_vterm;

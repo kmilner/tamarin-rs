@@ -218,10 +218,10 @@ type NfMemo = tamarin_utils::FastMap<tamarin_term::lterm::LNTerm, bool>;
 /// Maude match per Ac-/C-headed st-rule LHS.
 fn nf_memoized(
     msig: &tamarin_term::maude_sig::MaudeSig,
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     if let Some(&hit) = memo.get(t) {
         return Ok(hit);
     }
@@ -243,12 +243,12 @@ fn nf_memoized(
 /// `WithMaude` reader, and the handle is what lets `struleApplicable`
 /// AC-match the user-`[AC]` cancellation equations (`xorr(x, x) = zeroo`).
 fn any_non_nf(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     msig: &tamarin_term::maude_sig::MaudeSig,
     irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::term::Term;
     match t {
         // Constants and bare variables are always in normal form (`go_nf`
@@ -1613,7 +1613,7 @@ pub fn maybe_non_normal_terms_nodes(
 /// probes every candidate against that same snapshot). The predicate does
 /// not advance the fresh counter.
 pub struct SubstNfChecker {
-    algebra: tamarin_term::maude_proc::AlgebraSession,
+    algebra: tamarin_term::algebra_session::AlgebraSession,
     /// O(1) `Arc` snapshot of `sys.nodes`, pinned at construction.
     /// `System.nodes` is `Arc`-COW (mutations go through `Arc::make_mut`
     /// or wholesale replacement), so this snapshot cannot change under
@@ -1645,7 +1645,7 @@ pub struct SubstNfChecker {
 }
 
 impl SubstNfChecker {
-    pub fn new(algebra: &tamarin_term::maude_proc::AlgebraSession, sys: &System) -> Self {
+    pub fn new(algebra: &tamarin_term::algebra_session::AlgebraSession, sys: &System) -> Self {
         SubstNfChecker {
             algebra: algebra.clone(),
             nodes: sys.nodes.clone(),
@@ -1660,7 +1660,7 @@ impl SubstNfChecker {
         &self,
         fsubst: &crate::tools::equation_store::LNSubst,
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
-    ) -> Result<bool, tamarin_term::maude_proc::AlgebraError> {
+    ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
         use tamarin_term::subst::apply_vterm;
         use tamarin_term::vterm::vars_vterm;
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node

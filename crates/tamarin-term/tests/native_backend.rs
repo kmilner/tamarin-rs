@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession, MaudePool, SessionCaches};
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession, MaudePool, SessionCaches};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
@@ -28,7 +28,7 @@ fn variable(name: &str) -> LNTerm {
 /// Whether `result` is the error that stops a native or proved-only session
 /// when no in-process route lists the variants of a request.
 fn unsupported_variants<T: std::fmt::Debug>(result: &Result<T, AlgebraError>) -> bool {
-    use tamarin_term::maude_proc::VARIANTS_UNSUPPORTED;
+    use tamarin_term::algebra_session::VARIANTS_UNSUPPORTED;
     matches!(result, Err(AlgebraError::NativeFailure { reason, .. })
         if reason.starts_with(VARIANTS_UNSUPPORTED) && reason.contains("--algebra-backend=maude"))
 }
@@ -2176,7 +2176,7 @@ fn fresh_xor_variants_share_a_fresh_witness_and_require_the_exact_live_rules() {
                 matches!(
                     reduced,
                     Err(AlgebraError::UnsupportedOperation(
-                        tamarin_term::maude_proc::UNCERTIFIED_TABLE
+                        tamarin_term::algebra_session::UNCERTIFIED_TABLE
                     ))
                 ),
                 "{reduced:?}"

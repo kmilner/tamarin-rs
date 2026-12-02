@@ -17,9 +17,9 @@
 //! no `iequality` rule, the closed-rhs and conclusion-frees filters always
 //! apply, and minimisation always uses subset subsumption.
 
+use tamarin_term::algebra_session::AlgebraError;
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::AlgebraError;
 use tamarin_term::vterm::var_term;
 use tamarin_utils::fresh::{after_index, FastFreshState};
 
@@ -290,7 +290,7 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 /// generated separately by the narrowing-based [`destruction_rules_no_eq`]
 /// / [`destruction_rules_ac`].
 pub fn subterm_constructor_rules(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     sig: &tamarin_term::maude_sig::MaudeSig,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let mut out = construction_rules(&sig.user_defined_st_fun_syms());
@@ -420,7 +420,7 @@ fn private_constructor_rules(
 /// Every generator feeding this pass emits rules with one conclusion, which
 /// HS's `head co` in `equalSubsetRuleUpToRenaming` needs.
 fn minimize_intruder_rules(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     rules: Vec<IntrRuleAC>,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     debug_assert!(rules.iter().all(|r| !r.conclusions.is_empty()));
@@ -488,7 +488,7 @@ fn minimize_intruder_rules(
 /// time, not time to the answer.
 #[allow(clippy::type_complexity)]
 fn pair_tests_ahead(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     rules: &std::sync::Arc<Vec<IntrRuleAC>>,
 ) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, AlgebraError> {
     use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope};
@@ -851,7 +851,7 @@ pub fn is_private_function(t: &LNTerm) -> bool {
 /// (the built-in destructor names are skipped), narrowed and decomposed
 /// into concrete destructor rules.
 pub fn destruction_rules_ac(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::AcFctFunSig,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::{AcSym, Privacy};
@@ -968,7 +968,7 @@ fn decompose_not_subterm(f: FunSym, rules: &[IntrRuleAC]) -> Vec<IntrRuleAC> {
 /// KU premises carry `x_0 .. x_{k-2}`, and the conclusion applies `f` to
 /// the REVERSED variable list `f(x_{k-1}, .., x_0)`.
 pub fn destruction_rules_no_eq(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::NoEqFunSig,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::Privacy;
@@ -1034,7 +1034,7 @@ pub fn destruction_rules_no_eq(
 /// not); only rules failing that pattern reach the built-in-suffix
 /// passthrough and the subterm=False error clause.
 fn max_applications(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     mut ir: IntrRuleAC,
 ) -> Result<IntrRuleAC, AlgebraError> {
     use tamarin_term::lterm::contains_only_no_eq;
@@ -1146,7 +1146,7 @@ fn max_applications(
 /// Every HS caller passes `applyFilters = True`, so the filters always apply
 /// here.
 pub fn variants_intruder(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // HS hardcodes `minimizeVariants = id` for every call except the BP
@@ -1174,7 +1174,7 @@ pub fn variants_intruder(
 /// exactly; the BP `emap` destructor passes `nub . map canonize` via
 /// [`bp_variants_intruder`].
 fn variants_intruder_with(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
@@ -1192,7 +1192,7 @@ type MinimizeVariants = dyn Fn(
 /// [`screen_intruder_variants`]: the variant substitution applied to `ru`
 /// and every term normalized by `algebra`.
 fn intruder_variant_candidates(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
@@ -1357,7 +1357,7 @@ fn screen_intruder_variants(
 /// HS `variantsIntruder`'s `go [] $ reverse $ ...`: drop each rule that is
 /// equal up to renaming to a peer.
 fn dedup_intruder_variants(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     mut produced: Vec<IntrRuleAC>,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // `go [] $ reverse $ ...` — HS walks the reversed-produced list and
@@ -1442,7 +1442,7 @@ fn intr_mk_empty(_: LNFact) -> Vec<LNFact> {
 /// ([`crate::intruder_variants::mk_dh_intruder_variants`]); this generator
 /// serves the `variants` command, which regenerates that file.
 pub fn dh_intruder_rules(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (constrs, [exp_destr, inv_destr]) = dh_intruder_rule_bases();
     // `concatMap (variantsIntruder hnd id True diff) [exp-destr, inv-destr]`.
@@ -1588,7 +1588,7 @@ fn dh_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 /// `data/intruder_variants_bp.spthy`
 /// ([`crate::intruder_variants::mk_bp_intruder_variants`]).
 pub fn bp_intruder_rules(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (constrs, [pmult_destr, emap_destr]) = bp_intruder_rule_bases();
     // pmult destructor variants — `variantsIntruder hnd id True diff`
@@ -1698,7 +1698,7 @@ fn bp_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
 /// `x, pmult(y,z) -> em(x,z)^y` / `pmult(y,z), x -> em(z,x)^y` variants a
 /// KU premise (the `x` becomes adversary-known).
 fn bp_variants_intruder(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     ru: &IntrRuleAC,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let variants = variants_intruder_with(algebra, &bp_em_minimize_variants, ru)?;
@@ -1769,7 +1769,7 @@ fn bp_em_premise_to_ku(mut rv: IntrRuleAC) -> IntrRuleAC {
 /// them (`intruder_variants::certify_intruder_variant_rules`).
 pub fn intruder_rule_candidates(
     bp: bool,
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
 ) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let (mut all, destrs) = if bp {
         bp_intruder_rule_bases()
@@ -1797,7 +1797,7 @@ pub fn intruder_rule_candidates(
 /// the matches of `general`'s terms onto `rule`'s and looks for one that is
 /// such a renaming. Fact tags, annotations and arities must agree.
 fn renames_onto(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     general: &[&LNFact],
     rule: &[&LNFact],
 ) -> Result<bool, AlgebraError> {
@@ -1840,7 +1840,7 @@ fn renames_onto(
 /// sort-preserving renaming of `a`'s variables (terms compared modulo the
 /// theory by `algebra`'s matcher).
 pub fn same_intruder_rule_up_to_renaming(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     a: &IntrRuleAC,
     b: &IntrRuleAC,
 ) -> Result<bool, AlgebraError> {
@@ -1865,7 +1865,7 @@ pub fn same_intruder_rule_up_to_renaming(
 /// have no actions; comparing them anyway keeps a rule whose actions differ
 /// from being taken as redundant.
 pub fn intruder_rule_subsumes(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     general: &IntrRuleAC,
     rule: &IntrRuleAC,
 ) -> Result<bool, AlgebraError> {

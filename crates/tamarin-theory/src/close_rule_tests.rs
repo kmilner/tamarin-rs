@@ -216,7 +216,8 @@ fn close_keeps_source_declared_intruder_rules_first() {
         return;
     };
     let (sig, _probe) = xorr_parent();
-    let maude = tamarin_term::maude_proc::AlgebraSession::start(&mp, sig).expect("maude starts");
+    let maude =
+        tamarin_term::algebra_session::AlgebraSession::start(&mp, sig).expect("maude starts");
     let manual = crate::rule::Rule::new(IntrRuleACInfo::IEquality, vec![], vec![], vec![]);
     let checked = check_close_intr_rule(
         &maude,

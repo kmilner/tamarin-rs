@@ -22,7 +22,7 @@
 use super::sources::Source;
 use crate::prove::ProveError;
 use std::sync::{Arc, OnceLock};
-use tamarin_term::maude_proc::{AlgebraSession, MaudePool, OwnedPooledMaude};
+use tamarin_term::algebra_session::{AlgebraSession, MaudePool, OwnedPooledMaude};
 use tamarin_utils::cancellation;
 
 use crate::rule::IntrRuleAC;
@@ -596,7 +596,7 @@ impl ProofContext {
         sig: &tamarin_term::maude_sig::MaudeSig,
         algebra: &AlgebraSession,
         initial: &[IntrRuleAC],
-    ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::AlgebraError> {
+    ) -> Result<Vec<IntrRuleAC>, tamarin_term::algebra_session::AlgebraError> {
         let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(algebra, sig)?;
         intruder_rules.extend(crate::intruder_rules::special_intruder_rules());
         // Union construction and decomposition supply multiset KU sources
@@ -970,8 +970,8 @@ impl ProofContext {
 /// variants just to copy that one field back.
 pub(crate) fn annotate_loop_breakers(
     rules: &mut [&mut OpenProtoRule],
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
     use crate::rule::PremIdx;
 
     // HS keys the relation nodes by the WHOLE closed theory item under its
@@ -1177,8 +1177,8 @@ pub(crate) fn annotate_loop_breakers(
 /// rules they hand the pass, and in what order.
 pub fn annotate_theory_loop_breakers(
     theory: &mut crate::theory::Theory,
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
-) -> Result<(), tamarin_term::maude_proc::AlgebraError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
     use crate::theory::TheoryItem;
     let mut rules: Vec<&mut OpenProtoRule> = theory
         .items
@@ -1298,7 +1298,7 @@ mod tests {
             let late = attempt.get_or_build(|| || Ok(Arc::new(Vec::new())));
             assert_eq!(late.err(), Some(ProveError::Cancelled));
             let reported = attempt.get_or_build(|| {
-                || match tamarin_term::maude_proc::job_status() {
+                || match tamarin_term::algebra_session::job_status() {
                     Ok(()) => panic!("the job has failed"),
                     Err(error) => Err(error.into()),
                 }

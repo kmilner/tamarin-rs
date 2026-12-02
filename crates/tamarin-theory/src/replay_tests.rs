@@ -6,8 +6,8 @@ use crate::constraint::solver::proof_method::Result as MethodResult;
 use crate::constraint::solver::search::run_proof_search;
 use crate::constraint::system::System;
 use crate::theory::ProofTree;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{LSort, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::pair_maude_sig;
 
 /// A maude handle for the pins below, or `None` only when the run has

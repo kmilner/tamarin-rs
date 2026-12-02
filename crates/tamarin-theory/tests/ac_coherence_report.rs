@@ -13,7 +13,7 @@
 
 use tamarin_parser::parse_theory;
 use tamarin_term::algebra_backend::AlgebraBackend;
-use tamarin_term::maude_proc::AlgebraSession;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_test_support::require_maude_path;
 use tamarin_theory::wellformedness::equations::ac_coherence_report;
 

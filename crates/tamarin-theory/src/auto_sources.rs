@@ -29,8 +29,8 @@ use crate::formula::{BLNTerm, LNFormula};
 use crate::rule::{print_fact_position, print_position, rule_name_string, ExtendedPosition};
 use crate::theory::{OpenProtoRule, RuleVariants, TheoryItem};
 use crate::tools::rule_variants::unfold_closed_rule;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{rename_avoiding, BVar, LNTerm, LSort};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::positions::{at_pos, deepest_prot_subterm, find_pos};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::all_prot_subterms;
@@ -283,7 +283,7 @@ pub(crate) fn add_auto_sources_lemma(
     algebra: &AlgebraSession,
     rules: &[OpenProtoRule],
     chains: &[((NodeConc, NodePrem), System)],
-) -> Result<AutoSourcesResult, tamarin_term::maude_proc::AlgebraError> {
+) -> Result<AutoSourcesResult, tamarin_term::algebra_session::AlgebraError> {
     // allOutConcs: (rule idx, protected output subterm).
     let mut all_out_concs: Vec<(usize, LNTerm)> = Vec::new();
     // allOutConcsNotProt: (rule idx, non-Out conclusion fact).
@@ -651,7 +651,7 @@ fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) {
 pub fn apply_auto_sources(
     elaborated: &mut crate::theory::Theory,
     algebra: AlgebraSession,
-    pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    pool: Option<std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
 ) -> Result<bool, crate::prove::ProveError> {
@@ -810,8 +810,8 @@ mod tests {
         use crate::fact::{fresh_fact, in_fact, out_fact};
         use crate::rule::{PremIdx, ProtoRuleEInfo, Rule};
         use crate::theory::{OpenProtoRule, Theory, TheoryItem};
+        use tamarin_term::algebra_session::AlgebraSession;
         use tamarin_term::builtin::{fresh_var, fst, msg_var};
-        use tamarin_term::maude_proc::AlgebraSession;
         use tamarin_term::maude_sig::pair_maude_sig;
 
         let Some(path) = tamarin_test_support::require_maude_path() else {

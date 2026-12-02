@@ -1715,7 +1715,7 @@ mod maude_listing {
     /// route listed the variants of a request.
     fn stopped(result: Result<Substitutions, AlgebraError>) -> String {
         assert!(
-            crate::maude_proc::unsupported_variants(&result),
+            crate::algebra_session::unsupported_variants(&result),
             "{result:?}"
         );
         match result {
@@ -2082,8 +2082,8 @@ mod certified_unifiers {
     /// that export stays a cancellation.
     #[test]
     fn an_unavailable_family_falls_back_to_the_proved_unifiers() {
+        use crate::algebra_session::ProposerFault;
         use crate::lean_unification::Error;
-        use crate::maude_proc::ProposerFault;
         let eqs = sums();
         let alone = proved(&eqs);
         let mut h = start(AlgebraBackend::ProvedOnly);
@@ -2302,8 +2302,8 @@ mod certified_unifiers {
     /// stays a cancellation.
     #[test]
     fn an_error_of_the_split_keeps_the_proved_family_whole() {
+        use crate::algebra_session::SplitFault;
         use crate::lean_unification::Error;
-        use crate::maude_proc::SplitFault;
         let eqs = sums();
         let faults = |error| [SplitFault::Residual(error), SplitFault::Check(error)];
         for fault in faults(Error::InvalidStatus(7)) {

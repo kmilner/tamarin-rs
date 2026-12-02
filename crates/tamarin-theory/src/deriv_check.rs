@@ -22,8 +22,8 @@
 use crate::wellformedness::WfError;
 use std::num::NonZeroU32;
 use std::time::Duration;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::vterm::var_term;
 
 use crate::constraint::solver::context::IntrRuleCache;
@@ -107,7 +107,7 @@ impl std::str::FromStr for DerivCheckTimeout {
 pub fn check_message_derivation(
     thy: &Theory,
     algebra: &AlgebraSession,
-    pool: Option<&std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    pool: Option<&std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     timeout: DerivCheckTimeout,
     ndc_cache: Option<IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -141,7 +141,7 @@ pub fn check_message_derivation(
                 parameters,
             )?;
             // The result of a failed job is its failure.
-            tamarin_term::maude_proc::job_status()?;
+            tamarin_term::algebra_session::job_status()?;
             Ok::<_, crate::prove::ProveError>((name, warnings))
         };
     let results = if let Some(pool) = pool.filter(|_| rayon::current_num_threads() > 1) {
@@ -600,7 +600,8 @@ mod tests {
         let sig = thy.signature.clone();
         let primary = start_maude(&path, sig.clone());
         let helpers = std::sync::Arc::new(
-            tamarin_term::maude_proc::MaudePool::new(&path, sig, 1, Default::default()).unwrap(),
+            tamarin_term::algebra_session::MaudePool::new(&path, sig, 1, Default::default())
+                .unwrap(),
         );
         let workers = rayon::ThreadPoolBuilder::new()
             .num_threads(2)

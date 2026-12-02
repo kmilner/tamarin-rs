@@ -40,7 +40,7 @@
 //! numbering used here.
 //!
 //! A request the free unifier solves alone, as far as a test that unifies
-//! nothing can tell (`maude_proc::solved_by_free_unifier`), does not come
+//! nothing can tell (`algebra_session::solved_by_free_unifier`), does not come
 //! here: the algebra library proposes the same names itself
 //! (`Unifiers::self_named`). Such a request takes this path only when the
 //! library's proposal is not taken, and in builds with debug assertions,

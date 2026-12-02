@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
+use tamarin_term::algebra_session::{AlgebraSession, MaudePool};
 use tamarin_term::function_symbols::{FunSym, NdcState};
-use tamarin_term::maude_proc::{AlgebraSession, MaudePool};
 
 use crate::theory::Theory;
 use crate::tools::rule_variants::VariantsError;

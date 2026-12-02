@@ -40,7 +40,7 @@ fn singleton_and_factor_simplification_propagate_transport_failure() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::AlgebraSession::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::mset_maude_sig(),
     )
@@ -69,7 +69,7 @@ fn singleton_and_factor_simplification_propagate_transport_failure() {
     assert!(healthy
         .foreach_disj(&maude, &mut Default::default(), simp_singleton)
         .unwrap());
-    let maude = tamarin_term::maude_proc::AlgebraSession::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::mset_maude_sig(),
     )
@@ -262,7 +262,7 @@ fn simp_is_idempotent_on_a_consistent_store() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::AlgebraSession::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::pair_maude_sig(),
     )
@@ -302,7 +302,7 @@ fn simp_abstract_name_factors_common_constant() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::AlgebraSession::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::pair_maude_sig(),
     )
@@ -333,7 +333,7 @@ fn add_eqs_xor_produces_disjunction() {
         return;
     };
     let sig = tamarin_term::maude_sig::xor_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     // x XOR a =? b XOR y has multiple AC unifiers.
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::term::{f_app_ac, Term};
@@ -368,7 +368,7 @@ fn remove_permutations_drops_renamed_variants() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     use tamarin_term::function_symbols::{pair_sym, FunSym};
     use tamarin_term::term::{f_app, Term};
     use tamarin_term::vterm::Lit;
@@ -426,7 +426,7 @@ fn perm_test_sig() -> tamarin_term::maude_sig::MaudeSig {
 }
 
 /// The backends this build can start, each in a session of its own.
-fn perm_test_handles(path: &str) -> Vec<tamarin_term::maude_proc::AlgebraSession> {
+fn perm_test_handles(path: &str) -> Vec<tamarin_term::algebra_session::AlgebraSession> {
     use tamarin_term::algebra_backend::AlgebraBackend;
     [
         AlgebraBackend::Maude,
@@ -436,8 +436,12 @@ fn perm_test_handles(path: &str) -> Vec<tamarin_term::maude_proc::AlgebraSession
     .into_iter()
     .filter(|backend| backend.validate().is_ok())
     .map(|backend| {
-        tamarin_term::maude_proc::AlgebraSession::start_with_backend(path, perm_test_sig(), backend)
-            .expect("start")
+        tamarin_term::algebra_session::AlgebraSession::start_with_backend(
+            path,
+            perm_test_sig(),
+            backend,
+        )
+        .expect("start")
     })
     .collect()
 }
@@ -575,7 +579,7 @@ fn may_match_rejects_only_pairs_the_matcher_rejects() {
 /// the `may_match` filter and the session memo: every pair goes through
 /// both `equalUpToRenaming` calls.
 fn reference_remove_permutations(
-    algebra: &tamarin_term::maude_proc::AlgebraSession,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     substs: &[LNSubstVFresh],
     v1: &LVar,
     v2: &LVar,
@@ -824,7 +828,7 @@ fn add_eqs_ac_free_var_var_uses_haskell_orientation() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
 
     let t1 = LVar::new("t", LSort::Msg, 1);
     let e10 = LVar::new("e", LSort::Msg, 10);
@@ -859,7 +863,7 @@ fn add_eqs_idempotent_for_already_implied_eq() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     let x = LVar::new("x", LSort::Msg, 0);
     let y = LVar::new("y", LSort::Msg, 5);
     use tamarin_term::term::Term;
@@ -921,7 +925,7 @@ fn add_eqs_sends_an_open_natural_sum_to_the_backend() {
     assert!(residual.is_empty());
     assert_eq!(free.image_of(&n), Some(&sum));
     let sig = tamarin_term::maude_sig::nat_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     let mut store = EquationStore::empty();
     store.add_eqs(&h, &[eq]).expect("add_eqs");
     assert_ne!(store.subst.image_of(&n), Some(&sum), "{store:?}");
@@ -938,7 +942,7 @@ fn add_eqs_unsatisfiable_sets_store_false() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::AlgebraSession::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     use tamarin_term::builtin::{msg_var, pair, pk};
     let lhs: LNTerm = pair(msg_var("a", 1), msg_var("b", 2));
     let rhs: LNTerm = pk(msg_var("c", 3));

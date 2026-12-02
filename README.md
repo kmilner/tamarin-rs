@@ -415,7 +415,7 @@ not proved:
   see only what reaches the backend. On proved-only its cells for answers
   settled in Rust are 0.
 - **On `maude` and `native`, the backend's Rust front ends**
-  (`crates/tamarin-term/src/maude_proc.rs`), which proved-only does not
+  (`crates/tamarin-term/src/algebra_session.rs`), which proved-only does not
   run:
   - the free unifier and its composition with the engine's answer
     (`factor_unification`, `free_composition`, `decode_unify_reply`);

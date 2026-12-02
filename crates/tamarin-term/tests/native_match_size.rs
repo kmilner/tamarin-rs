@@ -1,10 +1,10 @@
 #![cfg(feature = "lean-unification")]
 
 use tamarin_term::algebra_backend::AlgebraBackend;
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::builtin::pair;
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{AlgebraError, AlgebraSession};
 use tamarin_term::maude_sig::{mset_maude_sig, pair_maude_sig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
