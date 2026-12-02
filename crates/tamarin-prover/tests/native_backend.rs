@@ -840,7 +840,6 @@ fn stdout_is_the_same_for_one_worker_and_for_many() {
 }
 
 /// What a run printed and how it ended, without the line that times it.
-#[cfg(feature = "lean-unification")]
 fn outcome(output: &Output) -> (Option<i32>, String, String) {
     let stdout = String::from_utf8_lossy(&output.stdout)
         .lines()
