@@ -93,9 +93,9 @@ check_slice() {
 check_one() {
     local name="$1" slices="$2" mode="$3" flags="$4" input="$5" out sl
     out="$(mktemp -d)"
-    # The port names its backend (RS_ALGEBRA_BACKEND, native unless set):
-    # native's output is byte-identical to the Maude backend's, on which the
-    # oracle ran the captures.
+    # The port names its backend (RS_ALGEBRA_BACKEND, native unless set). The
+    # oracle ran the captures on Maude: on native a stdout slice that holds
+    # the theory header differs from them in its "Maude version" line.
     if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend="$RS_ALGEBRA_BACKEND"; then
         for sl in $(slices_of "$slices"); do
             report "$name" "$sl" FAIL "unexpected exit status $(cat "$out/rc")"

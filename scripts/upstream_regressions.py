@@ -56,9 +56,10 @@ def rust_case(relative, case):
     case = case.copy()
     # Clap requires '=' for optional short values. Preserve all configurations.
     # Every case names its algebra backend: RS_ALGEBRA_BACKEND, native unless
-    # set (maude for a binary built with --no-default-features). Native's
-    # output is byte-identical to the Maude backend's, on which upstream's
-    # assertions were written.
+    # set (maude for a binary built with --no-default-features). Upstream's
+    # assertions were written on Maude; none of them reads the theory
+    # header's "Maude version" line, the one line of stdout in which native
+    # differs.
     backend = os.environ.get("RS_ALGEBRA_BACKEND") or "native"
     case["args"] = [f"--algebra-backend={backend}"] + [re.sub(r"^-D(?!=)(.+)$", r"-D=\1", arg)
                     for arg in case.get("args", [])]
