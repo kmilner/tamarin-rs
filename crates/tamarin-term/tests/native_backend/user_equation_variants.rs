@@ -46,8 +46,8 @@ fn kind_level_ac_rewrite_variants_keep_shared_inputs_on_maude() {
     // The table has a rule at an AC root, which the certifier does not
     // accept: the session of a theory reduces along one path.
     let new =
-        |sig| MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    let h = MaudeHandle::start_for_tamarin_theory(
+        |sig| AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let h = AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.clone().refresh(),
         AlgebraBackend::ProvedOnly,
@@ -57,7 +57,7 @@ fn kind_level_ac_rewrite_variants_keep_shared_inputs_on_maude() {
     assert_eq!(h.reduce(&context).unwrap(), sum(node.clone(), c.clone()));
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
-            MaudeHandle::start_with_backend(&path, sig.clone().refresh(), AlgebraBackend::Maude)
+            AlgebraSession::start_with_backend(&path, sig.clone().refresh(), AlgebraBackend::Maude)
                 .unwrap();
         let answers = oracle.variants(&q).unwrap();
         let mut found = [false; 2];
@@ -126,7 +126,7 @@ fn user_equations_followed_by_pairing_compute_both_open_variants() {
     ));
     let q = f_app_list(vec![call(stages[0], var.clone()), var.clone()]);
     let sig = sig.refresh();
-    let handle = MaudeHandle::start_for_tamarin_theory(
+    let handle = AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -135,7 +135,7 @@ fn user_equations_followed_by_pairing_compute_both_open_variants() {
     .unwrap();
     let mut families = vec![handle.variants(&q).unwrap()];
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         families.push(oracle.variants(&q).unwrap());
     }
     for rows in families {
@@ -190,7 +190,7 @@ fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     let x = LVar::new("input", LSort::Msg, 5);
     let var = Term::Lit(Lit::Var(x));
     let query = f_app_list(vec![call(var.clone()), var.clone()]);
-    let native = MaudeHandle::start_for_tamarin_theory(
+    let native = AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -200,7 +200,7 @@ fn mixed_dh_and_ground_result_equation_cover_open_and_specialized_inputs() {
     let mut families = vec![native.variants(&query).unwrap()];
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         families.push(oracle.variants(&query).unwrap());
         assert_eq!(oracle.stats().var_count, 1);
     }
@@ -254,8 +254,9 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
     let product = (0..5).fold(node, |acc, _| sum(acc, marker.clone()));
     let query = f_app_list(vec![call(var.clone()), var.clone(), product]);
     let native =
-        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
-    let check = |backend: &MaudeHandle| {
+        AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
+    let check = |backend: &AlgebraSession| {
         let rows = backend.variants(&query).unwrap();
         let (mut open, mut specialized) = (false, false);
         for row in rows {
@@ -276,7 +277,7 @@ fn certified_ground_rule_beyond_frontier_returns_open_and_specialized_variants()
         assert!(open && specialized);
     };
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         check(&maude);
         assert_eq!(maude.stats().var_count, 1);
     }
@@ -313,7 +314,7 @@ fn kind_level_xor_decryption_variants_preserve_the_residual_on_maude() {
         variable.clone(),
         product.clone(),
     ]);
-    let check = |h: &MaudeHandle| {
+    let check = |h: &AlgebraSession| {
         assert_eq!(h.reduce(&product).unwrap(), residual);
         let rows = h.variants(&query).unwrap();
         let (mut open, mut specialized) = (false, false);
@@ -335,13 +336,14 @@ fn kind_level_xor_decryption_variants_preserve_the_residual_on_maude() {
         assert!(open && specialized);
     };
     let native =
-        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
+        AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
     assert_eq!(native.reduce(&product).unwrap(), residual);
     let refused = native.variants(&query);
     assert!(unsupported_variants(&refused), "{refused:?}");
     assert_eq!(native.stats().var_count, 0);
     assert_eq!(native.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        check(&MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap());
+        check(&AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap());
     }
 }

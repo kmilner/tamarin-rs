@@ -31,7 +31,7 @@
 use std::collections::BTreeSet;
 
 use tamarin_term::lterm::{LNTerm, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::pretty::pretty_nterm;
 
 use crate::pretty_hpj::{self as hpj, Doc};
@@ -188,7 +188,7 @@ pub type WfReport = Vec<WfError>;
 /// which owns that ordering and the subsequent fatal-error policy.
 pub fn check_wellformedness(
     thy: &Theory,
-    maude: Option<&MaudeHandle>,
+    maude: Option<&AlgebraSession>,
 ) -> Result<WfReport, VariantsError> {
     // WF reports are plain text even when the interactive caller is building
     // an HTML document. Keep that invariant at the pass boundary so every

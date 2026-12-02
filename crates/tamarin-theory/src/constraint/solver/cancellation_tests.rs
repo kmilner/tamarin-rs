@@ -147,7 +147,7 @@ fn parallel_search_matches_serial_search() {
     let sig = tamarin_term::maude_sig::pair_maude_sig();
     for (source, lemma, threads, pool_size, held, rendezvous) in rows {
         let label = format!("{lemma} on {threads} threads, pool {pool_size}, held {held:?}");
-        let maude = tamarin_term::maude_proc::MaudeHandle::start(&path, sig.clone()).unwrap();
+        let maude = tamarin_term::maude_proc::AlgebraSession::start(&path, sig.clone()).unwrap();
         let parsed = tamarin_parser::parse_theory(source, &[]).unwrap();
         let elaborated = crate::elaborate::elaborate(&parsed).unwrap();
         let (theory, _) = crate::closed_theory::close_theory(elaborated, &maude, None).unwrap();

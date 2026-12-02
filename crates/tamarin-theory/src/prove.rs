@@ -12,7 +12,7 @@ use crate::constraint::system::SourceKind;
 use crate::guarded::{formula_to_guarded, Guarded};
 use crate::theory::OpenProtoRule;
 use std::sync::Arc;
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_utils::cancellation;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,7 +626,7 @@ impl crate::constraint::solver::context::SourceProvider for SessionSourceProvide
         self.kind == SourceKind::RefinedSources && self.session.source_assumptions.is_err()
     }
 
-    fn materialize(&self, maude: &MaudeHandle) -> Result<SharedSources, ProveError> {
+    fn materialize(&self, maude: &AlgebraSession) -> Result<SharedSources, ProveError> {
         self.session.sources(self.kind, maude)
     }
 }
@@ -876,7 +876,7 @@ impl ProverSession {
 
         let pool = self.template_ctx.maude_pool.clone();
         let primary = self.template_ctx.maude.clone();
-        let prove = move |job: LemmaJob, maude: &MaudeHandle| {
+        let prove = move |job: LemmaJob, maude: &AlgebraSession| {
             let crate::theory::TheoryItem::Lemma(lemma) = &self.theory.items[job.item_index] else {
                 unreachable!("batch jobs refer to lemma items")
             };
@@ -1021,7 +1021,7 @@ impl ProverSession {
     /// intruder rules.
     pub fn build(
         theory: &crate::closed_theory::ClosedTheory,
-        maude: tamarin_term::maude_proc::MaudeHandle,
+        maude: tamarin_term::maude_proc::AlgebraSession,
         options: ProverSessionOptions,
     ) -> Result<Self, ProveError> {
         let theory = theory.clone();
@@ -1096,7 +1096,7 @@ impl ProverSession {
         &self,
         lemma: &crate::theory::Lemma,
         prepared: &PreparedLemma,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
     ) -> ProofContext {
         let source_kind = lemma.source_kind();
         let mut ctx = self.context_for_process(maude);
@@ -1116,7 +1116,7 @@ impl ProverSession {
         ctx
     }
 
-    fn context_for_process(&self, maude: &MaudeHandle) -> ProofContext {
+    fn context_for_process(&self, maude: &AlgebraSession) -> ProofContext {
         let mut ctx = (*self.template_ctx).clone();
         ctx.maude = maude.clone();
         ctx
@@ -1137,7 +1137,11 @@ impl ProverSession {
         session
     }
 
-    fn sources(&self, kind: SourceKind, maude: &MaudeHandle) -> Result<SharedSources, ProveError> {
+    fn sources(
+        &self,
+        kind: SourceKind,
+        maude: &AlgebraSession,
+    ) -> Result<SharedSources, ProveError> {
         self.source_cache.slot(kind).get_or_build(|| {
             let maude = maude.clone();
             let session = self.clone();
@@ -1168,7 +1172,7 @@ impl ProverSession {
 ///
 /// Some solver passes have no error channel and continue past a failed
 /// algebra query with a placeholder; the backend records that failure
-/// (`MaudeHandle::record_failure`). Every proving entry point passes its
+/// (`AlgebraSession::record_failure`). Every proving entry point passes its
 /// result through here, so each frontend reports the failure instead of a
 /// tree built on the placeholder. The record belongs to the work that ran
 /// into the failure: a parallel job of the search holds its own until its
@@ -1246,7 +1250,7 @@ fn prove_lemma_in_session_mode(
     lemma: (&crate::theory::Lemma, &PreparedLemma),
     proof_bound: usize,
     auto_prove: bool,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<ProofNode, ProveError> {
     let (ctx, sys) = lemma_context_and_system(session, lemma, maude)?;
     let (lemma, _) = lemma;
@@ -1297,7 +1301,7 @@ pub fn check_and_extend_proof_in_session(
 fn lemma_context_and_system(
     session: &ProverSession,
     (lemma, prepared): (&crate::theory::Lemma, &PreparedLemma),
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<(ProofContext, crate::constraint::system::System), ProveError> {
     let theory = &session.theory;
     let g = prepared.guarded.clone()?;
@@ -1331,7 +1335,7 @@ fn lemma_context_and_system(
 pub fn prove_lemma(
     theory: std::sync::Arc<crate::theory::Theory>,
     lemma_name: &str,
-    maude: tamarin_term::maude_proc::MaudeHandle,
+    maude: tamarin_term::maude_proc::AlgebraSession,
     proof_bound: usize,
 ) -> Result<ProofNode, ProveError> {
     let lemma = theory

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use tamarin_term::function_symbols::{FunSym, NdcState};
-use tamarin_term::maude_proc::{MaudeHandle, MaudePool};
+use tamarin_term::maude_proc::{AlgebraSession, MaudePool};
 
 use crate::theory::Theory;
 use crate::tools::rule_variants::VariantsError;
@@ -34,7 +34,7 @@ pub struct PreparedTheory(Theory);
 impl PreparedTheory {
     pub fn prepare(
         mut theory: Theory,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         pool: Option<&MaudePool>,
     ) -> Result<(Self, WfReport), VariantsError> {
         let report =
@@ -46,7 +46,7 @@ impl PreparedTheory {
         &self.0
     }
 
-    pub fn close(mut self, maude: &MaudeHandle) -> Result<ClosedTheory, VariantsError> {
+    pub fn close(mut self, maude: &AlgebraSession) -> Result<ClosedTheory, VariantsError> {
         crate::tools::rule_variants::finish_theory_rules(&mut self.0, maude)?;
         Ok(ClosedTheory(Arc::new(self.0)))
     }
@@ -55,7 +55,7 @@ impl PreparedTheory {
 /// Validate and close the protocol rules, returning the wellformedness report.
 pub fn close_theory(
     theory: Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(ClosedTheory, WfReport), VariantsError> {
     let (prepared, report) = PreparedTheory::prepare(theory, maude, pool)?;
@@ -88,7 +88,7 @@ impl ClosedTheory {
     /// ([`crate::auto_sources::apply_auto_sources`]).
     pub fn apply_auto_sources(
         &mut self,
-        maude: MaudeHandle,
+        maude: AlgebraSession,
         pool: Option<Arc<MaudePool>>,
         ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
         parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -109,7 +109,7 @@ impl ClosedTheory {
     /// re-close succeeds.
     pub fn apply_partial_evaluation(
         &mut self,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         pool: Option<&MaudePool>,
         style: crate::tools::EvaluationStyle,
     ) -> Result<String, VariantsError> {

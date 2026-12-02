@@ -2043,7 +2043,7 @@ fn freshen_rule_with_constrs(
 fn simp_store(
     store: crate::tools::equation_store::EquationStore,
     checker: Option<&crate::constraint::solver::contradictions::SubstNfChecker>,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     fresh: &mut FastFreshState,
 ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError> {
     Ok(match checker {

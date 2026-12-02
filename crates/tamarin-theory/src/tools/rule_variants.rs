@@ -8,7 +8,7 @@
 //! normalise them, then `simpDisjunction` the result.
 
 use tamarin_term::lterm::{LNTerm, LVar, Name};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle, MaudePool};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError, MaudePool};
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;
@@ -161,7 +161,7 @@ impl From<MaudeError> for VariantsError {
 /// the results are written back in source order either way.
 pub fn populate_rule_variants(
     elaborated: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(), VariantsError> {
     let outs: Result<Vec<Option<RuleVariants>>, VariantsError> = if let Some(pool) = pool {
@@ -212,7 +212,7 @@ pub fn populate_rule_variants(
 /// ([`crate::closed_theory::PreparedTheory::close`]) removes them.
 pub fn prepare_theory_rules(
     theory: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     pool: Option<&MaudePool>,
     reject_unsupported: bool,
 ) -> Result<crate::wellformedness::WfReport, VariantsError> {
@@ -230,7 +230,7 @@ pub fn prepare_theory_rules(
 /// breaker annotation must retain the same ordering.
 pub(crate) fn reprepare_theory_rules(
     theory: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     pool: Option<&MaudePool>,
 ) -> Result<(), VariantsError> {
     populate_rule_variants(theory, maude, pool)?;
@@ -242,7 +242,7 @@ pub(crate) fn reprepare_theory_rules(
 /// loop breakers.
 pub(crate) fn finish_theory_rules(
     theory: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<(), VariantsError> {
     retain_rules_with_variants(theory, maude)?;
     let macros: Vec<_> = theory.macros().cloned().collect();
@@ -259,7 +259,7 @@ pub(crate) fn finish_theory_rules(
 /// standalone solver context.
 pub fn prepare_open_rule_variant(
     rule: &mut OpenProtoRule,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<(), VariantsError> {
     if rule.variants == RuleVariants::Unprepared {
         rule.variants = variants_proto_rule(maude, &rule.rule)?;
@@ -270,7 +270,7 @@ pub fn prepare_open_rule_variant(
 /// HS `variantsProtoRule` (RuleVariants.hs): `NoVariants` for `Nothing`,
 /// `Closed` for `Just ruAC`; never `Unprepared`.
 pub fn variants_proto_rule(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     rule: &ProtoRuleE,
 ) -> Result<RuleVariants, VariantsError> {
     use tamarin_term::function_symbols::FunSym;
@@ -549,7 +549,10 @@ pub fn variants_proto_rule(
 /// shortcut's representation (the rule itself with the empty substitution)
 /// denotes. The caller keeps that representation, so what it prints and
 /// stores does not change. Elsewhere this asks nothing.
-fn confirm_identity_variant(maude: &MaudeHandle, rule: &ProtoRuleE) -> Result<(), VariantsError> {
+fn confirm_identity_variant(
+    maude: &AlgebraSession,
+    rule: &ProtoRuleE,
+) -> Result<(), VariantsError> {
     use tamarin_term::function_symbols::FunSym;
     if maude.backend().may_supply_variants_in_rust() {
         return Ok(());
@@ -613,7 +616,7 @@ fn identity_is_fresh_redundant(rule: &ProtoRuleE) -> bool {
 /// `null recomputedVariants` of HS `variantsCheck` (Wellformedness.hs):
 /// whether `variantsProtoRule` returns `Nothing` for the rule.
 pub fn open_rule_has_no_variants(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     opr: &OpenProtoRule,
 ) -> Result<bool, VariantsError> {
     Ok(match &opr.variants {
@@ -632,7 +635,7 @@ pub fn open_rule_has_no_variants(
 /// name, and each has its own variant result.
 pub fn retain_rules_with_variants(
     theory: &mut Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<(), VariantsError> {
     let mut keep = Vec::with_capacity(theory.items.len());
     for item in &theory.items {
@@ -676,7 +679,7 @@ mod tests {
         let Some(path) = require_maude_path() else {
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         h.kill_subprocess();
         // Rule: [Fr(~k)] --> [Out(~k)]
         let k = LVar::new("k", LSort::Fresh, 0);
@@ -704,7 +707,7 @@ mod tests {
         let Some(path) = require_maude_path() else {
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         let k: LNTerm = Term::Lit(Lit::Var(LVar::new("k", LSort::Fresh, 0)));
         let mut rule = empty_rule("R");
         rule.premises = vec![
@@ -762,7 +765,7 @@ mod tests {
         let Some(path) = require_maude_path() else {
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         let mut rule = empty_rule("R");
         rule.premises.push(Fact::new(
             FactTag::In,
@@ -781,7 +784,7 @@ mod tests {
         let Some(path) = require_maude_path() else {
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         let mut rule = empty_rule("R");
         rule.premises.push(Fact::new(
             FactTag::Out,
@@ -807,7 +810,7 @@ mod tests {
         sig.reducible_fun_syms
             .insert(tamarin_term::function_symbols::FunSym::List);
         sig = sig.refresh();
-        let h = MaudeHandle::start(&path, sig.clone()).unwrap();
+        let h = AlgebraSession::start(&path, sig.clone()).unwrap();
 
         let mut rule = empty_rule("refined");
         rule.conclusions.push(Fact::new(

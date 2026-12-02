@@ -50,7 +50,7 @@ use tamarin_term::function_symbols::{
 use tamarin_term::lterm::{
     fresh_term, pub_term, sort_compare, sort_of_lnterm, HasFrees, LNTerm, LSort, LVar, NameTag,
 };
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{hash_maude_sig, pair_maude_sig, MaudeSig};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::apply_vterm;
@@ -668,8 +668,8 @@ struct Ctx {
     maude_path: String,
     sigs: Vec<SigInfo>,
     cur: usize,
-    oracle: Vec<Option<MaudeHandle>>,
-    subject: Vec<Option<MaudeHandle>>,
+    oracle: Vec<Option<AlgebraSession>>,
+    subject: Vec<Option<AlgebraSession>>,
 }
 impl Ctx {
     fn new(cfg: Cfg) -> Ctx {
@@ -689,7 +689,7 @@ impl Ctx {
         self.cur = si;
         if self.oracle[si].is_none() {
             self.oracle[si] = Some(
-                MaudeHandle::start_with_backend(
+                AlgebraSession::start_with_backend(
                     &self.maude_path,
                     self.sigs[si].sig.clone(),
                     AlgebraBackend::Maude,
@@ -703,7 +703,7 @@ impl Ctx {
                 Cfg::Maude => (self.maude_path.as_str(), AlgebraBackend::Maude),
             };
             self.subject[si] = Some(
-                MaudeHandle::start_for_tamarin_theory(
+                AlgebraSession::start_for_tamarin_theory(
                     path,
                     self.sigs[si].sig.clone(),
                     backend,
@@ -715,7 +715,7 @@ impl Ctx {
     }
     fn maude<T>(
         &mut self,
-        f: impl FnOnce(&MaudeHandle) -> Result<T, tamarin_term::maude_proc::MaudeError>,
+        f: impl FnOnce(&AlgebraSession) -> Result<T, tamarin_term::maude_proc::MaudeError>,
     ) -> Result<T, String> {
         let h = self.oracle[self.cur].as_ref().unwrap();
         f(h).map_err(|e| e.to_string())

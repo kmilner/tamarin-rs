@@ -302,7 +302,7 @@ mod tests {
     /// test in this file.
     fn ctx() -> Option<ProofContext> {
         let path = require_maude_path()?;
-        let h = tamarin_term::maude_proc::MaudeHandle::start(&path, pair_maude_sig())
+        let h = tamarin_term::maude_proc::AlgebraSession::start(&path, pair_maude_sig())
             .unwrap_or_else(|e| {
                 panic!(
                     "maude at {path} failed to start: {e:?} — every maude-backed \

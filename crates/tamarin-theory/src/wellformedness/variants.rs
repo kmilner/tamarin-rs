@@ -10,7 +10,7 @@ mod alignment;
 use std::collections::{BTreeMap, BTreeSet};
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::LNTerm;
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::term::Term;
 #[cfg(test)]
 use tamarin_term::{lterm::LVar, subst::Subst, vterm::var_term};
@@ -40,7 +40,7 @@ pub fn fatal_wf_errors(report: &[WfError]) -> WfReport {
 /// Report each rule in source order: invalid members, no variants, then added actions.
 pub fn explicit_variants_report(
     thy: &Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<WfReport, VariantsError> {
     let mut report = Vec::new();
     let macros: Vec<_> = thy.macros().cloned().collect();
@@ -115,7 +115,7 @@ fn rule_doc(rule: &ProtoRuleE) -> Doc {
 fn computed_variants(
     parent: &OpenProtoRule,
     source: ProtoRuleE,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> Result<Vec<ProtoRuleE>, VariantsError> {
     // Validate against the original E rule, never a compiled member or its
     // cached abstraction/substitutions. Keep the unexpanded E half for the
@@ -133,7 +133,11 @@ fn computed_variants(
         .collect())
 }
 
-fn added_action_report(maude: &MaudeHandle, member: &ProtoRuleE, inherited: &[LNFact]) -> WfReport {
+fn added_action_report(
+    maude: &AlgebraSession,
+    member: &ProtoRuleE,
+    inherited: &[LNFact],
+) -> WfReport {
     let mut added = member.actions.clone();
     for fact in inherited {
         if let Some(i) = added.iter().position(|f| f == fact) {
@@ -231,7 +235,7 @@ mod tests {
         let Some(path) = tamarin_test_support::require_maude_path() else {
             return;
         };
-        let maude = MaudeHandle::start(&path, Default::default()).unwrap();
+        let maude = AlgebraSession::start(&path, Default::default()).unwrap();
         let x = var_term(LVar::new("x", LSort::Msg, 0));
         let y = var_term(LVar::new("y", LSort::Msg, 0));
         let fact = |name, terms| proto_fact(Multiplicity::Linear, name, terms);

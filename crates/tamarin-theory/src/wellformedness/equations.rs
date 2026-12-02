@@ -7,7 +7,7 @@
 
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{bounds_var_idx, frees, sort_of_lnterm, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::MaudeSig;
 use tamarin_term::norm::norm;
 use tamarin_term::pretty::pretty_nterm;
@@ -116,9 +116,9 @@ pub fn subterm_convergence_report(sig: &MaudeSig) -> Vec<WfError> {
 /// The questions go to the session's algebra backend: `match` and `reduce`,
 /// as HS's `solveMatchLNTerm` and `norm'` send them to Maude. On the native
 /// and proved-only backends the Lean matcher and normalizer answer them.
-/// A backend error is latched on the handle ([`MaudeHandle::absorb`]), so a
+/// A backend error is latched on the handle ([`AlgebraSession::absorb`]), so a
 /// placeholder answer never becomes a verdict.
-pub fn ac_coherence_report(maude: &MaudeHandle) -> Vec<WfError> {
+pub fn ac_coherence_report(maude: &AlgebraSession) -> Vec<WfError> {
     let sig = maude.maude_sig();
     let rules: Vec<RRule<LNTerm>> = sig.rrules().into_iter().collect();
     let nf = |t: &LNTerm| maude.absorb(norm(maude, t), || t.clone());

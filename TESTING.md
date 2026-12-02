@@ -1055,7 +1055,7 @@ speculative; each item has a scope of its own
 (`CancellationScope::job`) that holds its first failure.
 
 - Inside the failed job every further backend call fails with that failure,
-  and `MaudeHandle::check_backend_status` fails. Nothing the job computes
+  and `AlgebraSession::check_backend_status` fails. Nothing the job computes
   afterwards leaves it: the session memos take no entry from a failed job,
   a source set built under one is not stored
   (`SharedOnce`, `SourceSlot`), and the job's result is the failure
@@ -1618,7 +1618,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
   own order and numbers its witnesses its own way, so a proof that rests on
   an AC unification could print differently from the Maude backend's. On a
   miss of the memo of answers proved-only therefore also lists the family
-  native lists for the request (`MaudeHandle::native_unifiers`: the Maude
+  native lists for the request (`AlgebraSession::native_unifiers`: the Maude
   backend's free unifier, the port of Maude's unification algorithm below on
   the delayed equations, decoded and composed by that backend's code, and
   where the port gives up the total unifier on them, named and composed as
@@ -1713,7 +1713,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
 - **The equation store's requests.** On Maude and native the store's free
   unifier settles a unification alone or splits it, and only the AC and C
   equations it leaves reach the backend. On proved-only it only proposes
-  (`MaudeHandle::certified_unify_split`): the whole request goes to the
+  (`AlgebraSession::certified_unify_split`): the whole request goes to the
   proved total unifier, and the store keeps the free unifier and unifiers
   of the equations it leaves (the form in which it keeps every answer) only
   where their compositions, as `composeVFresh` composes them, are the
@@ -1794,7 +1794,7 @@ Maude does), Maude's ranks, the
 fuel, and the module's equations in the order the module text writes them
 (`lean_unification::module_equations`). It reads the family into the form of
 a parsed Maude reply and decodes it with the Maude backend's own code
-(`MaudeHandle::variants_as_maude`, `lean_unification::proved_maude_variants`).
+(`AlgebraSession::variants_as_maude`, `lean_unification::proved_maude_variants`).
 On a canonical table the family is a complete set of variants of the query
 (`theoryMaudeVariants_correct`), so it is used without the checker; it counts
 as proved on a table the certifier accepted and as assumed on any other
@@ -1805,7 +1805,7 @@ verdict for the session with the same code, under the same fuel and work
 bounds; the ranks, the module's equations and the encoding steer only the
 order and the names of the family, whose correctness statement holds for any
 of them, so no Rust shortcut decides a proved-only family of variants. A raw
-proved-only session (`MaudeHandle::start_with_backend`, as the library's
+proved-only session (`AlgebraSession::start_with_backend`, as the library's
 tests start one) does not ask the export on a table the certifier did not
 accept, where its family is complete only on the theory author's premise
 that the equations are convergent; it takes no answer on that premise, as

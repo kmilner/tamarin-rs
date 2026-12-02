@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::constraint::solver::search::{NodeStatus, ProofStatus};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::{pair_maude_sig, MaudeSig};
 use tamarin_test_support::require_maude_path;
 
@@ -23,15 +23,15 @@ use tamarin_test_support::require_maude_path;
 /// a dangling `MAUDE_PATH`.  A `.ok()` here would hide that error, and every
 /// check in this file would then skip without notice.  This function panics
 /// instead.
-fn maude_with(sig: MaudeSig) -> Option<MaudeHandle> {
+fn maude_with(sig: MaudeSig) -> Option<AlgebraSession> {
     let path = require_maude_path()?;
-    Some(MaudeHandle::start(&path, sig).unwrap_or_else(|e| {
+    Some(AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
         panic!("maude at {path} failed to start: {e:?} — every maude-backed pin here would otherwise skip silently")
     }))
 }
 
 /// Calls [`maude_with`] with the pair-only signature.
-fn maude() -> Option<MaudeHandle> {
+fn maude() -> Option<AlgebraSession> {
     maude_with(pair_maude_sig())
 }
 
@@ -44,7 +44,7 @@ fn elaborated(pt: &tamarin_parser::ast::Theory) -> crate::theory::Theory {
 /// Closes `theory` as the loader does before a prover session is built.
 fn closed(
     theory: crate::theory::Theory,
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
 ) -> crate::closed_theory::ClosedTheory {
     crate::closed_theory::close_theory(theory, maude, None)
         .expect("close theory")
@@ -406,7 +406,7 @@ fn proof_work_is_admitted_to_free_workers() {
         return;
     };
     for (label, source, threads, pool_size, hold_idle, admission, run) in rows {
-        let maude = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let maude = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         let theory = closed(
             elaborated(&tamarin_parser::parse_theory(source, &[]).unwrap()),
             &maude,
@@ -1462,7 +1462,10 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
 /// A context whose signature has a user AC symbol `xorr` with the
 /// non-subterm rule `xorr(x, x) = zeroo`.
 fn xorr_contradiction_ctx(path: &str) -> ProofContext {
-    ProofContext::new(MaudeHandle::start(path, xorr_maude_sig()).unwrap(), vec![])
+    ProofContext::new(
+        AlgebraSession::start(path, xorr_maude_sig()).unwrap(),
+        vec![],
+    )
 }
 
 /// The pair signature extended by a user AC symbol `xorr` with the
@@ -1614,7 +1617,7 @@ struct Backend {
 impl Backend {
     /// A fresh process on `sig`, dead in failure mode.  A fresh handle per
     /// run keeps a healthy run's memoised answers out of the failed one.
-    fn maude(&self, sig: MaudeSig) -> MaudeHandle {
+    fn maude(&self, sig: MaudeSig) -> AlgebraSession {
         let h = self.healthy(sig);
         if self.failed {
             h.kill_subprocess();
@@ -1636,8 +1639,8 @@ impl Backend {
     }
 
     /// A process that stays healthy in both modes.
-    fn healthy(&self, sig: MaudeSig) -> MaudeHandle {
-        MaudeHandle::start(&self.path, sig).expect("start maude")
+    fn healthy(&self, sig: MaudeSig) -> AlgebraSession {
+        AlgebraSession::start(&self.path, sig).expect("start maude")
     }
 
     /// In failure mode, makes every source materialisation of `ctx` fail.

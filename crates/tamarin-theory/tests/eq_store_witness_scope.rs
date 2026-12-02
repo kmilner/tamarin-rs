@@ -14,7 +14,7 @@
 use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::builtin::{exp, inv, mult};
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::dh_maude_sig;
 use tamarin_term::subst_vfresh::LNSubstVFresh;
 use tamarin_term::term::Term;
@@ -42,7 +42,7 @@ fn bindings(a: LVar, b: LVar, c: LVar) -> Vec<(LVar, LNTerm)> {
     ]
 }
 
-fn check(handle: &MaudeHandle) {
+fn check(handle: &AlgebraSession) {
     let mut store = EquationStore::empty();
     store.add_disj(vec![LNSubstVFresh::from_list(bindings(
         LVar::new("x", LSort::Msg, 424),
@@ -86,7 +86,8 @@ fn check(handle: &MaudeHandle) {
 fn maude_witnesses_do_not_bind_the_variables_a_variant_replaced() {
     if let Some(path) = tamarin_test_support::require_maude_path() {
         check(
-            &MaudeHandle::start_with_backend(&path, dh_maude_sig(), AlgebraBackend::Maude).unwrap(),
+            &AlgebraSession::start_with_backend(&path, dh_maude_sig(), AlgebraBackend::Maude)
+                .unwrap(),
         );
     }
 }
@@ -97,7 +98,7 @@ fn native_witnesses_do_not_bind_the_variables_a_variant_replaced() {
         return;
     }
     let handle =
-        MaudeHandle::start_with_backend(MISSING, dh_maude_sig(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend(MISSING, dh_maude_sig(), AlgebraBackend::ProvedOnly)
             .unwrap();
     check(&handle);
     handle.check_backend_status().unwrap();

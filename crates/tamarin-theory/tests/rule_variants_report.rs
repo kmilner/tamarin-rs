@@ -7,7 +7,7 @@
 //! `wf_rule_variants` divergence fixture.
 
 use tamarin_parser::parse_theory;
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_test_support::require_maude_path;
 use tamarin_theory::tools::rule_variants::populate_rule_variants;
 
@@ -26,7 +26,7 @@ fn variant_transport_failure_is_not_reported_as_no_variants() {
     };
     let parsed = parse_theory(SRC, &[]).expect("parse");
     let mut elaborated = tamarin_theory::elaborate::elaborate(&parsed).expect("elaborate");
-    let maude = MaudeHandle::start(&mp, elaborated.signature.clone()).expect("start maude");
+    let maude = AlgebraSession::start(&mp, elaborated.signature.clone()).expect("start maude");
     maude.kill_subprocess();
 
     assert!(populate_rule_variants(&mut elaborated, &maude, None).is_err());

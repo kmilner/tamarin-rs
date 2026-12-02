@@ -30,7 +30,7 @@ use tamarin_utils::fresh::{after_index, FastFreshState};
 use std::cmp::Ordering;
 
 use tamarin_term::lterm::{sort_compare, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
 use tamarin_term::subst::Subst;
 use tamarin_term::subst_vfresh::SubstVFresh;
 use tamarin_term::term::Term;
@@ -236,14 +236,14 @@ impl EquationStore {
     /// where the two premise variables are interchangeable.
     pub fn remove_permutations(
         mut self,
-        maude: &tamarin_term::maude_proc::MaudeHandle,
+        maude: &tamarin_term::maude_proc::AlgebraSession,
         split_id: SplitId,
         v1: &LVar,
         v2: &LVar,
     ) -> Result<Self, AddEqsError> {
         // `filter (not . isPerm s)`, propagating a Maude failure.
         fn drop_perms_of(
-            maude: &tamarin_term::maude_proc::MaudeHandle,
+            maude: &tamarin_term::maude_proc::AlgebraSession,
             lhs: &PermLhs<'_>,
             candidates: Vec<PermCandidate>,
         ) -> Result<Vec<PermCandidate>, AddEqsError> {
@@ -320,7 +320,7 @@ impl EquationStore {
     /// when the unifier is not unique.
     pub fn add_eqs(
         &mut self,
-        maude: &tamarin_term::maude_proc::MaudeHandle,
+        maude: &tamarin_term::maude_proc::AlgebraSession,
         eqs: &[tamarin_term::rewriting::Equal<LNTerm>],
     ) -> Result<Option<SplitId>, AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -591,7 +591,7 @@ impl EquationStore {
     /// substitution as it stood at the start of the round.
     pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
         mut self,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
     ) -> Result<Self, AddEqsError> {
@@ -640,7 +640,7 @@ impl EquationStore {
     /// factor to the store.
     fn foreach_disj(
         &mut self,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         fresh: &mut FastFreshState,
         pass: fn(&mut FastFreshState, &LNSubst, &[LNSubstVFresh]) -> DisjStep,
     ) -> Result<bool, AddEqsError> {
@@ -665,7 +665,7 @@ impl EquationStore {
     /// returning the factored free substitution and the residual
     /// disjunction (`None` when it simplified away).
     pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
         substs: Vec<LNSubstVFresh>,
@@ -691,7 +691,7 @@ impl EquationStore {
     /// Haskell does.
     pub fn apply_eq_store(
         &mut self,
-        maude: &MaudeHandle,
+        maude: &AlgebraSession,
         asubst: &LNSubst,
     ) -> Result<(), AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -981,7 +981,7 @@ impl PermCandidate {
 /// msg variables (with and without the swap).  Everything that depends on
 /// `s1` alone comes from `lhs`.
 fn is_perm_subst(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     lhs: &PermLhs<'_>,
     candidate: &PermCandidate,
 ) -> Result<bool, AddEqsError> {
@@ -1262,7 +1262,7 @@ fn subst_fixing<'a>(images: impl Iterator<Item = &'a LNTerm>) -> LNSubst {
 /// `renamed2` matches the given `subst1''` — plain or `permute`d — as one
 /// joint AC matching problem with a nonempty matcher set.
 fn equal_subst_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     subst1_fixed: &[(LVar, LNTerm)],
     renamed2: &[LNTerm],
 ) -> Result<bool, AddEqsError> {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tamarin_term::algebra_backend::AlgebraBackend;
 use tamarin_term::function_symbols::AcSym;
 use tamarin_term::lterm::{pub_term, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::mset_maude_sig;
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::{f_app_ac, Term};
@@ -15,7 +15,7 @@ use tamarin_term::vterm::Lit;
 
 type Answers = Vec<Vec<(LVar, LNTerm)>>;
 
-fn run(handle: &MaudeHandle, queries: &[Vec<Equal<LNTerm>>]) -> (Duration, Vec<Answers>) {
+fn run(handle: &AlgebraSession, queries: &[Vec<Equal<LNTerm>>]) -> (Duration, Vec<Answers>) {
     let start = Instant::now();
     let answers = queries
         .iter()
@@ -73,14 +73,14 @@ fn main() {
                 vec![Equal { lhs, rhs }]
             })
             .collect();
-        let lean = MaudeHandle::start_with_backend(
+        let lean = AlgebraSession::start_with_backend(
             "/nonexistent",
             mset_maude_sig(),
             AlgebraBackend::ProvedOnly,
         )
         .expect("proved-only handle");
         let oracle =
-            MaudeHandle::start(&maude_path, mset_maude_sig()).expect("Maude oracle handle");
+            AlgebraSession::start(&maude_path, mset_maude_sig()).expect("Maude oracle handle");
         // Initialize the Lean runtime before timing. Inputs and process startup
         // are outside the measurement; each cold query has a unique wire shape.
         let warm = [Equal {

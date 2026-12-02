@@ -51,7 +51,7 @@ fn non_injective_fact_witness_emitted() {
         RuleAttributes, RuleInfo,
     };
     use tamarin_term::builtin::msg_var;
-    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::maude_proc::AlgebraSession;
 
     // Build the rule instances.
     let inj_tag = FactTag::Proto(Multiplicity::Linear, "Inj", 1);
@@ -110,7 +110,7 @@ fn non_injective_fact_witness_emitted() {
     let Some(mp) = tamarin_test_support::require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&mp, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&mp, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let mut ctx = ProofContext::new(h, Vec::new());
     std::sync::Arc::get_mut(&mut ctx.shared)
         .expect("a fresh context uniquely owns its shared data")
@@ -144,7 +144,7 @@ fn nf_memo_agrees_with_unmemoized_verdicts() {
     use tamarin_term::builtin::{fresh_var, hash, msg_var, mult, pair, xor};
     use tamarin_term::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
     use tamarin_term::lterm::LNTerm;
-    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::rewriting::RRule;
     use tamarin_term::term::f_app_acfct;
 
@@ -191,7 +191,7 @@ fn nf_memo_agrees_with_unmemoized_verdicts() {
         .expect("subterm-RHS st rule"),
     );
     let sig = sig.refresh();
-    let maude = MaudeHandle::start(&mp, sig.clone()).unwrap();
+    let maude = AlgebraSession::start(&mp, sig.clone()).unwrap();
 
     // Rebuilt from scratch on each call: pass 2 gets fresh allocations.
     let candidates = || -> Vec<LNTerm> {

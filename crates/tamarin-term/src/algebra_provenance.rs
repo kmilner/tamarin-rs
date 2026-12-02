@@ -1,7 +1,7 @@
 //! Which component produced each algebra answer of a session.
 //!
 //! The tallies by [`Origin`] measure how much of the answers of the backend
-//! handle ([`crate::maude_proc::MaudeHandle`]) rest on a whole-command
+//! handle ([`crate::maude_proc::AlgebraSession`]) rest on a whole-command
 //! theorem. Classification is conservative: an answer assembled in Rust from
 //! several checked kernels counts as native Rust, not as proved.
 //!
@@ -27,7 +27,7 @@ pub enum Origin {
     /// unchecked premise about the theory. The export either computed the
     /// answer or accepted the answer of an unverified solver as a certificate
     /// for the whole command. On proved-only a normal-form verdict counts
-    /// here on any table (`MaudeHandle::is_normal_form`).
+    /// here on any table (`AlgebraSession::is_normal_form`).
     Proved,
     /// One Lean export whose theorem assumes the rule table is convergent
     /// with the finite variant property, on a table the certifier did not
@@ -73,7 +73,7 @@ pub enum SolverAnswer {
     /// The equation store asked the handle: on Maude and native for the
     /// AC/C equations left by the free unifier, whose answer it composes with
     /// the free unifier's; on proved-only for the whole request
-    /// (`MaudeHandle::certified_unify_split`).
+    /// (`AlgebraSession::certified_unify_split`).
     UnifySentOn,
     /// The normal-form check decided a term without asking the handle.
     NormalFormStructural,

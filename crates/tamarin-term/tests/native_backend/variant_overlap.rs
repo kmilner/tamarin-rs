@@ -29,15 +29,16 @@ fn boxed(input: LNTerm) -> LNTerm {
     f_app_no_eq(symbol(b"box", 1), vec![input])
 }
 
-fn handle(rules: Vec<(LNTerm, LNTerm)>) -> MaudeHandle {
-    MaudeHandle::start_with_backend(MISSING, signature(rules), AlgebraBackend::ProvedOnly).unwrap()
+fn handle(rules: Vec<(LNTerm, LNTerm)>) -> AlgebraSession {
+    AlgebraSession::start_with_backend(MISSING, signature(rules), AlgebraBackend::ProvedOnly)
+        .unwrap()
 }
 
 /// A session whose theory author asserts convergence. Its `reduce` relies on
 /// that premise for a table the certifier does not accept, where a raw
 /// session reports the table.
-fn theory(rules: Vec<(LNTerm, LNTerm)>) -> MaudeHandle {
-    MaudeHandle::start_for_tamarin_theory(
+fn theory(rules: Vec<(LNTerm, LNTerm)>) -> AlgebraSession {
+    AlgebraSession::start_for_tamarin_theory(
         MISSING,
         signature(rules),
         AlgebraBackend::ProvedOnly,

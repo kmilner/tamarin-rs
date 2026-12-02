@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{frees, rename_avoiding, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::maude_proc::{AlgebraSession, MaudeError};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
@@ -67,7 +67,7 @@ fn force_pairs(env: &mut Renaming, a: &LNTerm, b: &LNTerm) -> Option<()> {
 }
 
 struct Alignment<'a> {
-    maude: &'a MaudeHandle,
+    maude: &'a AlgebraSession,
     actual_fixed: Vec<LNFact>,
     expected_fixed: Vec<LNFact>,
     expected: Vec<LNFact>,
@@ -269,7 +269,7 @@ impl Alignment<'_> {
 }
 
 pub(super) fn align_rule(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     member: &ProtoRuleE,
     computed: &ProtoRuleE,
 ) -> Result<Option<Vec<LNFact>>, MaudeError> {

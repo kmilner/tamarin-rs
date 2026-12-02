@@ -30,7 +30,7 @@ fn bilinear_variants_preserve_open_scalars_and_kind_level_pairing() {
     let expected_mask = emap(node(), base.clone());
     let action = |s| pmult(s, base.clone());
     let query = f_app_list(vec![action(x.clone()), x.clone(), mask.clone()]);
-    let check = |h: &MaudeHandle| {
+    let check = |h: &AlgebraSession| {
         let rows = h.variants(&query).unwrap();
         let (mut open, mut unit) = (false, false);
         for row in rows {
@@ -53,9 +53,11 @@ fn bilinear_variants_preserve_open_scalars_and_kind_level_pairing() {
         assert_eq!(h.reduce(&blocked).unwrap(), blocked);
     };
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        check(&MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap());
+        check(
+            &AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap(),
+        );
     }
-    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let h = AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     check(&h);
     assert_eq!(h.stats().var_count, 0);
     assert_eq!(h.stats().norm_count, 0);
@@ -84,10 +86,10 @@ fn bilinear_extraction_on_both_sides_cancels_under_xor_and_user_equations() {
     let expected = pair(node(), zero_const());
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&input).unwrap(), expected);
     }
-    let h = MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let h = AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
     assert_eq!(h.reduce(&input).unwrap(), expected);
     assert_eq!(h.stats().norm_count, 0);
 }

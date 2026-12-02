@@ -30,7 +30,7 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
     use crate::builtin::{fst, pair, pk, sdec, senc, sign, true_const, verify};
     use crate::lean_unification::test_support::reduction_for_convergent_theory;
     use crate::lterm::pub_term;
-    use crate::maude_proc::MaudeHandle;
+    use crate::maude_proc::AlgebraSession;
 
     let sig = dh_with_destructors();
     let message = pub_term("message");
@@ -64,7 +64,7 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
         }
         assert!(open && success);
     };
-    let native = MaudeHandle::start_for_tamarin_theory(
+    let native = AlgebraSession::start_for_tamarin_theory(
         "/nonexistent/maude",
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -73,7 +73,7 @@ fn native_oracle_constructor_extension_reduces_and_generates_guarded_variants() 
     .unwrap();
     check_rows(native.variants(&query).unwrap());
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(maude.reduce(&ground).unwrap(), true_const());
         check_rows(maude.variants(&query).unwrap());
     }
@@ -85,7 +85,7 @@ fn native_oracle_declared_ac_group_composes_with_builtin_groups() {
     use crate::builtin::{emap, pmult};
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, Privacy};
     use crate::lterm::pub_term;
-    use crate::maude_proc::MaudeHandle;
+    use crate::maude_proc::AlgebraSession;
     use crate::subterm_rule::{CtxtStRule, StRhs};
     use crate::term::f_app_ac;
 
@@ -122,7 +122,7 @@ fn native_oracle_declared_ac_group_composes_with_builtin_groups() {
         xor(base.clone(), zero_const()),
     );
     assert!(session_table(&sig).certifies(0).unwrap());
-    let h = MaudeHandle::start_with_backend(
+    let h = AlgebraSession::start_with_backend(
         "/nonexistent/maude",
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -131,7 +131,7 @@ fn native_oracle_declared_ac_group_composes_with_builtin_groups() {
     assert_eq!(h.reduce(&input).unwrap(), zero_const());
     assert_eq!(h.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&input).unwrap(), zero_const());
     }
 }
@@ -141,7 +141,7 @@ fn native_oracle_ac_unit_reduces_only_with_a_message_partner() {
     use crate::algebra_backend::AlgebraBackend;
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::lterm::{pub_term, Name, NameTag};
-    use crate::maude_proc::MaudeHandle;
+    use crate::maude_proc::AlgebraSession;
     use crate::rewriting::RRule;
     use crate::subterm_rule::rrule_to_ctxt_st_rule;
     use crate::term::{f_app_ac, f_app_no_eq, Term};
@@ -180,14 +180,14 @@ fn native_oracle_ac_unit_reduces_only_with_a_message_partner() {
             .refresh(),
     ] {
         assert!(session_table(&sig).certifies(0).unwrap());
-        let native = MaudeHandle::start_with_backend(
+        let native = AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             sig.clone(),
             AlgebraBackend::ProvedOnly,
         )
         .unwrap();
         let oracle = tamarin_test_support::require_maude_path().map(|path| {
-            MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap()
+            AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap()
         });
         for (input, expected) in &queries {
             assert_eq!(native.reduce(input).unwrap(), *expected);
@@ -205,7 +205,7 @@ fn native_oracle_constructor_results_rebuild_the_open_capture() {
     use crate::builtin::union;
     use crate::function_symbols::{Constructability, FunSym, NoEqSym, Privacy};
     use crate::lterm::{pub_term, LSort, LVar, Name, NameTag};
-    use crate::maude_proc::MaudeHandle;
+    use crate::maude_proc::AlgebraSession;
     use crate::maude_sig::mset_maude_sig;
     use crate::rewriting::RRule;
     use crate::subst::apply_vterm;
@@ -237,7 +237,7 @@ fn native_oracle_constructor_results_rebuild_the_open_capture() {
         product.clone(),
     ]);
     let open_msg = |t: &LNTerm| matches!(t, Term::Lit(Lit::Var(v)) if v.sort == LSort::Msg);
-    let check_rows = |h: &MaudeHandle, oracle: Option<&MaudeHandle>| {
+    let check_rows = |h: &AlgebraSession, oracle: Option<&AlgebraSession>| {
         let mut open = false;
         let mut specialized = false;
         assert_eq!(h.reduce(&product).unwrap(), product);
@@ -276,12 +276,12 @@ fn native_oracle_constructor_results_rebuild_the_open_capture() {
         theory.merge(xor_maude_sig()).refresh(),
     ] {
         let oracle = tamarin_test_support::require_maude_path().map(|path| {
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap()
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap()
         });
         if let Some(maude) = &oracle {
             check_rows(maude, None);
         }
-        let h = MaudeHandle::start_with_backend(
+        let h = AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             sig.clone(),
             AlgebraBackend::ProvedOnly,
@@ -307,7 +307,7 @@ fn native_oracle_defined_patterns_and_results_join_on_specialization() {
     use crate::builtin::union;
     use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::lterm::{pub_term, LSort, LVar, Name, NameTag};
-    use crate::maude_proc::MaudeHandle;
+    use crate::maude_proc::AlgebraSession;
     use crate::maude_sig::mset_maude_sig;
     use crate::rewriting::RRule;
     use crate::subst::apply_vterm;
@@ -353,7 +353,7 @@ fn native_oracle_defined_patterns_and_results_join_on_specialization() {
         input.clone(),
         mask,
     ]);
-    let check_rows = |h: &MaudeHandle| {
+    let check_rows = |h: &AlgebraSession| {
         let (mut open, mut hit) = (false, false);
         for row in h.variants(&query).unwrap() {
             assert!(row.iter().all(|(v, _)| *v == key));
@@ -374,10 +374,10 @@ fn native_oracle_defined_patterns_and_results_join_on_specialization() {
     };
     if let Some(path) = tamarin_test_support::require_maude_path() {
         check_rows(
-            &MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap(),
+            &AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap(),
         );
     }
-    let h = MaudeHandle::start_with_backend(
+    let h = AlgebraSession::start_with_backend(
         "/nonexistent/maude",
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -404,7 +404,7 @@ fn native_oracle_defined_patterns_and_results_join_on_specialization() {
     sig = sig.refresh();
     assert!(admitted(&sig));
     let mixed = join_a(decoder(outer(a.clone())));
-    let mixed_handle = MaudeHandle::start_with_backend(
+    let mixed_handle = AlgebraSession::start_with_backend(
         "/nonexistent/maude",
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -414,7 +414,7 @@ fn native_oracle_defined_patterns_and_results_join_on_specialization() {
     assert_eq!(mixed_handle.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let maude =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         assert_eq!(maude.reduce(&mixed).unwrap(), b);
     }
 

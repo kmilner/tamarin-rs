@@ -7,18 +7,18 @@ use crate::constraint::solver::search::run_proof_search;
 use crate::constraint::system::System;
 use crate::theory::ProofTree;
 use tamarin_term::lterm::{LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_term::maude_sig::pair_maude_sig;
 
 /// A maude handle for the pins below, or `None` only when the run has
 /// explicitly opted out via `TAM_ALLOW_NO_MAUDE=1` — resolution and the
 /// loud-failure policy live in [`tamarin_test_support::require_maude_path`].
-fn maude() -> Option<MaudeHandle> {
+fn maude() -> Option<AlgebraSession> {
     let path = tamarin_test_support::require_maude_path()?;
     // A maude that resolved but will not start is the same misconfiguration
     // as a dangling MAUDE_PATH: swallowing it with `.ok()` would silently
     // skip every pin in this file, so fail loudly instead.
-    Some(MaudeHandle::start(&path, pair_maude_sig()).unwrap_or_else(|e| {
+    Some(AlgebraSession::start(&path, pair_maude_sig()).unwrap_or_else(|e| {
         panic!("maude at {path} failed to start: {e:?} — every maude-backed pin here would otherwise skip silently")
     }))
 }

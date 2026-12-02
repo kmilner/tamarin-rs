@@ -5,7 +5,7 @@ use crate::builtin::msg_var;
 use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
 use crate::lean_unification::Substitutions;
 use crate::lterm::{LNTerm, LSort, LVar};
-use crate::maude_proc::MaudeHandle;
+use crate::maude_proc::AlgebraSession;
 use crate::maude_sig::{hash_maude_sig, MaudeSig};
 use crate::rewriting::RRule;
 use crate::subterm_rule::rrule_to_ctxt_st_rule;
@@ -21,12 +21,12 @@ fn add_rule(sig: &mut MaudeSig, lhs: LNTerm, rhs: LNTerm) {
         .insert(rrule_to_ctxt_st_rule(&RRule::new(lhs, rhs)).unwrap());
 }
 
-fn handles(sig: MaudeSig) -> Option<(MaudeHandle, MaudeHandle)> {
+fn handles(sig: MaudeSig) -> Option<(AlgebraSession, AlgebraSession)> {
     let path = require_maude_path()?;
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
-    let maude = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
     Some((native, maude))
 }
 
@@ -97,7 +97,7 @@ impl Query {
 // variant generation omits its extension. Check coverage over rigid name
 // multiplicities and every subset of the two markers in each actual input.
 fn check_ground_coverage(
-    maude: &MaudeHandle,
+    maude: &AlgebraSession,
     slots: &[LNTerm],
     rows: &Substitutions,
     op: AcSym,
@@ -194,7 +194,7 @@ fn native_oracle_finite_ac_variants_need_the_coherence_extension() {
     }
     let (sig, extended) = (sig.refresh(), extended.refresh());
     let start = |sig: &MaudeSig| {
-        MaudeHandle::start_for_tamarin_theory(
+        AlgebraSession::start_for_tamarin_theory(
             "/nonexistent",
             sig.clone(),
             AlgebraBackend::ProvedOnly,
@@ -205,9 +205,9 @@ fn native_oracle_finite_ac_variants_need_the_coherence_extension() {
     let coherent = start(&extended);
     let oracles = tamarin_test_support::maude_path().map(|path| {
         let raw =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         let extended =
-            MaudeHandle::start_with_backend(&path, extended.clone(), AlgebraBackend::Maude)
+            AlgebraSession::start_with_backend(&path, extended.clone(), AlgebraBackend::Maude)
                 .unwrap();
         (raw, extended)
     });
@@ -276,7 +276,7 @@ fn native_oracle_finite_commutative_frontier_keeps_both_orientations() {
     };
     // The certifier does not accept a rule at a commutative root, so the
     // values are read through the session of a theory.
-    let native = MaudeHandle::start_for_tamarin_theory(
+    let native = AlgebraSession::start_for_tamarin_theory(
         "/nonexistent",
         sig,
         AlgebraBackend::ProvedOnly,
@@ -340,11 +340,11 @@ fn native_oracle_stale_free_rule_head_cannot_certify_a_false_normal_form() {
     let mut sig = hash_maude_sig();
     add_rule(&mut sig, t.clone(), x.clone());
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
     assert_eq!(native.reduce(&t).unwrap(), x);
     if let Some(path) = tamarin_test_support::maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&t).unwrap(), x);
     }
 }
@@ -397,7 +397,7 @@ fn total_free_variants_preserve_erased_keys_and_retained_narrowing_choices() {
     add_rule(&mut sig, at(x.clone(), y.clone()), y.clone());
     let sig = sig.refresh();
     let native =
-        MaudeHandle::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
             .unwrap();
     let erased = (0..10).fold(x.clone(), |t, _| unbox(t));
     let expected = valued_variant_rows(&native, &[unbox(y.clone()), x.clone(), y.clone()]);
@@ -411,7 +411,7 @@ fn total_free_variants_preserve_erased_keys_and_retained_narrowing_choices() {
     );
     assert_eq!(native.stats().var_count, 0);
     if let Some(path) = tamarin_test_support::configured_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         let small = [at(unbox(x.clone()), unbox(y.clone())), x, y];
         assert_eq!(valued_variant_rows(&oracle, &small), expected);
     }

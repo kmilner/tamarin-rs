@@ -19,7 +19,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::maude_proc::AlgebraSession;
 use tamarin_theory::constraint::solver::search::{ProofNode, ProofStatus};
 use tamarin_theory::constraint::system::System;
 use tamarin_theory::module::ModuleType;
@@ -461,7 +461,7 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // discarded.
     let _ = ensure_maude(args, &maude_path);
     let start_maude = |sig| {
-        MaudeHandle::start_for_tamarin_theory(
+        AlgebraSession::start_for_tamarin_theory(
             &maude_path,
             sig,
             args.algebra_backend,

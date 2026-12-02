@@ -217,7 +217,7 @@ type NfMemo = tamarin_utils::FastMap<tamarin_term::lterm::LNTerm, bool>;
 /// Maude match per Ac-/C-headed st-rule LHS.
 fn nf_memoized(
     msig: &tamarin_term::maude_sig::MaudeSig,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
 ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
@@ -242,7 +242,7 @@ fn nf_memoized(
 /// `WithMaude` reader, and the handle is what lets `struleApplicable`
 /// AC-match the user-`[AC]` cancellation equations (`xorr(x, x) = zeroo`).
 fn any_non_nf(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    maude: &tamarin_term::maude_proc::AlgebraSession,
     msig: &tamarin_term::maude_sig::MaudeSig,
     irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
     memo: &mut NfMemo,
@@ -1612,7 +1612,7 @@ pub fn maybe_non_normal_terms_nodes(
 /// probes every candidate against that same snapshot). The predicate does
 /// not advance the fresh counter.
 pub struct SubstNfChecker {
-    maude: tamarin_term::maude_proc::MaudeHandle,
+    maude: tamarin_term::maude_proc::AlgebraSession,
     /// O(1) `Arc` snapshot of `sys.nodes`, pinned at construction.
     /// `System.nodes` is `Arc`-COW (mutations go through `Arc::make_mut`
     /// or wholesale replacement), so this snapshot cannot change under
@@ -1644,7 +1644,7 @@ pub struct SubstNfChecker {
 }
 
 impl SubstNfChecker {
-    pub fn new(maude: &tamarin_term::maude_proc::MaudeHandle, sys: &System) -> Self {
+    pub fn new(maude: &tamarin_term::maude_proc::AlgebraSession, sys: &System) -> Self {
         SubstNfChecker {
             maude: maude.clone(),
             nodes: sys.nodes.clone(),

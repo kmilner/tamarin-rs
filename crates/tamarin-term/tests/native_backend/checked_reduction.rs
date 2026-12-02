@@ -28,7 +28,7 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
     // rewrite path and keeps the Node outside the redex; a raw session
     // reports the table.
     let theory = |sig| {
-        MaudeHandle::start_for_tamarin_theory(
+        AlgebraSession::start_for_tamarin_theory(
             MISSING,
             sig,
             AlgebraBackend::ProvedOnly,
@@ -37,8 +37,8 @@ fn complete_table_reduction_certifies_the_whole_kind_level_context() {
         .unwrap()
     };
     let raw =
-        |sig| MaudeHandle::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
-    let uncertified = |h: &MaudeHandle| {
+        |sig| AlgebraSession::start_with_backend(MISSING, sig, AlgebraBackend::ProvedOnly).unwrap();
+    let uncertified = |h: &AlgebraSession| {
         assert!(matches!(
             h.reduce(&input),
             Err(MaudeError::UnsupportedOperation(
@@ -102,7 +102,7 @@ fn general_reduction_composes_a_user_equation_with_dh_exponent_cancellation() {
         Some(original.clone())
     );
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&input).unwrap(), original);
         assert_eq!(oracle.stats().norm_count, 1);
     }
@@ -137,12 +137,12 @@ fn certified_mixed_table_retries_reduction_past_the_checked_depth() {
     let input = wrap((0..33).fold(ok.clone(), |t, _| scan_once(t)));
     let expected = wrap(ok);
     let sig = sig.refresh();
-    let h =
-        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
+    let h = AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
+        .unwrap();
     assert_eq!(h.reduce(&input).unwrap(), expected);
     assert_eq!(h.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&input).unwrap(), expected);
     }
 }
@@ -167,7 +167,7 @@ fn full_table_checks_macro_expansion_at_the_term_boundary() {
     );
     // Parser macros disable RuleTable preparation. A protocol session still
     // reduces and lists variants using the expanded terms and source rules.
-    let handle = MaudeHandle::start_for_tamarin_theory(
+    let handle = AlgebraSession::start_for_tamarin_theory(
         MISSING,
         sig.clone(),
         AlgebraBackend::ProvedOnly,
@@ -220,7 +220,7 @@ fn certified_constant_definition_expands_in_a_wide_kind_level_product() {
             positions: vec![],
         },
     ));
-    let h = MaudeHandle::start_with_backend(MISSING, sig.refresh(), AlgebraBackend::ProvedOnly)
+    let h = AlgebraSession::start_with_backend(MISSING, sig.refresh(), AlgebraBackend::ProvedOnly)
         .unwrap();
     // The Node child forces the general kind-level path. Its bounded search
     // cannot preflight the 64 other factors, but the table certificate is total.
@@ -250,8 +250,8 @@ fn projection_tables_reduce_inside_wide_kind_level_contexts() {
     let sig = pair_maude_sig()
         .merge(mset_maude_sig())
         .merge(sym_enc_maude_sig());
-    let h =
-        MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap();
+    let h = AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly)
+        .unwrap();
     let node = Term::Lit(Lit::Var(LVar::new("outside", LSort::Node, 0)));
     let a = pub_term("a");
     let b = pub_term("b");
@@ -275,7 +275,7 @@ fn projection_tables_reduce_inside_wide_kind_level_contexts() {
     assert_eq!(h.reduce(&input).unwrap(), expected);
     assert_eq!(h.stats().norm_count, 0);
     if let Some(path) = tamarin_test_support::require_maude_path() {
-        let oracle = MaudeHandle::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(oracle.reduce(&input).unwrap(), expected);
         assert_eq!(oracle.stats().norm_count, 1);
     }

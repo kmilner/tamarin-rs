@@ -159,7 +159,7 @@ fn factor_unification(
 }
 
 /// A unification request of the equation store split as the store keeps its
-/// answer ([`MaudeHandle::certified_unify_split`]): the free unifier, the
+/// answer ([`AlgebraSession::certified_unify_split`]): the free unifier, the
 /// equations it leaves (with it applied), and their unifiers, which are
 /// composed with it. No unifiers are listed when no equation is left.
 #[derive(Clone)]
@@ -170,7 +170,7 @@ pub struct UnifySplit {
 }
 
 /// What the store's free unifier proposes for a request on proved-only
-/// ([`MaudeHandle::free_split`]): its unifier, the equations it leaves, and
+/// ([`AlgebraSession::free_split`]): its unifier, the equations it leaves, and
 /// where it leaves some, the family native lists for them with that family's
 /// compositions with the free unifier.
 #[cfg(feature = "lean-unification")]
@@ -372,7 +372,7 @@ struct MaudeCacheStats {
     #[cfg(feature = "lean-unification")]
     match_fresh_nanos: AtomicU64,
     /// On proved-only, the solver's normal-form questions
-    /// [`MaudeHandle::is_normal_form`] was asked, those it answered from its
+    /// [`AlgebraSession::is_normal_form`] was asked, those it answered from its
     /// memo, those of its other answers that were "not normal", and the time
     /// its other answers took. (What `norm::go_nf` decides on the other
     /// backends is counted among the solver's answers of the provenance
@@ -410,7 +410,7 @@ impl Drop for Timed<'_> {
 }
 
 /// The unifications of the equation store (`EquationStore::add_eqs`) on
-/// proved-only ([`MaudeHandle::certified_unify_split`]): those with no
+/// proved-only ([`AlgebraSession::certified_unify_split`]): those with no
 /// unifier, those whose split lists the proved unifier's family as it
 /// stands (`equal`) or once the unify check accepted it (`checked`), and
 /// those the store took as the proved family whole (`whole`), all afresh,
@@ -439,7 +439,7 @@ struct StoreSplitStats {
 
 /// On proved-only, the unification requests answered afresh (not from the
 /// memo of answers) and what became of the family native lists for each
-/// ([`MaudeHandle::certified_unifiers`]): it was the proved unifier's family
+/// ([`AlgebraSession::certified_unifiers`]): it was the proved unifier's family
 /// (`equal`), it could not be listed (`unavailable`) or written for the check
 /// (`unencodable`: a member binds a variable outside the request, or has a
 /// term outside the theory), it has more rows than the check takes
@@ -545,7 +545,7 @@ pub struct SharedMaudeCaches {
     /// during a single proof.  Caching cuts those repeat round-trips.
     reduce: Mutex<tamarin_utils::FastMap<LNTerm, (LNTerm, Origin)>>,
     /// Proved-only's normal-form verdicts by term
-    /// ([`MaudeHandle::is_normal_form`]): each is the proved normalizer's
+    /// ([`AlgebraSession::is_normal_form`]): each is the proved normalizer's
     /// reply on that term compared with it, a function of the term and the
     /// session's table.
     normal_forms: Mutex<tamarin_utils::FastMap<LNTerm, bool>>,
@@ -590,7 +590,7 @@ pub struct SharedMaudeCaches {
         Mutex<tamarin_utils::FastMap<(LNTerm, crate::lean_unification::Substitutions), Origin>>,
     /// Which component produced each answer of this session.
     provenance: Provenance,
-    /// Memo for `unifiable(...)` queries — see `MaudeHandle::unifiable`.
+    /// Memo for `unifiable(...)` queries — see `AlgebraSession::unifiable`.
     /// Caches the *boolean* outcome (true = at least one unifier exists).
     /// Proved-only stores here what the proved existence export decided; it
     /// reads a family in `proved_unify` first, and never reads an entry of
@@ -632,9 +632,9 @@ pub struct SharedMaudeCaches {
     /// the existence of AC matchers alone. Emptied when it outgrows
     /// [`PERMUTATION_MEMO_NODES`].
     permutations: Mutex<PermutationMemo>,
-    /// Memo for [`MaudeHandle::certified_unify_split`], by the equations as
+    /// Memo for [`AlgebraSession::certified_unify_split`], by the equations as
     /// the equation store sent them. Its answer is a function of the request
-    /// alone, as the answers of [`MaudeHandle::unify`] it is built from are.
+    /// alone, as the answers of [`AlgebraSession::unify`] it is built from are.
     #[cfg(feature = "lean-unification")]
     store_splits: Mutex<SplitMemo>,
     stats: MaudeCacheStats,
@@ -647,7 +647,7 @@ impl SharedMaudeCaches {
     /// Inside a parallel job whose result the caller may still discard
     /// (`CancellationScope::job`) the failure belongs to that job: every
     /// later backend call of the job fails with it, the job can publish
-    /// nothing ([`MaudeHandle::check_backend_status`]), and the failure
+    /// nothing ([`AlgebraSession::check_backend_status`]), and the failure
     /// reaches the session only when a result of the job is used
     /// (`CancellationToken::inherit`). So a branch that a sequential search
     /// never visits cannot fail the run. Anywhere else the failure is
@@ -679,7 +679,7 @@ impl SharedMaudeCaches {
 }
 
 /// What native or proved-only made of a `get variants` command
-/// ([`MaudeHandle::variants_as_maude`]): the verdict, and why the contract
+/// ([`AlgebraSession::variants_as_maude`]): the verdict, and why the contract
 /// export gave up on it, if it did.
 #[cfg(feature = "lean-unification")]
 #[derive(Clone)]
@@ -729,7 +729,7 @@ impl MaudeVariants {
 }
 
 /// Why the contract export of Maude's listings did not answer a `get
-/// variants` command ([`MaudeHandle::variants_as_maude`]), for the error that
+/// variants` command ([`AlgebraSession::variants_as_maude`]), for the error that
 /// stops the session.
 #[cfg(feature = "lean-unification")]
 #[derive(Clone, Debug)]
@@ -820,7 +820,7 @@ fn job_failure_error(failure: &cancellation::Failure) -> MaudeError {
 /// Fails when the parallel job running on this thread, or a job around it,
 /// has run into a backend failure. Such a job may have continued with a
 /// placeholder, so its result is the failure and nothing else. A job ends
-/// with this check where it cannot reach [`MaudeHandle::check_backend_status`].
+/// with this check where it cannot reach [`AlgebraSession::check_backend_status`].
 pub fn job_status() -> Result<(), MaudeError> {
     match cancellation::job_failure() {
         Some(failure) => Err(job_failure_error(&failure)),
@@ -1315,7 +1315,7 @@ impl UnifyMemo {
     }
 }
 
-/// The answers of [`MaudeHandle::certified_unify_split`] by the equations as
+/// The answers of [`AlgebraSession::certified_unify_split`] by the equations as
 /// sent: `None` where the request has no unifier.
 #[cfg(feature = "lean-unification")]
 #[derive(Default)]
@@ -1407,7 +1407,7 @@ pub const UNCERTIFIED_TABLE: &str =
 /// convergence premise for an uncertified table. `unify`, on proved-only,
 /// answers a unification with the total unifier's family alone, without
 /// proposing native's family to the check of
-/// [`MaudeHandle::certified_unifiers`]. The rest of the struct holds the
+/// [`AlgebraSession::certified_unifiers`]. The rest of the struct holds the
 /// bounds that the other `TAM_RS_*` variables below set.
 #[cfg(feature = "lean-unification")]
 #[derive(Debug, Clone, Copy)]
@@ -1464,7 +1464,7 @@ pub(crate) enum SplitFault {
 #[cfg(all(test, feature = "lean-unification"))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProposerFault {
-    /// The first export [`MaudeHandle::native_unifiers`] asks fails.
+    /// The first export [`AlgebraSession::native_unifiers`] asks fails.
     Export(crate::lean_unification::Error),
 }
 
@@ -1613,7 +1613,7 @@ pub(crate) fn unsupported_variants<T>(result: &Result<T, MaudeError>) -> bool {
 }
 
 /// The work bound of one call of the unify check on proved-only
-/// ([`MaudeHandle::certified_unifiers`]), in questions asked. The check
+/// ([`AlgebraSession::certified_unifiers`]), in questions asked. The check
 /// lists the proved family again and matches every member of it against the
 /// family proposed, which can cost far more than listing it: on two stress
 /// tests of wide AC products it asked more than 2^24 questions where the
@@ -1726,7 +1726,7 @@ enum NativeFailure {
 /// Map a native runtime error. Cancellation stays a clean cancellation and
 /// is never latched. Any other error invalidates the session: a caller that
 /// recovers from the returned error still cannot publish a result, see
-/// [`MaudeHandle::check_backend_status`]. Only native and proved-only reach
+/// [`AlgebraSession::check_backend_status`]. Only native and proved-only reach
 /// Lean.
 ///
 /// Inside [`proposing`] an error is returned without being latched: the
@@ -1767,7 +1767,7 @@ thread_local! {
 /// returned along the whole path to the caller, so no part of `work` goes on
 /// with a placeholder, and a memo keeps only what was computed without one.
 /// A placeholder of a caller with no error channel
-/// ([`MaudeHandle::record_failure`]) is still latched.
+/// ([`AlgebraSession::record_failure`]) is still latched.
 #[cfg(feature = "lean-unification")]
 fn proposing<T>(work: impl FnOnce() -> T) -> T {
     struct Scope;
@@ -1817,7 +1817,7 @@ struct MaudeProcessInner {
     stdout: Option<ChildStdout>,
     stats: MaudeStats,
     /// The theory signature — immutable after `start()`.  Shared (`Arc`) with
-    /// the owning `MaudeHandle` so reads via `MaudeHandle::maude_sig()` are a
+    /// the owning `AlgebraSession` so reads via `AlgebraSession::maude_sig()` are a
     /// refcount bump rather than a deep clone taken under this IPC mutex.
     sig: Arc<MaudeSig>,
     /// The session's caches, for the failure latch alone: a native or
@@ -2211,7 +2211,7 @@ fn check_name_registration(reply: &[u8]) -> Result<(), MaudeError> {
 /// IPC inside `inner` — without this split, the watchdog deadlocks
 /// trying to acquire the same mutex the blocked reader holds.
 #[derive(Clone)]
-pub struct MaudeHandle {
+pub struct AlgebraSession {
     backend: AlgebraBackend,
     /// The caller supplied Tamarin's canonical, finite-variant theory premises.
     #[cfg(feature = "lean-unification")]
@@ -2242,13 +2242,13 @@ pub struct MaudeHandle {
     reference: Reference,
 }
 
-impl std::fmt::Debug for MaudeHandle {
+impl std::fmt::Debug for AlgebraSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MaudeHandle({:?})", self.backend)
+        write!(f, "AlgebraSession({:?})", self.backend)
     }
 }
 
-impl MaudeHandle {
+impl AlgebraSession {
     /// The session's theory description, built once for all the handles
     /// that share the session's caches, which all have this signature.
     /// `None` when it cannot express the signature.
@@ -2388,7 +2388,7 @@ impl MaudeHandle {
         if backend.uses_maude() {
             inner.with_cancellation(MaudeProcessInner::initialize)?;
         }
-        Ok(MaudeHandle {
+        Ok(AlgebraSession {
             backend,
             #[cfg(feature = "lean-unification")]
             theory_fallback: false,

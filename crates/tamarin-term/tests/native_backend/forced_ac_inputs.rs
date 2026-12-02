@@ -28,8 +28,8 @@ fn rows(p: LNTerm, s: LNTerm, q: LNTerm, t: LNTerm) -> [Equal<LNTerm>; 2] {
 
 type Family = BTreeSet<Vec<Vec<usize>>>;
 
-fn handle(sig: &MaudeSig) -> MaudeHandle {
-    MaudeHandle::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap()
+fn handle(sig: &MaudeSig) -> AlgebraSession {
+    AlgebraSession::start_with_backend(MISSING, sig.clone(), AlgebraBackend::ProvedOnly).unwrap()
 }
 
 /// The family the native backend lists, after asking a second handle the
@@ -161,7 +161,7 @@ fn check_against_maude(
     assert!(family.contains(principal));
     if let Some(path) = tamarin_test_support::require_maude_path() {
         let oracle =
-            MaudeHandle::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
         let reference = oracle.unify(equations).unwrap();
         assert_eq!(reference.len(), size);
         assert_eq!(unnamed(&arms, keys), unnamed(&reference, keys));

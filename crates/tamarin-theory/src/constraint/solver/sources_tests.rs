@@ -136,8 +136,8 @@ fn chain_goal_counted() {
 fn start_maude(
     path: &str,
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> tamarin_term::maude_proc::MaudeHandle {
-    tamarin_term::maude_proc::MaudeHandle::start(path, sig).unwrap_or_else(|e| {
+) -> tamarin_term::maude_proc::AlgebraSession {
+    tamarin_term::maude_proc::AlgebraSession::start(path, sig).unwrap_or_else(|e| {
         panic!(
             "maude at {path} failed to start: {e:?} — every maude-backed \
              test here would otherwise skip silently"
@@ -645,14 +645,14 @@ fn natural_source_match_picks_the_same_binding_map_across_backends() {
     use tamarin_term::algebra_backend::AlgebraBackend;
     use tamarin_term::builtin::nat_plus;
     use tamarin_term::function_symbols::nat_one_sym;
-    use tamarin_term::maude_proc::MaudeHandle;
+    use tamarin_term::maude_proc::AlgebraSession;
     use tamarin_term::maude_sig::nat_maude_sig;
     use tamarin_term::term::f_app_no_eq;
     let Some(path) = require_maude_path() else {
         return;
     };
     let context = |backend| {
-        let handle = MaudeHandle::start_with_backend(&path, nat_maude_sig(), backend).unwrap();
+        let handle = AlgebraSession::start_with_backend(&path, nat_maude_sig(), backend).unwrap();
         crate::constraint::solver::context::ProofContext::new(handle, Vec::new())
     };
     let mut backends = vec![AlgebraBackend::Maude];
@@ -712,7 +712,7 @@ fn source_probe_reports_ac_match_transport_failure() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::MaudeHandle::start_with_backend(
+    let maude = tamarin_term::maude_proc::AlgebraSession::start_with_backend(
         &path,
         tamarin_term::maude_sig::dh_maude_sig(),
         tamarin_term::algebra_backend::AlgebraBackend::Maude,
