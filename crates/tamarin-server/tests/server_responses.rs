@@ -3,7 +3,7 @@
 
 //! The server-response table: every row of `tests/fixtures/server_responses.tsv`
 //! is one HTTP request whose answer is compared with the Haskell server's,
-//! captured by `tests/capture_haskell_fixtures.sh` from the same table.
+//! captured by `scripts/capture_server_refs.sh` from the same table.
 //!
 //! The table's header documents the columns and comparison modes.  Rows run
 //! in groups: a `SERVE` row starts one fresh server with one theory loaded at
@@ -324,6 +324,6 @@ fn every_capture_belongs_to_a_row() {
     assert!(
         orphans.is_empty() && missing.is_empty(),
         "captures no row names: {orphans:?}; rows naming a missing capture: {missing:?} \
-         (re-run tests/capture_haskell_fixtures.sh)"
+         (re-run scripts/capture_server_refs.sh)"
     );
 }

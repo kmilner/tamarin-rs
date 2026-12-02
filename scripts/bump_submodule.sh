@@ -111,7 +111,7 @@ fi
 staged_outputs="tamarin-prover gitlink"
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
     "$root/setup.sh" testing
-    "$root/crates/tamarin-server/tests/capture_haskell_fixtures.sh"
+    "$root/scripts/capture_server_refs.sh"
     git -C "$root" add "$server_captures_rel"
     staged_outputs="$staged_outputs and refreshed HTTP captures"
     (cd "$root" && cargo build --release)
@@ -131,7 +131,7 @@ for old checkouts while current gates refill their own generation. Re-certify:
      scripts/rs_ref_check.sh generate --certified-by <printed-output-directory>/run.log
   4. scripts/wf_gate.sh && scripts/pretty_gate.sh; run all three flag sweeps
   5. cargo test -p tamarin-server (HTTP captures refreshed automatically above;
-     with SKIP_BUILD=1, build the oracle and run capture_haskell_fixtures.sh first)
+     with SKIP_BUILD=1, build the oracle and run scripts/capture_server_refs.sh first)
   6. scripts/test.sh web
   7. scripts/capture_parse_refs.sh && cargo test -p tamarin-theory --test parse_table
 

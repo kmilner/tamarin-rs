@@ -415,6 +415,12 @@ walks the RS test harness's ladder because its captures must use the maude
   is missing, empty, or fails its `relation` column. Env: `HS_PATH`, `MAUDE`
   (its own harness-mirroring ladder, not the shared resolver — and not
   `MAUDE_PATH`), `FILE_TIMEOUT` (120 s), `ALLOW_ORACLE_REV_MISMATCH`.
+- **`capture_server_refs.sh`** replays
+  `crates/tamarin-server/tests/fixtures/server_responses.tsv` against the
+  pinned Haskell `interactive` server and rewrites the captures under
+  `crates/tamarin-server/tests/fixtures/haskell-responses/` with their
+  `oracle_rev`; `server_responses.rs` replays the same table against the port.
+  `bump_submodule.sh` runs it.
 - **`capture_parse_refs.sh`** refreshes the Haskell accept/reject column in the
   parser test table. Run `cargo test -p tamarin-theory --test parse_table`
   to check the Rust outcomes.
