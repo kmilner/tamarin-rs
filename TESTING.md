@@ -1406,9 +1406,7 @@ There is no switch that skips the check. Where the export gives up or
 declines, or the checker refuses its family, the session stops with "no
 in-process route lists the variants of T on --algebra-backend=B: <why the
 export did not answer, or the checker's reason>. No incomplete set of
-variants was used; --algebra-backend=maude computes them with Maude" (where
-the equations have a name constant, which the Maude backend cannot load
-either, it says that no algebra backend supports one yet). No other route
+variants was used; --algebra-backend=maude computes them with Maude". No other route
 lists a family of variants. The specialised Rust solvers that used to answer
 here (pairing, the exclusive-or of two fresh values, the constructor rule
 table, the joined solver) and the Lean proposers behind them were retired

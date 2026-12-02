@@ -536,24 +536,21 @@ fn unsupported_theory_fails_without_publishing_proofs_or_output_files() {
     );
 }
 
-/// An equation with a name constant: the contract export of Maude's listings
-/// does not take a table that has a name, and the Maude backend cannot load
-/// such a module either. The run stops with an error that says so, and does
-/// not send the user to `--algebra-backend=maude`.
+/// An equation with a fresh name constant, `f(x, ~'c') = x`. The name is one
+/// constant in the rewrite table, the module's equations and every variants
+/// query, so each backend proves what depends on the equation and on `~'c'`
+/// and `~'d'` being two names: the variant of `f(y, z)` that binds `z` to
+/// `~'c'` (a name the query does not have) reads back as that name. Every
+/// family of variants is the proved export's, used without the checker on
+/// the certified table, and no Maude is started.
 #[cfg(feature = "lean-unification")]
 #[test]
-fn a_name_constant_in_the_equations_stops_the_run_without_pointing_at_maude() {
-    let fixture = Fixture::new(
-        "theory NamedEquation begin\n\
-         functions: f/2\n\
-         equations: f(x, ~'c') = x\n\
-         rule R: [In(x)] --[ Seen(f(x, ~'c')) ]-> []\n\
-         lemma seen: exists-trace \"Ex z #i. Seen(z) @ i\"\n\
-         end\n",
-    );
+fn a_name_constant_in_the_equations_is_one_name_on_every_route() {
+    let fixture = Fixture::new(include_str!("fixtures/native_named_equation.spthy"));
     for backend in ["native", "proved-only"] {
         let output = fixture
             .command_on(backend)
+            .env("TAM_MAUDE_CACHE_STATS", "1")
             .arg("--prove")
             .arg(fixture.dir.join("input.spthy"))
             .output()
@@ -562,22 +559,46 @@ fn a_name_constant_in_the_equations_stops_the_run_without_pointing_at_maude() {
             !fixture.dir.join("called").exists(),
             "{backend} invoked Maude"
         );
-        let (code, stdout, stderr) = outcome(&output);
-        assert_ne!(code, Some(0), "{backend}: {stdout}\n{stderr}");
-        assert!(output.stdout.is_empty(), "{backend}: {stdout}");
+        let (code, stdout, _) = outcome(&output);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(code, Some(0), "{backend}: {stdout}\n{stderr}");
+        for verdict in [
+            "hidden_stays_secret (all-traces): verified",
+            "leaked_is_known (all-traces): falsified - found trace",
+            "pair_without_knowing_z (exists-trace): verified",
+            "pair_needs_z (all-traces): falsified - found trace",
+        ] {
+            assert!(stdout.contains(verdict), "{backend}: {verdict}\n{stdout}");
+        }
+        // The variant `z = ~'c'` of the rule `Check`.
+        assert!(stdout.contains("z     = ~'c'"), "{backend}: {stdout}");
+        let counters = |prefix: &str| -> std::collections::BTreeMap<String, u64> {
+            let mut seen = std::collections::BTreeMap::new();
+            for line in stderr.lines() {
+                if let Some(row) = line.strip_prefix(prefix) {
+                    let fresh = row.split(" | ").next().unwrap_or("");
+                    for cell in fresh.split(' ') {
+                        if let Some((name, count)) = cell.split_once('=') {
+                            *seen.entry(name.to_owned()).or_insert(0) +=
+                                count.parse::<u64>().unwrap();
+                        }
+                    }
+                }
+            }
+            seen
+        };
+        // Every variant answer is the proved export's on the certified table.
+        let variants = counters("[ALGEBRA_PROVENANCE] variants fresh: ");
+        assert!(variants["proved"] > 0, "{backend}: {variants:?}");
+        for origin in ["assumed", "native_rust", "shared_rust", "maude"] {
+            assert_eq!(variants[origin], 0, "{backend}: {origin} {variants:?}");
+        }
         assert!(
-            stderr.contains(&format!(
-                "no in-process route lists the variants of LIST(x, f(x, ~'c')) on \
-                 --algebra-backend={backend}: the equations have a name constant"
-            )),
+            stderr.contains("[ALGEBRA_PROVENANCE] rewrite table: certified"),
             "{backend}: {stderr}"
         );
         assert!(
-            stderr.contains("no algebra backend supports name constants in equations yet"),
-            "{backend}: {stderr}"
-        );
-        assert!(
-            !stderr.contains("--algebra-backend=maude"),
+            !stderr.contains("no in-process route lists the variants"),
             "{backend}: {stderr}"
         );
     }

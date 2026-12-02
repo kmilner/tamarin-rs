@@ -128,9 +128,8 @@ nothing).
   normalization and the existence of a unifier have proved exports of their
   own. Variants go first to the same proved generator of Maude's listings;
   on a table the certifier below did not accept, its family is used only
-  once the certificate checker has accepted it. Where the export gives up,
-  is not asked (a rewrite table with a name constant) or the checker
-  refuses its family, the run stops with an error.
+  once the certificate checker has accepted it. Where the export gives up
+  or the checker refuses its family, the run stops with an error.
   `TAM_RS_NATIVE_REFERENCE=unify` turns off the certified use of native's
   unifiers.
 
@@ -167,9 +166,7 @@ not convergent and no certifier can accept them.
 A variant query that the proved export of Maude's listings does not answer
 stops the run on native and proved-only, with an error that names the term
 and the backend, says why the export did not answer (for instance that the
-equations are not AC-coherent), and points at `--algebra-backend=maude`;
-where the equations have a name constant, which no backend supports yet,
-it says so instead. Without
+equations are not AC-coherent), and points at `--algebra-backend=maude`. Without
 the finite variant property no complete set of variants exists, so the
 export gives up (after 1024 narrowing layers, `TAM_RS_MAUDE_VARIANTS_FUEL`)
 and the run stops in that way, after printing on stderr the theory's Subterm
@@ -177,6 +174,31 @@ Convergence and AC Coherence warnings in the words of the wellformedness
 report. No incomplete set of variants is used and nothing is written to
 standard output. On such a theory Maude's variant computation does not
 return.
+
+### Name constants in equations
+
+An equation may mention a fresh name constant, as in `f(x, ~'c') = x`
+(public names are rejected by the parser, as in Tamarin). Native and
+proved-only number the name constants of the equations once, by first
+occurrence in the equations, and give each the same constant in the
+rewrite table, in the module's equations and in every variants query, so
+that `~'c'` is one atom wherever it occurs and two names are never one
+atom; a variant that binds a variable to `~'c'` (the variants of
+`f(y, z)` include `z = ~'c'`) reads back as that name. The fixture
+`crates/tamarin-prover/tests/fixtures/native_named_equation.spthy` proves
+and falsifies lemmas that depend on this. The Maude backend numbers the
+constants of each equation of its module, and of each query, on their own,
+as Haskell Tamarin does, so on such a theory it can read a name of a query
+as another name of the equations, or stop on a constant it does not know
+(`mterm_to_lnterm: unknown constant`); use native or proved-only there.
+The numbering is part of the trusted Rust encoding of requests; the export's
+theorem holds for any numbering in which one name is one atom. Which order
+the listing has is not proved to be Maude's here, as nowhere: as a check, a
+Maude backend changed to number the names in the same way (an experiment,
+not in the code) listed the same variants in the same order for every
+query of the fixture (8 queries) and of a theory with three such equations,
+Diffie-Hellman and exclusive-or (16 queries), and printed the same proofs as
+native and proved-only.
 
 ### The AC coherence warning
 

@@ -21,6 +21,7 @@ use super::total::{reply_words, rows_of};
 use crate::function_symbols::FunSym;
 use crate::lean_unification::LEAN_THREAD;
 use crate::lean_unification::{initialize, Error, MatchRows, Theory, Watch, WordSlice};
+use crate::lterm::Name;
 use crate::maude_ranks::MaudeRanks;
 use crate::maude_sig::MaudeSig;
 use crate::maude_types::{lterm_to_mterm_global, ConvCtx, MSubst, MTerm, MaudeLit};
@@ -36,7 +37,10 @@ pub(crate) enum VariantsReply {
     GaveUp(GaveUp),
     /// A term is outside the theory's operators.
     Unencodable,
-    /// The table has a name: the equations have a name constant.
+    /// The table does not number the name constants of the equations as the
+    /// request does ([`crate::maude_types::equation_names`]), so a name
+    /// could be one atom in the table and another in the request. The
+    /// session's table never does; this is a guard.
     Named,
 }
 
@@ -75,12 +79,16 @@ impl GaveUp {
 
 /// The equations of the module of `sig` in the order the module text lists
 /// them, each side converted as the text writes it (`emit_rrule`: one
-/// context for both sides, left side first).
+/// context for both sides, left side first), except that the name constants
+/// of the equations are numbered once for all of them, as in the table and
+/// the query ([`ConvCtx::with_names`]). Without such names, which is every
+/// theory the Maude backend can load, that is the module text.
 pub(crate) fn module_equations(sig: &MaudeSig) -> Vec<(MTerm, MTerm)> {
+    let names = crate::maude_types::equation_names(sig);
     sig.rrules()
         .iter()
         .map(|rule| {
-            let mut ctx = ConvCtx::new();
+            let mut ctx = ConvCtx::with_names(&names);
             let lhs = lterm_to_mterm_global(&rule.lhs, &mut ctx);
             let rhs = lterm_to_mterm_global(&rule.rhs, &mut ctx);
             (lhs, rhs)
@@ -110,9 +118,14 @@ const VARIANT_VARIABLES: u64 = 1 << 63;
 /// The observations are written with the identifiers the command gives its
 /// variables and names, so that
 /// the export orders them as Maude does. The table's rules are schematic, so
-/// only a name could mean one thing in the table and another in the request:
-/// a table that has a name is [`VariantsReply::Named`] here, and a term
-/// outside the theory is [`VariantsReply::Unencodable`].
+/// only a name could mean one thing in the table and another in the request.
+/// The export reads a name of the request that the table has as that table
+/// name and any other as a name of its own (`SessionWire.name`), so the
+/// command converts the name constants of the equations, `names`
+/// ([`crate::maude_types::equation_names`]), to the identifiers the table
+/// gives them ([`ConvCtx::with_names`]), and so do the module's `equations`.
+/// A table that numbers its names otherwise is [`VariantsReply::Named`]
+/// here, and a term outside the theory is [`VariantsReply::Unencodable`].
 ///
 /// A give-up says why ([`GaveUp`]); a call stopped by its work bound gave
 /// up for [`GaveUp::Exhausted`].
@@ -120,13 +133,14 @@ pub(crate) fn proved_maude_variants(
     table: &ReductionTable,
     ranks: &MaudeRanks,
     equations: &[(MTerm, MTerm)],
+    names: &[Name],
     query: &MTerm,
     fuel: u64,
     work: u64,
 ) -> Result<VariantsReply, Error> {
     let packet = table.packet();
     let theory = packet.theory()?;
-    if packet.names.len() != 0 {
+    if packet.names.values() != names {
         return Ok(VariantsReply::Named);
     }
     let observations = match query {
@@ -361,6 +375,7 @@ mod tests {
             &table(&sig, &theory),
             &ranks,
             &equations,
+            &[],
             &query,
             1 << 20,
             0,
@@ -407,7 +422,8 @@ mod tests {
             ],
         );
         let table = table(&sig, &theory);
-        let reply = proved_maude_variants(&table, &ranks, &equations, &query, 1 << 20, 0).unwrap();
+        let reply =
+            proved_maude_variants(&table, &ranks, &equations, &[], &query, 1 << 20, 0).unwrap();
         let maude = crate::maude_parse::parse_variants_reply(
             b"\nVariant 1\nrewrites: 1\nTOP: t\nx0:Fresh --> #1:Fresh\nx1:Msg --> #2:Msg\n\
               \nVariant 2\nrewrites: 8\nTOP: t\nx0:Fresh --> %1:Fresh\nx1:Msg --> tamXCFUone\n\
@@ -427,16 +443,16 @@ mod tests {
         // Out of fuel, the contract export gives up, and says so; so does
         // its search out of work.
         assert_eq!(
-            proved_maude_variants(&table, &ranks, &equations, &query, 1, 0),
+            proved_maude_variants(&table, &ranks, &equations, &[], &query, 1, 0),
             Ok(VariantsReply::GaveUp(GaveUp::Exhausted))
         );
         assert_eq!(
-            proved_maude_variants(&table, &ranks, &equations, &query, 1 << 20, 1),
+            proved_maude_variants(&table, &ranks, &equations, &[], &query, 1 << 20, 1),
             Ok(VariantsReply::GaveUp(GaveUp::Exhausted))
         );
         let foreign = app(FunSym::NoEq(pmult_sym()), vec![var(0), var(1)]);
         assert_eq!(
-            proved_maude_variants(&table, &ranks, &equations, &foreign, 1 << 20, 0),
+            proved_maude_variants(&table, &ranks, &equations, &[], &foreign, 1 << 20, 0),
             Ok(VariantsReply::Unencodable)
         );
     }
@@ -500,6 +516,85 @@ mod tests {
         assert_eq!(read(&[vec![x0, f1, x1, f2, f1, f2]]), malformed);
     }
 
+    /// `f(x, ~'c') = x`: the name `~'c'` is the same constant in the table,
+    /// the module's equations and the query, so the export narrows the query
+    /// `LIST(y, z, f(y, z))` with the equation and lists the variant
+    /// `z = ~'c'`, which reads back as that name, and another name of the
+    /// query (`~'d'`) is an atom of its own, which no equation rewrites. A
+    /// table that numbers its names otherwise is not asked.
+    #[test]
+    fn a_name_of_the_equations_is_one_constant_in_table_module_and_query() {
+        use crate::builtin::msg_var;
+        use crate::function_symbols::{Constructability, NoEqSym, Privacy};
+        use crate::lterm::{fresh_term, LNTerm};
+        use crate::maude_types::{equation_names, lterm_to_mterm_global, ConvCtx};
+        use crate::rewriting::RRule;
+        use crate::term::{f_app, f_app_no_eq};
+        use crate::vterm::Lit;
+        let f = NoEqSym::new(
+            b"f".to_vec(),
+            2,
+            Privacy::Public,
+            Constructability::Constructor,
+        );
+        let mut sig = minimal_maude_sig(false);
+        sig.st_fun_syms.insert(f);
+        let x = msg_var("x", 0);
+        let c: LNTerm = fresh_term("c");
+        let d: LNTerm = fresh_term("d");
+        sig.st_rules.insert(
+            crate::subterm_rule::rrule_to_ctxt_st_rule(&RRule::new(
+                f_app_no_eq(f, vec![x.clone(), c.clone()]),
+                x,
+            ))
+            .unwrap(),
+        );
+        let sig = sig.refresh();
+        let (theory, ranks, equations) = module(&sig);
+        let table = table(&sig, &theory);
+        let names = equation_names(&sig);
+        let Term::Lit(Lit::Con(name_c)) = c else {
+            unreachable!()
+        };
+        assert_eq!(names, vec![name_c]);
+        let constant_c = MaudeLit::MaudeConst(0, LSort::Fresh);
+        let (y, z) = (msg_var("y", 0), msg_var("z", 0));
+        let ask = |t: &LNTerm, names: &[crate::lterm::Name]| {
+            let mut ctx = ConvCtx::with_names(&equation_names(&sig));
+            let mt = lterm_to_mterm_global(t, &mut ctx);
+            let reply = proved_maude_variants(&table, &ranks, &equations, names, &mt, 1 << 20, 0);
+            (reply, ctx)
+        };
+        let open = f_app(
+            FunSym::List,
+            vec![y.clone(), z.clone(), f_app_no_eq(f, vec![y.clone(), z])],
+        );
+        let (reply, ctx) = ask(&open, &names);
+        let Ok(VariantsReply::Variants(family)) = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(family.len(), 2, "{family:?}");
+        assert!(
+            family.iter().any(|member| member
+                .iter()
+                .any(|(_, image)| *image == Term::Lit(constant_c.clone()))),
+            "{family:?}"
+        );
+        assert_eq!(ctx.bindings().get(&constant_c), Some(&Lit::Con(name_c)));
+        // `f(y, ~'d')` is its own only variant.
+        let closed = f_app(
+            FunSym::List,
+            vec![y.clone(), f_app_no_eq(f, vec![y.clone(), d])],
+        );
+        let (reply, _) = ask(&closed, &names);
+        let Ok(VariantsReply::Variants(family)) = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(family.len(), 1, "{family:?}");
+        // The guard: names the table does not number as the request does.
+        assert_eq!(ask(&open, &[]).0, Ok(VariantsReply::Named));
+    }
+
     /// `LIST(em(x, pmult(y, z)))` over bilinear pairing: the contract export
     /// narrows it for minutes. A cancelled request stops it at once, without
     /// a reply.
@@ -526,7 +621,7 @@ mod tests {
             token.request_cancel();
             Instant::now()
         });
-        let reply = proved_maude_variants(&table, &ranks, &equations, &query, 1 << 20, 0);
+        let reply = proved_maude_variants(&table, &ranks, &equations, &[], &query, 1 << 20, 0);
         let returned = Instant::now();
         let latency = returned.saturating_duration_since(canceller.join().unwrap());
         assert_eq!(reply, Err(Error::Cancelled));
