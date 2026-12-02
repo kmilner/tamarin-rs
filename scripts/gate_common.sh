@@ -11,8 +11,9 @@
 # are deliberate and stay separate named functions here (the three strip
 # policies); only drifted duplicates were unified.
 #
-# This file defines functions and GATE_COMMON_DIR only — it runs nothing and
-# sources nothing, so sweep_common.sh can source it without cycles.
+# This file defines functions, GATE_COMMON_DIR and RS_ALGEBRA_BACKEND only — it
+# runs nothing and sources nothing, so sweep_common.sh can source it without
+# cycles.
 
 # Millisecond wall-clock timestamps for stage timings (GNU/uutils/BSD date).
 gate_now_ms() {
@@ -25,6 +26,14 @@ gate_now_ms() {
 }
 
 GATE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The algebra backend every Rust prover run of the gates names explicitly:
+# native, the default of a build with lean-unification, whose output is
+# byte-identical to the Maude backend's. Set RS_ALGEBRA_BACKEND=maude for a
+# binary built with --no-default-features. Exported, so that the per-file
+# workers the gates fork read the same value.
+RS_ALGEBRA_BACKEND="${RS_ALGEBRA_BACKEND:-native}"
+export RS_ALGEBRA_BACKEND
 
 # --- OOM prologue ------------------------------------------------------------
 # oom_prologue [cap-kb]
@@ -108,7 +117,7 @@ slice_gate_one() {
     [ -n "$hs" ] || { printf '%s\tSKIP_NO_HS_SLICE\t0\n' "$rel"; return 0; }
     tmp=$(mktemp)
     # shellcheck disable=SC2086  # $fl must become distinct CLI arguments.
-    timeout "$FILE_TIMEOUT" "$RS_PATH" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null
+    timeout "$FILE_TIMEOUT" "$RS_PATH" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIVCHECK_TIMEOUT" "$f" >"$tmp" 2>/dev/null
     rrc=$?
     if [ "$rrc" = 124 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_TIMEOUT\t0\n' "$rel"; return 0; fi
     if [ "$rrc" -ne 0 ]; then rm -f "$tmp"; printf '%s\tSKIP_RS_ERROR\t0\n' "$rel"; return 0; fi

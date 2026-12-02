@@ -55,9 +55,12 @@ def exclusion(args):
 def rust_case(relative, case):
     case = case.copy()
     # Clap requires '=' for optional short values. Preserve all configurations.
-    # Upstream's assertions are Maude's: the Maude backend runs them, also in a
-    # build with lean-unification, whose default is native.
-    case["args"] = ["--algebra-backend=maude"] + [re.sub(r"^-D(?!=)(.+)$", r"-D=\1", arg)
+    # Every case names its algebra backend: RS_ALGEBRA_BACKEND, native unless
+    # set (maude for a binary built with --no-default-features). Native's
+    # output is byte-identical to the Maude backend's, on which upstream's
+    # assertions were written.
+    backend = os.environ.get("RS_ALGEBRA_BACKEND") or "native"
+    case["args"] = [f"--algebra-backend={backend}"] + [re.sub(r"^-D(?!=)(.+)$", r"-D=\1", arg)
                     for arg in case.get("args", [])]
     # These parser diagnostics use codespan, not Parsec. Keep the rejection
     # and offending-token assertions; fail if upstream changes the assertion

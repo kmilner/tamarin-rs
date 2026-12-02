@@ -89,9 +89,9 @@ for rel in "$@"; do
   fi
   if [ -z "$hs" ]; then echo "NO_HS   $rel (HS timed out/empty — cannot triage)"; continue; fi
   # shellcheck disable=SC2086
-  pre=$(timeout "$FT" "$PRE" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" 2>/dev/null | strip_env)
+  pre=$(timeout "$FT" "$PRE" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" 2>/dev/null | strip_env)
   # shellcheck disable=SC2086
-  post=$(timeout "$FT" "$POST" --algebra-backend=maude --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" 2>/dev/null | strip_env)
+  post=$(timeout "$FT" "$POST" --algebra-backend="$RS_ALGEBRA_BACKEND" --with-maude="$MAUDE" $fl --derivcheck-timeout="$DERIV" --prove "$f" 2>/dev/null | strip_env)
   checked_key=$(ckey "$rel" "$f") || checked_key=
   if [ "$checked_key" != "$key" ] || ! producer_identity_unchanged \
       || ! binary_identity_unchanged "$PRE" "$PRE_FP" \

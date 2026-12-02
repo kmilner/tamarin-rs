@@ -277,7 +277,7 @@ jobs:
           sudo chmod +x /opt/maude/maude
           echo /opt/maude >> "$GITHUB_PATH"
       # The default build, as users get it; every script below runs it on
-      # --algebra-backend=maude.
+      # --algebra-backend=native (RS_ALGEBRA_BACKEND, gate_common.sh).
       - run: cargo build --release
       - name: Parity harness regression tests
         run: scripts/test.sh harness
@@ -322,4 +322,4 @@ jobs:
         run: |
           export PATH="/opt/maude:$PATH"
           cargo build --profile ci --no-default-features --bin tamarin-rs
-          RS_PATH="$PWD/target/ci/tamarin-rs" scripts/divergence_fixtures/check.sh
+          RS_PATH="$PWD/target/ci/tamarin-rs" RS_ALGEBRA_BACKEND=maude scripts/divergence_fixtures/check.sh

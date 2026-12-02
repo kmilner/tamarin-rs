@@ -27,12 +27,14 @@
 # the original search (upstream does the same on its own emit→recheck
 # round-trip, e.g. Tutorial's exists-trace lemma: 5 steps → 7 steps).
 #
-# tamarin-rs runs on its default algebra backend (native in a default build,
-# Maude in one built with --no-default-features); the Haskell re-check runs on
-# Maude either way.  The extra flags go to both provers, so
-# --algebra-backend, which Haskell does not know, cannot be one of them.
+# tamarin-rs runs on the algebra backend RS_ALGEBRA_BACKEND names (native
+# unless set; maude for a binary built with --no-default-features); the
+# Haskell re-check runs on Maude either way.  The extra flags go to both
+# provers, so --algebra-backend, which Haskell does not know, cannot be one of
+# them.
 #
-# Env: RS_PATH (default target/release/tamarin-rs), HS_PATH (default: the
+# Env: RS_PATH (default target/release/tamarin-rs), RS_ALGEBRA_BACKEND
+#      (default native), HS_PATH (default: the
 #      ./setup.sh testing oracle build), MAUDE_PATH, THREADS (worker count —
 #      the engines take different flags, so the one knob maps to both:
 #      RS `--processors=k`, HS `+RTS -Nk -RTS`; unset = each engine's
@@ -80,7 +82,7 @@ summary_lines() {
 
 echo "=== prove (tamarin-rs) ===" >&2
 t0=$SECONDS
-"$RS_PATH" "$thy" --prove "${rs_threads[@]}" "$@" \
+"$RS_PATH" "$thy" --algebra-backend="$RS_ALGEBRA_BACKEND" --prove "${rs_threads[@]}" "$@" \
     --output="$tmp/analyzed.spthy" > "$tmp/rs.out" 2> "$tmp/rs.err"
 rc=$?
 [ $rc = 0 ] || { echo "tamarin-rs failed (exit $rc):" >&2; tail -5 "$tmp/rs.err" >&2; exit 1; }

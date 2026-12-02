@@ -976,22 +976,25 @@ answer from the Lean library in-process; neither starts Maude. A run that
 names no backend is on `native` in a default build (the `test` self-test on
 `maude`) and on `maude` in a build with `--no-default-features`.
 
-The gates and suites that compare the port with the Haskell oracle or with
-upstream's assertions name `--algebra-backend=maude`, so a build with the
-feature measures the same backend and a reference never changes meaning:
+Every script under `scripts/` that runs the port names its backend:
+`--algebra-backend=$RS_ALGEBRA_BACKEND`, `native` unless the environment
+sets it (`gate_common.sh` holds the default). Native's output is
+byte-identical to the Maude backend's, so a reference captured on either
+keeps its meaning; set `RS_ALGEBRA_BACKEND=maude` for a binary built with
+`--no-default-features`, or to measure the Maude backend. This covers
 `rs_ref_check.sh` (both `generate` and `check`), `corpus_file_diff.sh`,
 `corpus_raw_diff.sh`, `diff_proof_raw.sh`, the sweeps of `sweep_common.sh`
 and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice
-checks of `gate_common.sh`, `upstream_regressions.py` (`test.sh
-regressions`), and the Rust suites that pin oracle bytes or need Maude's
-process (`common::MAUDE_BACKEND` in `crates/tamarin-prover/tests`).
-`backend_gate.py` names every backend it runs. The web gates
-(`web_parity.sh`, `pane_byte_check.sh`) add `--algebra-backend=maude` to the
-Rust server's theory flags only, so the server command that is part of the
-fingerprint of the Haskell web cache does not change. Not pinned:
-`bench.sh` and `prove_and_reverify.sh`, which run the binary as built (on
-native in a default build); run them on a build with
-`--no-default-features` to measure Maude. `native_is_the_default_backend` in
+checks of `gate_common.sh`, the divergence fixtures, `upstream_regressions.py`
+(`test.sh regressions`), `bench.sh`, `prove_and_reverify.sh` and
+`test_gui.mjs`. The web gates (`web_parity.sh`, `pane_byte_check.sh`) add it
+to the Rust server's theory flags only, so the server command that is part
+of the fingerprint of the Haskell web cache does not change. The scripts
+whose point is to compare backends name each backend they run themselves:
+`backend_gate.py`, `interactive_backend_check.sh` and
+`audit_scope_theories.py`. The Rust suites that pin oracle bytes or need
+Maude's process stay on Maude (`common::MAUDE_BACKEND` in
+`crates/tamarin-prover/tests`). `native_is_the_default_backend` in
 `crates/tamarin-prover/tests/native_backend.rs` holds the default to
 native, and `algebra_backend_selection_is_explicit_and_global` in
 `crates/tamarin-prover/src/cli_tests.rs` to each build's default.

@@ -26,7 +26,10 @@ try {
     // A misleading data/ directory must not override the embedded GUI.
     await mkdir(join(theories, 'data/js'), { recursive: true });
     await writeFile(join(theories, 'data/js/jquery.js'), 'throw Error("wrong assets");');
-    server = spawn(bin, ['interactive', '--port=0', '.'], { cwd: theories });
+    // Named like every script's run: native unless RS_ALGEBRA_BACKEND says
+    // otherwise (maude for a binary built with --no-default-features).
+    const backend = process.env.RS_ALGEBRA_BACKEND || 'native';
+    server = spawn(bin, ['interactive', `--algebra-backend=${backend}`, '--port=0', '.'], { cwd: theories });
     server.stdout.on('data', data => { output += data; });
     server.stderr.on('data', data => { output += data; });
     server.on('error', error => { output += error; });

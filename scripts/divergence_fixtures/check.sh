@@ -2,7 +2,9 @@
 # Assert the port's behaviour on the corners no corpus theory reaches.
 #
 # Usage: scripts/divergence_fixtures/check.sh
-# Environment: RS_PATH (port binary), FILE_TIMEOUT (per run, default 300s).
+# Environment: RS_PATH (port binary), FILE_TIMEOUT (per run, default 300s),
+# RS_ALGEBRA_BACKEND (the port's --algebra-backend, default native; maude for a
+# binary built with --no-default-features).
 #
 # Each fixture is a theory whose interesting output survives in one or more gate
 # slices (fixtures.tsv says which).  A `match` row must reproduce the pinned
@@ -91,9 +93,10 @@ check_slice() {
 check_one() {
     local name="$1" slices="$2" mode="$3" flags="$4" input="$5" out sl
     out="$(mktemp -d)"
-    # The captures are the oracle's, which runs on Maude: so does the port,
-    # also in a build with lean-unification, whose default is native.
-    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend=maude; then
+    # The port names its backend (RS_ALGEBRA_BACKEND, native unless set):
+    # native's output is byte-identical to the Maude backend's, on which the
+    # oracle ran the captures.
+    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend="$RS_ALGEBRA_BACKEND"; then
         for sl in $(slices_of "$slices"); do
             report "$name" "$sl" FAIL "unexpected exit status $(cat "$out/rc")"
         done
