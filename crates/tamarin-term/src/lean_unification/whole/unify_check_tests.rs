@@ -442,3 +442,38 @@ fn the_combined_call_stops_at_its_work_bound() {
     );
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// A proved member is hinted at the proposed member that is a renaming of it
+/// up to the order of AC arguments. Every member below has one shape, and a
+/// renaming that reorders the arguments of a sum changes the rows, so neither
+/// rows nor shapes pair them; the members at the same places are not
+/// renamings of each other.
+#[test]
+fn a_hint_pairs_members_that_are_renamings_up_to_argument_order() {
+    let theory = theory(&xor_maude_sig());
+    let [x, y, z, w] = ["x", "y", "z", "w"].map(|name| lvar(name, LSort::Msg, 0));
+    let eqs = vec![Equal::new(
+        xor(vec![
+            Term::Lit(Lit::Var(x)),
+            Term::Lit(Lit::Var(y)),
+            Term::Lit(Lit::Var(w)),
+        ]),
+        Term::Lit(Lit::Var(z)),
+    )];
+    // x ↦ p, y ↦ q, w ↦ r, z ↦ p + q.
+    let member = |p: &LNTerm, q: &LNTerm, r: &LNTerm| {
+        vec![
+            (w, r.clone()),
+            (x, p.clone()),
+            (y, q.clone()),
+            (z, xor(vec![p.clone(), q.clone()])),
+        ]
+    };
+    let (a, b) = (var("a", LSort::Msg, 5), var("b", LSort::Msg, 5));
+    let (d, e) = (var("d", LSort::Msg, 5), var("e", LSort::Msg, 5));
+    let proposed: Substitutions = vec![member(&a, &b, &a), member(&a, &b, &b)];
+    let proposal = propose(&theory, &eqs, &proposed).unwrap().unwrap();
+    // The second proposed member under a ↦ e, b ↦ d, then the first.
+    let proved: Substitutions = vec![member(&e, &d, &d), member(&e, &d, &e)];
+    assert_eq!(proposal.hints(&proved).unwrap(), vec![1, 0]);
+}
