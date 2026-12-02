@@ -978,10 +978,14 @@ names no backend is on `native` in a default build (the `test` self-test on
 
 Every script under `scripts/` that runs the port names its backend:
 `--algebra-backend=$RS_ALGEBRA_BACKEND`, `native` unless the environment
-sets it (`gate_common.sh` holds the default). Native's output is
-byte-identical to the Maude backend's, so a reference captured on either
-keeps its meaning; set `RS_ALGEBRA_BACKEND=maude` for a binary built with
-`--no-default-features`, or to measure the Maude backend. This covers
+sets it (`gate_common.sh` holds the default). Native's stdout is the Maude
+backend's except for one line of the theory header, `Maude version not used
+(native)` where Maude's reads `Maude version 3.5.1`; so on native
+`rs_ref_check.sh check` (whose stripped output keeps that line) and the
+divergence fixtures' stdout slices that hold the header differ from their
+Maude-era references in that line alone. Set `RS_ALGEBRA_BACKEND=maude` for a
+binary built with `--no-default-features`, to measure the Maude backend, or to
+compare with those references. This covers
 `rs_ref_check.sh` (both `generate` and `check`), `corpus_file_diff.sh`,
 `corpus_raw_diff.sh`, `diff_proof_raw.sh`, the sweeps of `sweep_common.sh`
 and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice

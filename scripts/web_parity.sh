@@ -263,9 +263,9 @@ one_file() {
     # Phase 2: RS
     local rs_manifest="$wd/rs.json"
     # The Rust server names its backend (RS_ALGEBRA_BACKEND, native unless
-    # set), whose output is byte-identical to the Maude backend's on which
-    # the Haskell crawl ran. Only the Rust flags carry it; the Haskell
-    # cache's server command is unchanged.
+    # set); web_normalize.py blanks the "Maude version" text in which native
+    # differs from the Maude backend the Haskell crawl ran on. Only the Rust
+    # flags carry it; the Haskell cache's server command is unchanged.
     if ! web_boot_crawl "$RS_PATH" "$RS_PORT" "$wd" "$rs_manifest" rs \
             "$theory_flags --algebra-backend=$RS_ALGEBRA_BACKEND" "$CRAWL_EXTRA_ARGS"; then
         rm -rf "$wd"

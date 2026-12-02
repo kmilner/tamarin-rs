@@ -28,9 +28,12 @@ gate_now_ms() {
 GATE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The algebra backend every Rust prover run of the gates names explicitly:
-# native, the default of a build with lean-unification, whose output is
-# byte-identical to the Maude backend's. Set RS_ALGEBRA_BACKEND=maude for a
-# binary built with --no-default-features. Exported, so that the per-file
+# native, the default of a build with lean-unification. Its stdout is the
+# Maude backend's but for the theory header's line "Maude version not used
+# (native)" where Maude's names its version, so a comparison that keeps that
+# line (the strip_env slice, the divergence fixtures' stdout) differs from a
+# Haskell capture there. Set RS_ALGEBRA_BACKEND=maude for a binary built with
+# --no-default-features, or to compare such output with a capture. Exported, so that the per-file
 # workers the gates fork read the same value.
 RS_ALGEBRA_BACKEND="${RS_ALGEBRA_BACKEND:-native}"
 export RS_ALGEBRA_BACKEND
