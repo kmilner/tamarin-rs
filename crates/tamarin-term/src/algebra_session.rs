@@ -977,6 +977,26 @@ impl Drop for SessionCaches {
     }
 }
 
+/// A request of [`AlgebraSession::unify`] with the hash of its memo key,
+/// for a caller that sends the same request again: a repeat skips the walk
+/// of its terms for the hash, and, sharing its terms with the key the memo
+/// stored, compares equal to that key at the top of each term.
+pub struct UnifyRequest {
+    eqs: Vec<Equal<LNTerm>>,
+    hash: u64,
+}
+
+impl UnifyRequest {
+    pub fn new(eqs: Vec<Equal<LNTerm>>) -> Self {
+        let hash = EqsKey::hash_of(&eqs, false);
+        UnifyRequest { eqs, hash }
+    }
+
+    pub fn eqs(&self) -> &[Equal<LNTerm>] {
+        &self.eqs
+    }
+}
+
 /// The key of a memo of unification requests: the equations as sent, with
 /// their hash, computed once per request. A request looks up two memos under
 /// one key, and a memo that grows rehashes its keys by the stored hash
@@ -2889,9 +2909,32 @@ impl AlgebraSession {
         &self,
         eqs: &[Equal<LNTerm>],
     ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
+        self.unify_hashed(eqs, None)
+    }
+
+    /// [`Self::unify`] of a request built once and sent again, which carries
+    /// the hash of its memo key instead of walking its terms for it on every
+    /// send.  The answer is the one [`Self::unify`] gives for its equations.
+    pub fn unify_request(
+        &self,
+        request: &UnifyRequest,
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
+        self.unify_hashed(&request.eqs, Some(request.hash))
+    }
+
+    /// [`Self::unify`], where `hash`, if given, is `EqsKey::hash_of(eqs,
+    /// false)`.
+    fn unify_hashed(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        hash: Option<u64>,
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
+        debug_assert!(hash.is_none_or(|hash| hash == EqsKey::hash_of(eqs, false)));
+        #[cfg(not(feature = "lean-unification"))]
+        let _ = hash;
         #[cfg(feature = "lean-unification")]
         if self.backend == AlgebraBackend::ProvedOnly {
-            let answers = self.proved_unify(eqs)?;
+            let answers = self.proved_unify(eqs, hash)?;
             trace_unifiers(eqs, &answers);
             return Ok(answers);
         }
@@ -2899,7 +2942,8 @@ impl AlgebraSession {
         // proved-only does: the answer of the Maude backend's code is a
         // function of the request alone.
         #[cfg(feature = "lean-unification")]
-        let hash = (self.backend == AlgebraBackend::Native).then(|| EqsKey::hash_of(eqs, false));
+        let hash = (self.backend == AlgebraBackend::Native)
+            .then(|| hash.unwrap_or_else(|| EqsKey::hash_of(eqs, false)));
         #[cfg(feature = "lean-unification")]
         if let Some(hash) = hash {
             cancellation::check()?;
@@ -3291,10 +3335,11 @@ impl AlgebraSession {
     fn proved_unify(
         &self,
         eqs: &[Equal<LNTerm>],
+        hash: Option<u64>,
     ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
         self.check_backend_status()?;
         cancellation::check()?;
-        let hash = EqsKey::hash_of(eqs, false);
+        let hash = hash.unwrap_or_else(|| EqsKey::hash_of(eqs, false));
         let hit = (self.caches.proved_unify.lock().unwrap())
             .answers
             .get(hash, |k| k.is(eqs, false))
