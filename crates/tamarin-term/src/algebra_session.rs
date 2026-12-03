@@ -540,12 +540,12 @@ pub struct SessionCaches {
     /// every candidate subterm of every node, and `is_finished` runs
     /// every search step — so the same subterm gets reduced repeatedly
     /// during a single proof.  Caching cuts those repeat round-trips.
-    reduce: Mutex<tamarin_utils::FastMap<LNTerm, (LNTerm, Origin)>>,
+    reduce: Mutex<HashedMemo<LNTerm, (LNTerm, Origin)>>,
     /// Proved-only's normal-form verdicts by term
     /// ([`AlgebraSession::is_normal_form`]): each is the proved normalizer's
     /// reply on that term compared with it, a function of the term and the
     /// session's table.
-    normal_forms: Mutex<tamarin_utils::FastMap<LNTerm, bool>>,
+    normal_forms: Mutex<HashedMemo<LNTerm, bool>>,
     /// The session's rewrite table in wire form with the certifier's verdict,
     /// built on the first normalization that needs it. `Some(None)` records
     /// that the module's rules cannot be encoded.
@@ -988,11 +988,6 @@ pub(crate) struct EqsKey {
 }
 
 impl EqsKey {
-    #[cfg(feature = "lean-unification")]
-    fn new(eqs: &[Equal<LNTerm>]) -> Self {
-        Self::with_hash(Self::hash_of(eqs, false), eqs, false)
-    }
-
     /// The hash of the key of `eqs`, or of `eqs` with the sides of every
     /// equation swapped where `swapped`, computed without building the key.
     fn hash_of(eqs: &[Equal<LNTerm>], swapped: bool) -> u64 {
@@ -1115,6 +1110,13 @@ impl<K: PartialEq, V> HashedMemo<K, V> {
 struct TermHash(u64);
 
 impl TermHash {
+    /// The hash of `t` alone, the key of the memos by term.
+    fn of(t: &LNTerm) -> u64 {
+        let mut hash = Self::default();
+        hash.term(t);
+        hash.0
+    }
+
     #[inline]
     fn add(&mut self, word: u64) {
         self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
@@ -1317,7 +1319,7 @@ impl UnifyMemo {
 #[cfg(feature = "lean-unification")]
 #[derive(Default)]
 struct SplitMemo {
-    splits: tamarin_utils::FastMap<EqsKey, Option<Arc<UnifySplit>>>,
+    splits: HashedMemo<EqsKey, Option<Arc<UnifySplit>>>,
     /// The term nodes the keys and answers hold.
     nodes: usize,
 }
@@ -1347,7 +1349,7 @@ impl SplitMemo {
             self.nodes = 0;
         }
         self.nodes += nodes;
-        self.splits.insert(key, split);
+        self.splits.insert(key.hash, key, split);
     }
 }
 
@@ -2449,7 +2451,10 @@ impl AlgebraSession {
             t
         };
         let mut ctx = ConvCtx::new();
-        let hit = self.caches.reduce.lock().unwrap().get(t).cloned();
+        let hash = TermHash::of(t);
+        let hit = (self.caches.reduce.lock().unwrap())
+            .get(hash, |k| k == t)
+            .cloned();
         if let Some((cached, origin)) = hit {
             self.caches
                 .stats
@@ -2529,11 +2534,11 @@ impl AlgebraSession {
                     .reduce_misses
                     .fetch_add(1, Ordering::Relaxed);
                 if self.intact() {
-                    self.caches
-                        .reduce
-                        .lock()
-                        .unwrap()
-                        .insert(t.clone(), (result.clone(), origin));
+                    self.caches.reduce.lock().unwrap().insert(
+                        hash,
+                        t.clone(),
+                        (result.clone(), origin),
+                    );
                 }
                 self.caches.provenance.record(Asked::Reduce, origin);
                 return Ok(result);
@@ -2556,11 +2561,11 @@ impl AlgebraSession {
             .reduce_misses
             .fetch_add(1, Ordering::Relaxed);
         if self.intact() {
-            self.caches
-                .reduce
-                .lock()
-                .unwrap()
-                .insert(t.clone(), (result.clone(), Origin::Maude));
+            self.caches.reduce.lock().unwrap().insert(
+                hash,
+                t.clone(),
+                (result.clone(), Origin::Maude),
+            );
         }
         self.caches.provenance.record(Asked::Reduce, Origin::Maude);
         Ok(result)
@@ -2592,7 +2597,15 @@ impl AlgebraSession {
         cancellation::check()?;
         let stats = &self.caches.stats;
         stats.normal_asked.fetch_add(1, Ordering::Relaxed);
-        if let Some(&hit) = self.caches.normal_forms.lock().unwrap().get(t) {
+        let hash = TermHash::of(t);
+        let memo = self
+            .caches
+            .normal_forms
+            .lock()
+            .unwrap()
+            .get(hash, |k| k == t)
+            .copied();
+        if let Some(hit) = memo {
             stats.normal_memo_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
         }
@@ -2609,7 +2622,7 @@ impl AlgebraSession {
                 .normal_forms
                 .lock()
                 .unwrap()
-                .insert(t.clone(), normal);
+                .insert(hash, t.clone(), normal);
         }
         Ok(normal)
     }
@@ -2979,14 +2992,10 @@ impl AlgebraSession {
         cancellation::check()?;
         let stats = &self.caches.stats.store_split;
         let started = std::time::Instant::now();
-        let key = EqsKey::new(eqs);
-        let hit = self
-            .caches
-            .store_splits
-            .lock()
-            .unwrap()
+        let hash = EqsKey::hash_of(eqs, false);
+        let hit = (self.caches.store_splits.lock().unwrap())
             .splits
-            .get(&key)
+            .get(hash, |k| k.is(eqs, false))
             .cloned();
         if let Some(split) = hit {
             // The answer of the whole request, from a memo.
@@ -3006,6 +3015,7 @@ impl AlgebraSession {
         let split = self.fresh_unify_split(eqs)?;
         if self.intact() {
             let kept = split.clone().map(Arc::new);
+            let key = EqsKey::with_hash(hash, eqs, false);
             self.caches.store_splits.lock().unwrap().insert(key, kept);
         }
         Ok(split)
