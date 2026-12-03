@@ -1631,17 +1631,68 @@ pub struct SubstNfChecker {
     /// rejects any cross-thread `&`-sharing under the web rayon fan-out;
     /// each thread forces its own pinned snapshot independently.
     base: std::cell::OnceCell<Vec<tamarin_term::lterm::LNTerm>>,
-    /// Per-snapshot cache keyed by the free subst.  Holds, for each
-    /// `base` term, the `fsubst`-applied term `t` together with the pure
-    /// variables `check()` must avoid when freshening a candidate. `terms` is
-    /// fixed between `fsubst` refreshes, so these are computed once here
-    /// instead of once per candidate probe.
-    applied: std::cell::RefCell<
-        Option<(
-            crate::tools::equation_store::LNSubst,
-            Vec<(tamarin_term::lterm::LNTerm, Vec<tamarin_term::lterm::LVar>)>,
-        )>,
-    >,
+    /// Per-snapshot cache keyed by the free subst (see [`AppliedTerms`]).
+    applied: std::cell::RefCell<Option<AppliedTerms>>,
+}
+
+/// What [`SubstNfChecker::check`] derives from one free substitution: HS's
+/// `terms = apply fsubst $ maybeNonNormalTerms hnd sys`, with the pure data
+/// every probe against those terms consumes.  All of it is fixed until the
+/// free substitution changes, so it is computed once per snapshot instead of
+/// once per candidate probe.
+struct AppliedTerms {
+    fsubst: crate::tools::equation_store::LNSubst,
+    /// The `fsubst`-applied terms, in `base` order.
+    terms: Vec<AppliedTerm>,
+}
+
+/// One `fsubst`-applied term `t` of [`AppliedTerms`].
+struct AppliedTerm {
+    term: tamarin_term::lterm::LNTerm,
+    /// `tvars = freesList t`: sorted and distinct.
+    tvars: Vec<tamarin_term::lterm::LVar>,
+    /// `nfApply` verdicts already obtained for `t`, keyed by the probe's
+    /// restriction to `tvars` (`restrictVFresh tvars subst0`) as its
+    /// (variable, image) pairs in domain order.  `nfApply subst0 t` reads
+    /// `subst0` only through that restriction: `t'` is a function of `t`
+    /// and it, and `t == t' || nf' t'` of `t'`, with `nf'` a pure query.  A
+    /// probe that restricts to a key here would rebuild the same `t'` and
+    /// ask the same question again, so it takes the verdict instead.
+    verdicts:
+        tamarin_utils::FastMap<Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>, bool>,
+}
+
+impl AppliedTerms {
+    /// Apply `fsubst` to `base`.  A term that comes out as it was under
+    /// `previous` (built from the same `base`) keeps its verdicts, which
+    /// depend on the term alone.
+    fn new(
+        base: &[tamarin_term::lterm::LNTerm],
+        fsubst: &crate::tools::equation_store::LNSubst,
+        previous: Option<AppliedTerms>,
+    ) -> Self {
+        use tamarin_term::subst::apply_vterm;
+        use tamarin_term::vterm::vars_vterm;
+        let mut previous = previous.map(|p| p.terms.into_iter());
+        let terms = base
+            .iter()
+            .map(|t| {
+                let term = apply_vterm(fsubst, t.clone());
+                match previous.as_mut().and_then(Iterator::next) {
+                    Some(old) if old.term == term => old,
+                    _ => AppliedTerm {
+                        tvars: vars_vterm(&term),
+                        term,
+                        verdicts: Default::default(),
+                    },
+                }
+            })
+            .collect();
+        AppliedTerms {
+            fsubst: fsubst.clone(),
+            terms,
+        }
+    }
 }
 
 impl SubstNfChecker {
@@ -1662,7 +1713,6 @@ impl SubstNfChecker {
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
     ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
         use tamarin_term::subst::apply_vterm;
-        use tamarin_term::vterm::vars_vterm;
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node
         // snapshot (see field docs).  Reads only `self.nodes` plus the
         // fixed signature's irreducible set, so the forced base equals the
@@ -1679,59 +1729,59 @@ impl SubstNfChecker {
             return Ok(false);
         }
         let mut applied = self.applied.borrow_mut();
-        let stale = match applied.as_ref() {
-            Some((fs, _)) => fs != fsubst,
-            None => true,
-        };
-        if stale {
-            // Precompute per snapshot: apply `fsubst`, then the pure
-            // per-term `tvars` every probe consumes.
-            let terms: Vec<(tamarin_term::lterm::LNTerm, Vec<tamarin_term::lterm::LVar>)> = base
-                .iter()
-                .map(|t| {
-                    let t = apply_vterm(fsubst, t.clone());
-                    let tvars: Vec<tamarin_term::lterm::LVar> = vars_vterm(&t);
-                    (t, tvars)
-                })
-                .collect();
-            *applied = Some((fsubst.clone(), terms));
+        if applied.as_ref().is_none_or(|a| &a.fsubst != fsubst) {
+            *applied = Some(AppliedTerms::new(base, fsubst, applied.take()));
         }
-        let terms = &applied.as_ref().unwrap().1;
+        let applied = applied.as_mut().unwrap();
         let sig = self.algebra.maude_sig();
-        for (t, tvars) in terms {
-            if tvars.is_empty() {
-                continue;
-            }
+        for AppliedTerm {
+            term: t,
+            tvars,
+            verdicts,
+        } in applied.terms.iter_mut()
+        {
             // `dom(restrictVFresh tvars subst) == ∅` ⟺ no `tvar` is in the
             // subst's domain; test that directly (`image_of` = domain map
-            // lookup) and build the restricted map only on overlap.  Same
-            // `continue` condition as `restrict(tvars).dom().count() == 0`,
-            // without the empty-map alloc on the common no-overlap probe.
+            // lookup).  The restriction is then empty and leaves `t`
+            // unchanged, so `t == t'` holds.
             if !tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()) {
                 continue;
             }
-            let restricted = vfresh_subst.restrict(tvars);
-            // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
-            // renames the range vars avoiding `tvars`. Its witnesses are
-            // private to this probe and draw nothing from any fresh supply.
-            let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
-            let t_prime = apply_vterm(&free_subst, t.clone());
-            // Fast path: if subst doesn't change the term, it's still NF.
-            if &t_prime == t {
-                continue;
-            }
-            // Slow path: structural NF check (HS-faithful).  Mirrors HS
-            // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
-            // where `nf' = nfViaHaskell` (Norm.hs) — run with the
-            // handle, as HS does: the st-rule arm needs Maude AC matching
-            // for rules whose LHS contains an Ac-/C-headed subterm, including
-            // user `[AC]` cancellation equations. This is
-            // the STRUCTURAL check, NOT `maude.reduce(t) == t`.  The
-            // distinction matters because Maude canonicalises AC operator
-            // arguments (multiset / mult / xor / nat-plus), so
-            // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
-            // representations but both in NF.
-            let is_nf = tamarin_term::norm::is_normal_on_backend(&sig, &self.algebra, &t_prime)?;
+            // `restrictVFresh tvars subst`, as the pairs `restrict` keeps:
+            // `tvars` is sorted, so they come in domain order.
+            let restriction: Vec<_> = tvars
+                .iter()
+                .filter_map(|v| vfresh_subst.image_of(v).map(|image| (*v, image.clone())))
+                .collect();
+            let is_nf = match verdicts.get(&restriction) {
+                Some(&is_nf) => is_nf,
+                None => {
+                    let restricted = crate::tools::equation_store::LNSubstVFresh::from_list(
+                        restriction.iter().cloned(),
+                    );
+                    // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
+                    // renames the range vars avoiding `tvars`. Its witnesses are
+                    // private to this probe and draw nothing from any fresh supply.
+                    let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
+                    let t_prime = apply_vterm(&free_subst, t.clone());
+                    // Fast path: if subst doesn't change the term, it's still NF.
+                    // Slow path: structural NF check (HS-faithful).  Mirrors HS
+                    // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
+                    // where `nf' = nfViaHaskell` (Norm.hs) — run with the
+                    // handle, as HS does: the st-rule arm needs Maude AC matching
+                    // for rules whose LHS contains an Ac-/C-headed subterm, including
+                    // user `[AC]` cancellation equations. This is
+                    // the STRUCTURAL check, NOT `maude.reduce(t) == t`.  The
+                    // distinction matters because Maude canonicalises AC operator
+                    // arguments (multiset / mult / xor / nat-plus), so
+                    // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
+                    // representations but both in NF.
+                    let is_nf = t_prime == *t
+                        || tamarin_term::norm::is_normal_on_backend(&sig, &self.algebra, &t_prime)?;
+                    verdicts.insert(restriction, is_nf);
+                    is_nf
+                }
+            };
             if !is_nf {
                 return Ok(true);
             }
