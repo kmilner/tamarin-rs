@@ -1652,15 +1652,154 @@ struct AppliedTerm {
     /// `tvars = freesList t`: sorted and distinct.
     tvars: Vec<tamarin_term::lterm::LVar>,
     /// `nfApply` verdicts already obtained for `t`, keyed by the probe's
-    /// restriction to `tvars` (`restrictVFresh tvars subst0`) as its
-    /// (variable, image) pairs in domain order.  `nfApply subst0 t` reads
-    /// `subst0` only through that restriction: `t'` is a function of `t`
-    /// and it, and `t == t' || nf' t'` of `t'`, with `nf'` a pure query.  A
-    /// probe that restricts to a key here would rebuild the same `t'` and
-    /// ask the same question again, so it takes the verdict instead.
-    verdicts:
-        tamarin_utils::FastMap<Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>, bool>,
+    /// restriction to `tvars` (see [`Restriction`]).  `nfApply subst0 t`
+    /// reads `subst0` only through that restriction: `t'` is a function of
+    /// `t` and it, and `t == t' || nf' t'` of `t'`, with `nf'` a pure query.
+    /// A probe whose restriction equals a key here would rebuild the same
+    /// `t'` and ask the same question again, so it takes the verdict instead.
+    verdicts: tamarin_utils::FastMap<Restriction, Verdict>,
 }
+
+/// An [`AppliedTerm`]'s `t == t' || nf' t'` for one [`Restriction`].
+struct Verdict {
+    is_nf: bool,
+    /// The `t'` it was obtained on, to check a later hit against.
+    #[cfg(debug_assertions)]
+    t_prime: tamarin_term::lterm::LNTerm,
+}
+
+/// `restrictVFresh tvars subst0` for one term's `tvars`, as its (variable,
+/// image) pairs in domain order, compared and hashed up to a uniform shift
+/// of the indices of the variables in the images.
+///
+/// Two restrictions equal in this sense give the same `t'`.  The images'
+/// variables are fresh: `freshToFreeAvoidingFast subst tvars`
+/// ([`tamarin_term::subst_vfresh::SubstVFresh::fresh_to_free_avoiding_vars`])
+/// renames them onto indices that depend on `tvars` and on the image
+/// variables' indices only through their order — a shift that puts the least
+/// of them just above `tvars`, or else the indices `tvars` leaves unused, in
+/// order — keeping their names and sorts.  A uniform shift keeps that order
+/// (and the order of terms, which compares variables by index first, so
+/// every AC argument list stays as it is), so it renames both restrictions'
+/// images to the same terms.
+struct Restriction {
+    pairs: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    /// The least index of a variable in the images, or 0 if they have none.
+    shift: u64,
+}
+
+impl Restriction {
+    /// The pairs of `subst` on the sorted `tvars`, in domain order.
+    fn new(
+        subst: &crate::tools::equation_store::LNSubstVFresh,
+        tvars: &[tamarin_term::lterm::LVar],
+    ) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        let pairs: Vec<_> = tvars
+            .iter()
+            .filter_map(|v| subst.image_of(v).map(|image| (*v, image.clone())))
+            .collect();
+        let mut shift = u64::MAX;
+        for (_, image) in &pairs {
+            image.for_each_free(&mut |v| shift = shift.min(v.idx));
+        }
+        Restriction {
+            pairs,
+            shift: if shift == u64::MAX { 0 } else { shift },
+        }
+    }
+
+    /// `t' = apply (freshToFreeAvoidingFast subst tvars) t`, for the `t`
+    /// whose `tvars` this restricts to.
+    fn t_prime(
+        &self,
+        t: &tamarin_term::lterm::LNTerm,
+        tvars: &[tamarin_term::lterm::LVar],
+    ) -> tamarin_term::lterm::LNTerm {
+        // `restrictVFresh tvars subst`: `restrict` keeps the same pairs.
+        let restricted =
+            crate::tools::equation_store::LNSubstVFresh::from_list(self.pairs.iter().cloned());
+        // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
+        // renames the range vars avoiding `tvars`. Its witnesses are
+        // private to this probe and draw nothing from any fresh supply.
+        let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
+        tamarin_term::subst::apply_vterm(&free_subst, t.clone())
+    }
+}
+
+/// Hashes the shape and the (shifted) variable indices only: a part of what
+/// `eq` compares, so equal restrictions hash alike.  Names, sorts and
+/// function symbols are left to `eq`; hashing their bytes cost more than the
+/// rare collision they would avoid.
+impl std::hash::Hash for Restriction {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fn hash_term<H: std::hash::Hasher>(
+            t: &tamarin_term::lterm::LNTerm,
+            shift: u64,
+            state: &mut H,
+        ) {
+            use tamarin_term::term::Term;
+            use tamarin_term::vterm::Lit;
+            match t {
+                Term::Lit(Lit::Con(_)) => state.write_u8(0),
+                Term::Lit(Lit::Var(v)) => {
+                    state.write_u8(1);
+                    state.write_u64(v.idx - shift);
+                }
+                Term::App(_, args) => {
+                    state.write_u8(2);
+                    state.write_usize(args.len());
+                    for a in args.iter() {
+                        hash_term(a, shift, state);
+                    }
+                }
+            }
+        }
+        state.write_usize(self.pairs.len());
+        for (v, image) in &self.pairs {
+            state.write_u64(v.idx);
+            hash_term(image, self.shift, state);
+        }
+    }
+}
+
+impl PartialEq for Restriction {
+    fn eq(&self, other: &Self) -> bool {
+        fn eq_term(
+            a: &tamarin_term::lterm::LNTerm,
+            a_shift: u64,
+            b: &tamarin_term::lterm::LNTerm,
+            b_shift: u64,
+        ) -> bool {
+            use tamarin_term::term::Term;
+            use tamarin_term::vterm::Lit;
+            match (a, b) {
+                (Term::Lit(Lit::Con(x)), Term::Lit(Lit::Con(y))) => x == y,
+                (Term::Lit(Lit::Var(x)), Term::Lit(Lit::Var(y))) => {
+                    x.idx - a_shift == y.idx - b_shift && x.sort == y.sort && x.name == y.name
+                }
+                (Term::App(f, xs), Term::App(g, ys)) => {
+                    f == g
+                        && xs.len() == ys.len()
+                        && ((a_shift == b_shift && std::sync::Arc::ptr_eq(xs, ys))
+                            || xs
+                                .iter()
+                                .zip(ys.iter())
+                                .all(|(x, y)| eq_term(x, a_shift, y, b_shift)))
+                }
+                _ => false,
+            }
+        }
+        self.pairs.len() == other.pairs.len()
+            && self
+                .pairs
+                .iter()
+                .zip(&other.pairs)
+                .all(|((v, x), (w, y))| v == w && eq_term(x, self.shift, y, other.shift))
+    }
+}
+
+impl Eq for Restriction {}
 
 impl AppliedTerms {
     /// Apply `fsubst` to `base`.  A term that comes out as it was under
@@ -1712,7 +1851,6 @@ impl SubstNfChecker {
         fsubst: &crate::tools::equation_store::LNSubst,
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
     ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
-        use tamarin_term::subst::apply_vterm;
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node
         // snapshot (see field docs).  Reads only `self.nodes` plus the
         // fixed signature's irreducible set, so the forced base equals the
@@ -1747,23 +1885,17 @@ impl SubstNfChecker {
             if !tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()) {
                 continue;
             }
-            // `restrictVFresh tvars subst`, as the pairs `restrict` keeps:
-            // `tvars` is sorted, so they come in domain order.
-            let restriction: Vec<_> = tvars
-                .iter()
-                .filter_map(|v| vfresh_subst.image_of(v).map(|image| (*v, image.clone())))
-                .collect();
+            let restriction = Restriction::new(vfresh_subst, tvars);
             let is_nf = match verdicts.get(&restriction) {
-                Some(&is_nf) => is_nf,
+                Some(verdict) => {
+                    // The key's claim, checked where assertions run: this
+                    // restriction builds the `t'` the verdict was obtained on.
+                    #[cfg(debug_assertions)]
+                    assert_eq!(restriction.t_prime(t, tvars), verdict.t_prime);
+                    verdict.is_nf
+                }
                 None => {
-                    let restricted = crate::tools::equation_store::LNSubstVFresh::from_list(
-                        restriction.iter().cloned(),
-                    );
-                    // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
-                    // renames the range vars avoiding `tvars`. Its witnesses are
-                    // private to this probe and draw nothing from any fresh supply.
-                    let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
-                    let t_prime = apply_vterm(&free_subst, t.clone());
+                    let t_prime = restriction.t_prime(t, tvars);
                     // Fast path: if subst doesn't change the term, it's still NF.
                     // Slow path: structural NF check (HS-faithful).  Mirrors HS
                     // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
@@ -1778,7 +1910,14 @@ impl SubstNfChecker {
                     // representations but both in NF.
                     let is_nf = t_prime == *t
                         || tamarin_term::norm::is_normal_on_backend(&sig, &self.algebra, &t_prime)?;
-                    verdicts.insert(restriction, is_nf);
+                    verdicts.insert(
+                        restriction,
+                        Verdict {
+                            is_nf,
+                            #[cfg(debug_assertions)]
+                            t_prime,
+                        },
+                    );
                     is_nf
                 }
             };
