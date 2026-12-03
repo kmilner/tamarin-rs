@@ -1451,7 +1451,7 @@ The checker runs under two bounds, and it can be cancelled.
 - **Search bound** (`TAM_RS_VARIANT_CHECK_SEARCH`, default 67108864 = 2^26,
   `0` for none): the checker asks before every member, before every
   narrowing successor and inside every unification, matching and reduction
-  it runs whether to go on (`lean/Tamarin/Interrupt.lean` in
+  it runs whether to go on (`lean/Tamarin/Core/Interrupt.lean` in
   tamarin-algebra). A call that has asked more often is stopped and fails the
   session with "out of budget: one Lean variant check was stopped after N
   search steps"; it is never an answer. The count is a function of the
@@ -1522,7 +1522,7 @@ native, the port of Maude's unification algorithm), the existence decision
 of a unifier and the single-path reducers are Lean exports whose searches
 can take time, and for unification memory, exponential in the width of an
 AC product. Each of these exports asks its caller before every step of a
-search whether to go on (`lean/Tamarin/Interrupt.lean` in tamarin-algebra),
+search whether to go on (`lean/Tamarin/Core/Interrupt.lean` in tamarin-algebra),
 and the C bridge answers "stop" from then on as soon as
 
 - the request's cancellation token is set (a timeout, a cancelled sibling of
@@ -1578,7 +1578,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
 - **The request** (`Packet::encode_total`) lists the rows of the term graph,
   with variables and constants numbered by first occurrence and operators by
   the fixed ids of the session's theory description (`Theory`, see
-  `lean/Tamarin/Theory.lean` in tamarin-algebra): the builtin flags, the
+  `lean/Tamarin/Theory/Theory.lean` in tamarin-algebra): the builtin flags, the
   arities of the other free symbols and the number of user AC symbols. Lean
   builds the declarations from that description.
 - **The reply** of `tamarin_lean_theory_unify` is not read on its own. Its
