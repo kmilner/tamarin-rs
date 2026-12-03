@@ -1578,7 +1578,7 @@ named in Lean. Rust walks trees in both directions and decides nothing:
 - **The request** (`Packet::encode_total`) lists the rows of the term graph,
   with variables and constants numbered by first occurrence and operators by
   the fixed ids of the session's theory description (`Theory`, see
-  `lean/TamarinAlgebra/Theory/Theory.lean` in tamarin-algebra): the builtin flags, the
+  `lean/TamarinAlgebra/Spec/Wire/Theory.lean` in tamarin-algebra): the builtin flags, the
   arities of the other free symbols and the number of user AC symbols. Lean
   builds the declarations from that description.
 - **The reply** of `tamarin_lean_theory_unify` is not read on its own. Its

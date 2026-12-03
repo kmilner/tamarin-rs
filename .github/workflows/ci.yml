@@ -33,8 +33,8 @@ jobs:
       - name: Verify the pinned solver's exported contracts
         working-directory: .ci-algebra
         run: |
-          lake build TamarinAlgebra.CI
-          lake env leanchecker TamarinAlgebra.CI
+          lake build TamarinAlgebra.Contract
+          lake env leanchecker TamarinAlgebra.Contract
       - name: Proved-only operations without a Maude binary
         run: cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_backend --test proved_only_match_components -- --test-threads=1
       - name: Measure the public native backend against Lean-generated algebra queries
