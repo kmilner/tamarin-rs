@@ -1656,6 +1656,11 @@ struct LastWalk {
     nodes: std::sync::Weak<Vec<(NodeId, crate::rule::RuleACInst)>>,
     sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
     base: std::sync::Arc<[tamarin_term::lterm::LNTerm]>,
+    /// The applied terms, with their verdicts, that the last checker on
+    /// this walk left when it was dropped, for the next one to start from:
+    /// they were computed from this `base` and are valid for any checker
+    /// that shares it.
+    applied: Option<AppliedTerms>,
 }
 
 impl LastWalk {
@@ -1896,7 +1901,8 @@ impl SubstNfChecker {
                 let sig = algebra.maude_sig();
                 LAST_WALK.with(|last| {
                     let mut last = last.borrow_mut();
-                    if let Some(walk) = last.as_ref().filter(|walk| walk.walked(nodes, &sig)) {
+                    if let Some(walk) = last.as_mut().filter(|walk| walk.walked(nodes, &sig)) {
+                        *self.applied.borrow_mut() = walk.applied.take();
                         return walk.base.clone();
                     }
                     let base: std::sync::Arc<[tamarin_term::lterm::LNTerm]> =
@@ -1905,6 +1911,7 @@ impl SubstNfChecker {
                         nodes: std::sync::Arc::downgrade(nodes),
                         sig: std::sync::Arc::downgrade(&sig),
                         base: base.clone(),
+                        applied: None,
                     });
                     base
                 })
@@ -1973,6 +1980,26 @@ impl SubstNfChecker {
             }
         }
         Ok(false)
+    }
+}
+
+/// Leave the applied terms to the next checker on the same walk (see
+/// [`LastWalk::applied`]).
+impl Drop for SubstNfChecker {
+    fn drop(&mut self) {
+        let (Some(base), Some(applied)) = (self.base.get(), self.applied.get_mut().take()) else {
+            return;
+        };
+        // A thread being torn down has nothing left to hand on to.
+        let _ = LAST_WALK.try_with(|last| {
+            if let Some(walk) = last
+                .borrow_mut()
+                .as_mut()
+                .filter(|walk| std::sync::Arc::ptr_eq(&walk.base, base))
+            {
+                walk.applied = Some(applied);
+            }
+        });
     }
 }
 
