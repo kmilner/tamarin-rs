@@ -703,15 +703,9 @@ impl EquationStore {
         }
         let new_subst = asubst.compose(&self.subst);
         // `varsRange newsubst`, the shared half of every `restrictVFresh` and
-        // avoidance set below.
-        let mut range_vars: tamarin_utils::FastSet<LVar> = Default::default();
-        let mut range_max: u64 = 0;
-        for t in new_subst.range() {
-            t.for_each_free(&mut |v| {
-                range_max = range_max.max(v.idx);
-                range_vars.insert(*v);
-            });
-        }
+        // avoidance set below, with its largest index. Only a nonempty
+        // disjunct reads them, so they are computed for the first one.
+        let mut range: Option<(tamarin_utils::FastSet<LVar>, u64)> = None;
         let mut new_conj: Vec<EqDisj> = Vec::with_capacity(self.conj.len());
         for d in &self.conj {
             let mut new_substs: Vec<LNSubstVFresh> = Vec::new();
@@ -720,10 +714,20 @@ impl EquationStore {
                     new_substs.push(s.clone());
                     continue;
                 }
-                let dom: tamarin_utils::FastSet<LVar> = s.dom().copied().collect();
+                let (range_vars, range_max) = &*range.get_or_insert_with(|| {
+                    let mut range_vars: tamarin_utils::FastSet<LVar> = Default::default();
+                    let mut range_max: u64 = 0;
+                    for t in new_subst.range() {
+                        t.for_each_free(&mut |v| {
+                            range_max = range_max.max(v.idx);
+                            range_vars.insert(*v);
+                        });
+                    }
+                    (range_vars, range_max)
+                });
                 // `renameAvoiding (map snd slist) (domVFresh s ++ varsRange
                 // newsubst)`: one uniform shift of the whole range list.
-                let avoid_max = dom.iter().map(|v| v.idx).fold(range_max, u64::max);
+                let avoid_max = s.dom().map(|v| v.idx).fold(*range_max, u64::max);
                 let mut fresh =
                     tamarin_utils::fresh::FastFreshState::seeded(after_index(avoid_max));
                 let ran =
@@ -737,12 +741,13 @@ impl EquationStore {
                     })
                     .collect();
                 let unifiers = algebra.unify(&eqs).map_err(AddEqsError::from)?;
-                // `restrictVFresh (varsRange newsubst ++ domVFresh s)`. The
-                // range terms are kept as Maude returns them, unnormalised.
+                // `restrictVFresh (varsRange newsubst ++ domVFresh s)`, with
+                // `domVFresh s` looked up in `s` itself. The range terms are
+                // kept as Maude returns them, unnormalised.
                 new_substs.extend(unifiers.into_iter().map(|u| {
                     LNSubstVFresh::from_list(
                         u.into_iter()
-                            .filter(|(v, _)| range_vars.contains(v) || dom.contains(v)),
+                            .filter(|(v, _)| range_vars.contains(v) || s.image_of(v).is_some()),
                     )
                 }));
             }
