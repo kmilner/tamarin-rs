@@ -277,8 +277,8 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         &self,
         fresh_start: u64,
     ) -> Option<crate::subst::Subst<C, LVar>> {
-        let vars = distinct_range_vars(self.range());
-        let indices = IndexRenaming::uniform(&vars, Some(fresh_start))?;
+        let indices =
+            IndexRenaming::uniform_bounds(range_index_bounds(self.range()), Some(fresh_start))?;
         Some(self.rename_range(&indices))
     }
 
@@ -286,10 +286,16 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
     /// whenever it fits. At the index boundary the full scope identifies
     /// unused indices which can be assigned in increasing order.
     pub fn fresh_to_free_avoiding_vars(&self, avoid: &[LVar]) -> crate::subst::Subst<C, LVar> {
-        let vars = distinct_range_vars(self.range());
-        let indices = IndexRenaming::avoiding(&vars, avoid.iter().map(|v| v.idx).max(), || {
-            avoid.iter().map(|v| v.idx).collect()
-        });
+        let avoid_max = avoid.iter().map(|v| v.idx).max();
+        // The shift reads only the range's least and greatest index, so
+        // the range variables are listed only when it does not fit.
+        let start = avoid_max.map_or(Some(0), |m| m.checked_add(1));
+        let indices = IndexRenaming::uniform_bounds(range_index_bounds(self.range()), start)
+            .unwrap_or_else(|| {
+                IndexRenaming::avoiding(&distinct_range_vars(self.range()), avoid_max, || {
+                    avoid.iter().map(|v| v.idx).collect()
+                })
+            });
         self.rename_range(&indices)
     }
 
@@ -362,12 +368,16 @@ enum IndexRenaming {
 
 impl IndexRenaming {
     fn uniform(vars: &[LVar], start: Option<u64>) -> Option<Self> {
-        let Some(first) = vars.first() else {
+        let bounds = vars.iter().fold(None, |bounds, v| widen(bounds, v.idx));
+        Self::uniform_bounds(bounds, start)
+    }
+
+    /// [`Self::uniform`] given the least and greatest index of the variables
+    /// (`None` when there are none).
+    fn uniform_bounds(bounds: Option<(u64, u64)>, start: Option<u64>) -> Option<Self> {
+        let Some((min, max)) = bounds else {
             return Some(Self::Uniform { min: 0, start: 0 });
         };
-        let (min, max) = vars.iter().fold((first.idx, first.idx), |(min, max), v| {
-            (min.min(v.idx), max.max(v.idx))
-        });
         let start = start?;
         start.checked_add(max - min)?;
         Some(Self::Uniform { min, start })
@@ -675,12 +685,42 @@ impl<C: Ord + Clone> EmptyComposition<C> {
 /// Up to this many range variables are deduplicated by a linear scan.
 const SHORT_SCAN: usize = 16;
 
+/// `bounds` widened to take in `idx`.
+fn widen(bounds: Option<(u64, u64)>, idx: u64) -> Option<(u64, u64)> {
+    Some(bounds.map_or((idx, idx), |(min, max)| (min.min(idx), max.max(idx))))
+}
+
+/// The least and greatest index of a variable in the range terms, or `None`
+/// when they have no variable: what [`IndexRenaming::uniform`] reads of
+/// [`distinct_range_vars`], without listing the variables.
+fn range_index_bounds<'a, C: 'a>(
+    range: impl Iterator<Item = &'a VTerm<C, LVar>>,
+) -> Option<(u64, u64)> {
+    fn walk<C>(t: &VTerm<C, LVar>, bounds: &mut Option<(u64, u64)>) {
+        match t {
+            Term::Lit(Lit::Var(v)) => *bounds = widen(*bounds, v.idx),
+            Term::Lit(Lit::Con(_)) => {}
+            Term::App(_, args) => {
+                for a in args.iter() {
+                    walk(a, bounds);
+                }
+            }
+        }
+    }
+    let mut bounds = None;
+    for t in range {
+        walk(t, &mut bounds);
+    }
+    bounds
+}
+
 /// Collect all distinct range vars in first-appearance order.
 ///
 /// Walks the given range terms (each expanded via `vars_vterm`, whose per-term
 /// order is preserved) and keeps only the first occurrence of each var, guarded
-/// by a `seen` set.  Shared by `fresh_to_free_uniform_shift` and
-/// `compose_vfresh_general`, which differ only in which subst's range is walked.
+/// by a `seen` set.  Shared by `fresh_to_free_avoiding_vars` (when no
+/// uniform shift fits) and `compose_vfresh_general`, which differ only in
+/// which subst's range is walked.
 /// The `seen` set is membership-only (`out` carries the byte-visible order),
 /// so a hash set replaces the per-occurrence BTree insert.
 fn distinct_range_vars<'a, C: 'a>(range: impl Iterator<Item = &'a VTerm<C, LVar>>) -> Vec<LVar> {
