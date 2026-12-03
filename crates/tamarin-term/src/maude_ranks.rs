@@ -1,6 +1,6 @@
 //! Maude's term order on the module the Maude backend loads, as the ranks the
 //! algebra library's port of Maude's unification algorithm takes
-//! (`Tamarin.MaudeUnifyExport`). With these ranks the port lists the unifiers
+//! (`TamarinAlgebra.MaudeUnifyExport`). With these ranks the port lists the unifiers
 //! Maude lists for the same `unify` command, in Maude's order, with Maude's
 //! fresh variables.
 //!
@@ -239,7 +239,7 @@ impl MaudeRanks {
     }
 
     /// The ranks of `list`, `cons` and `nil`, which wrap the arguments of a
-    /// fact: row 6 of the variants export (`Tamarin.MaudeVariantsExport`).
+    /// fact: row 6 of the variants export (`TamarinAlgebra.MaudeVariantsExport`).
     #[cfg(feature = "lean-unification")]
     pub(crate) fn list_row(&self) -> Vec<u64> {
         ["list", "cons", "nil"]
@@ -247,7 +247,7 @@ impl MaudeRanks {
             .to_vec()
     }
 
-    /// The rank rows of the export (`Tamarin.MaudeUnifyExport`) for the
+    /// The rank rows of the export (`TamarinAlgebra.MaudeUnifyExport`) for the
     /// operator ids of `theory`: the free, C and AC symbols by id; the name
     /// operators by sort word; the variable symbols and the sort indices of
     /// the kind and of each sort.

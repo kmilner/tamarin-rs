@@ -45,12 +45,12 @@ fn generated_requests() -> String {
     };
     run(&[
         "build",
-        "Tamarin.Core.Cancellation",
-        "Tamarin.Rewrite.Tables.ConstructorReduction",
-        "Tamarin.Theory.DH.DHPeer",
-        "Tamarin.Match.MatchingFree",
-        "Tamarin.Core.SortCheck",
-        "Tamarin.Core.VariablePermutation",
+        "TamarinAlgebra.Core.Cancellation",
+        "TamarinAlgebra.Rewrite.Tables.ConstructorReduction",
+        "TamarinAlgebra.Theory.DH.DHPeer",
+        "TamarinAlgebra.Match.MatchingFree",
+        "TamarinAlgebra.Core.SortCheck",
+        "TamarinAlgebra.Core.VariablePermutation",
     ]);
     run(&[
         "env",
