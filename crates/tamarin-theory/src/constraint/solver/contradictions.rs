@@ -1630,9 +1630,43 @@ pub struct SubstNfChecker {
     /// `!Sync` (matching `applied`'s `RefCell`), so the compiler still
     /// rejects any cross-thread `&`-sharing under the web rayon fan-out;
     /// each thread forces its own pinned snapshot independently.
-    base: std::cell::OnceCell<Vec<tamarin_term::lterm::LNTerm>>,
+    base: std::cell::OnceCell<std::sync::Arc<[tamarin_term::lterm::LNTerm]>>,
     /// Per-snapshot cache keyed by the free subst (see [`AppliedTerms`]).
     applied: std::cell::RefCell<Option<AppliedTerms>>,
+}
+
+thread_local! {
+    /// The last `maybeNonNormalTerms` walk a [`SubstNfChecker`] forced on
+    /// this thread.  Consecutive checkers often pin the same node snapshot
+    /// (one simplification step solves several equations before the nodes
+    /// change), and they share its walk.
+    static LAST_WALK: std::cell::RefCell<Option<LastWalk>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A forced `maybeNonNormalTerms` walk with the node snapshot and signature
+/// it read.  It is the walk of any live snapshot at the same address: a
+/// `Weak` keeps the allocation from being reused while the entry stands, and
+/// `System.nodes` is changed only through `Arc::make_mut` or replaced, and
+/// `make_mut` moves the value to a new allocation while a `Weak` points at
+/// it, so the snapshot at that address is the one walked.  The signature
+/// (whose irreducible set the walk reads) is fixed per handle and matched
+/// the same way.
+struct LastWalk {
+    nodes: std::sync::Weak<Vec<(NodeId, crate::rule::RuleACInst)>>,
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    base: std::sync::Arc<[tamarin_term::lterm::LNTerm]>,
+}
+
+impl LastWalk {
+    fn walked(
+        &self,
+        nodes: &std::sync::Arc<Vec<(NodeId, crate::rule::RuleACInst)>>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+    ) -> bool {
+        std::ptr::eq(self.nodes.as_ptr(), std::sync::Arc::as_ptr(nodes))
+            && std::ptr::eq(self.sig.as_ptr(), std::sync::Arc::as_ptr(sig))
+    }
 }
 
 /// What [`SubstNfChecker::check`] derives from one free substitution: HS's
@@ -1860,7 +1894,20 @@ impl SubstNfChecker {
             let algebra = &self.algebra;
             self.base.get_or_init(|| {
                 let sig = algebra.maude_sig();
-                maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast)
+                LAST_WALK.with(|last| {
+                    let mut last = last.borrow_mut();
+                    if let Some(walk) = last.as_ref().filter(|walk| walk.walked(nodes, &sig)) {
+                        return walk.base.clone();
+                    }
+                    let base: std::sync::Arc<[tamarin_term::lterm::LNTerm]> =
+                        maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast).into();
+                    *last = Some(LastWalk {
+                        nodes: std::sync::Arc::downgrade(nodes),
+                        sig: std::sync::Arc::downgrade(&sig),
+                        base: base.clone(),
+                    });
+                    base
+                })
             })
         };
         if base.is_empty() {
