@@ -62,7 +62,7 @@ impl<A: PartialEq> PartialEq for Term<A> {
             }
             Term::App(s1, a1) => {
                 if let Term::App(s2, a2) = other {
-                    s1 == s2 && (Arc::ptr_eq(a1, a2) || a1[..] == a2[..])
+                    s1 == s2 && args_eq(a1, a2)
                 } else {
                     false
                 }
@@ -71,6 +71,20 @@ impl<A: PartialEq> PartialEq for Term<A> {
     }
 }
 impl<A: Eq> Eq for Term<A> {}
+
+/// Whether two argument lists are equal, settled at once for one shared
+/// list. A literal argument is compared in this loop, and only an
+/// application argument takes a further call, so the walk makes one call
+/// per application rather than one per argument.
+fn args_eq<A: PartialEq>(a1: &Arc<[Term<A>]>, a2: &Arc<[Term<A>]>) -> bool {
+    Arc::ptr_eq(a1, a2)
+        || (a1.len() == a2.len()
+            && a1.iter().zip(a2.iter()).all(|pair| match pair {
+                (Term::Lit(a), Term::Lit(b)) => a == b,
+                (Term::App(s1, b1), Term::App(s2, b2)) => s1 == s2 && args_eq(b1, b2),
+                (Term::Lit(_), Term::App(..)) | (Term::App(..), Term::Lit(_)) => false,
+            }))
+}
 impl<A: Ord> Ord for Term<A> {
     #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
