@@ -1,5 +1,5 @@
 //! The theory of a Tamarin file as the `tamarin_theory_*` exports take it
-//! (`Tamarin.Theory.Signature` in the Lean library): which equational
+//! (`TamarinAlgebra.Theory.Signature` in the Lean library): which equational
 //! builtins are enabled, the arities of the other free symbols and the number
 //! of user AC symbols. The exports build the declarations of every symbol and
 //! the rules of the enabled builtins from these words themselves.
@@ -221,7 +221,7 @@ mod tests {
         NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
     }
 
-    /// The fixed ids of `Tamarin.Theory`, and the sorts of its symbols.
+    /// The fixed ids of `TamarinAlgebra.Theory`, and the sorts of its symbols.
     #[test]
     fn builtin_symbols_have_the_ids_of_the_specification() {
         let sig = minimal_maude_sig(false)
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(theory.encode(FunSym::Ac(AcSym::Union), 1), None);
     }
 
-    /// The rules `Tamarin.Theory` adds for each builtin (`dhRules`, `xorRules`,
+    /// The rules `TamarinAlgebra.Theory` adds for each builtin (`dhRules`, `xorRules`,
     /// `bpRules`), written out in the order of those lists, with Lean's
     /// variable `i` as `x.i`. They are exactly the rules `user_rules` leaves
     /// out, and each list is in the order of Rust's sorted rule set.

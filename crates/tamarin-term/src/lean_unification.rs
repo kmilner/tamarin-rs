@@ -174,7 +174,7 @@ pub enum Error {
 /// The unifier, its existence decision, the single-path reducers and the
 /// variant certificate checker ask
 /// their caller before every step of a search whether to go on (Lean's
-/// `Tamarin.Interrupt`). The bridge answers from this record: stop once the
+/// `TamarinAlgebra.Interrupt`). The bridge answers from this record: stop once the
 /// current request is cancelled, or once the call has asked more than `work`
 /// questions (zero for no bound). A stopped call returns no reply at all, so
 /// [`Self::finish`] is the only way to learn its outcome, and a reply that is
