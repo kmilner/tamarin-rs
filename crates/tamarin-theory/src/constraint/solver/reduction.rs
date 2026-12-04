@@ -473,6 +473,9 @@ impl<'ctx> Reduction<'ctx> {
         // message variable, product or union changed, so `insertAction`
         // decomposes it again.
         let mut had_insert_action = false;
+        // Probes the goal map being rebuilt; it only grows, by the pushes
+        // below and by the reinsertions' own insertions, which `sync` indexes.
+        let mut index = crate::constraint::system::GoalIndex::default();
         for (g, st) in goals {
             // Haskell re-inserts changed KU terms even when the old goal
             // was solved. A later equality can change the required knowledge
@@ -507,13 +510,16 @@ impl<'ctx> Reduction<'ctx> {
                 self.sys.bump_cache_goal(&g2);
                 let new_goals =
                     std::sync::Arc::make_mut(&mut self.sys.content_mut_untracked().goals);
-                if let Some(i) = new_goals.iter().position(|(k, _)| *k == g2) {
+                index.sync(new_goals);
+                let key = crate::constraint::system::GoalIndex::key(&g2);
+                if let Some(i) = index.position(new_goals, &g2, key) {
                     // A status merge that changes a kept
                     // goal's status is a real System mutation with no term
                     // signal.  Flag it so the "zero change" verdict is exact.
                     goals_value_changed |= new_goals[i].1.merge_from(&st);
                 } else {
                     new_goals.push((g2, st));
+                    index.push(key);
                 }
             }
         }
@@ -656,9 +662,15 @@ impl<'ctx> Reduction<'ctx> {
     /// ranker to deprioritise premises that would otherwise loop.
     pub fn insert_goal_with_loop_flag(&mut self, g: Goal, looping: bool) {
         // HS insertAction checks membership before inserting ANY action.
-        if matches!(&g, Goal::Action(_, _)) && self.sys.goals.iter().any(|(old, _)| old == &g) {
+        // One probe serves that check and the insertion below.
+        let slot = self.sys.goal_position(&g);
+        if matches!(&g, Goal::Action(_, _)) && slot.is_some() {
             return;
         }
+        let status = crate::constraint::system::GoalStatus {
+            looping,
+            ..Default::default()
+        };
         // `insertAction` (Reduction.hs): `KU` of a pair, inverse, product
         // or union inserts the outer goal, then a `KU` goal per component at
         // a fresh node ordered before it.
@@ -672,7 +684,7 @@ impl<'ctx> Reduction<'ctx> {
             //   insertGoal goal False                     -- outer FIRST
             //   requiresKU m1 *> requiresKU m2 ...        -- sub-goals after
             let before = self.sys.goals.len();
-            self.sys.add_goal_with_loop_flag(g.clone(), looping);
+            self.sys.insert_goal_status_at(g.clone(), status, slot);
             if self.sys.goals.len() != before {
                 self.changed = ChangeIndicator::Changed;
             }
@@ -691,7 +703,7 @@ impl<'ctx> Reduction<'ctx> {
             return;
         }
         let before = self.sys.goals.len();
-        self.sys.add_goal_with_loop_flag(g, looping);
+        self.sys.insert_goal_status_at(g, status, slot);
         if self.sys.goals.len() != before {
             self.changed = ChangeIndicator::Changed;
         }
@@ -1505,12 +1517,11 @@ impl<'ctx> Reduction<'ctx> {
             crate::constraint::system::GoalStatus,
         )> = sys.goals.iter().collect();
         conjoin_goals.sort_by(|a, b| a.0.cmp(&b.0));
-        for (g, st) in conjoin_goals {
-            if matches!(g, crate::constraint::constraints::Goal::Split(_)) {
-                continue;
-            }
-            self.sys.insert_goal_status(g.clone(), st.clone());
-        }
+        self.sys.insert_goal_statuses(
+            conjoin_goals
+                .into_iter()
+                .filter(|(g, _)| !matches!(g, crate::constraint::constraints::Goal::Split(_))),
+        );
         // 7. insertFormula, decomposing each formula by the CR-rules.
         let formulas = sys
             .formulas

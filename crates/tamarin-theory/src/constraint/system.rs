@@ -74,6 +74,95 @@ impl PrebuiltAdj {
 pub type LessIndex =
     tamarin_utils::FastMap<(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar), usize>;
 
+/// Probe index over a goal store, answering `goals.iter().position(|(k, _)|
+/// k == g)` without the linear walk.
+///
+/// Like [`LessIndex`], an auxiliary accelerator a caller builds for a loop of
+/// lookups, not a `System` field: the store keeps its insertion order and
+/// only the probe changes. The index is valid while the store changes only
+/// by appending and by rewriting statuses; [`GoalIndex::sync`] indexes the
+/// appended entries. Each goal is filed under a shallow key (see
+/// [`GoalIndex::key`]); the positions sharing a key form a chain in
+/// ascending order, so the first `==` match on the chain is the first match
+/// in the store.
+#[derive(Debug, Default)]
+pub(crate) struct GoalIndex {
+    /// Shallow key to the first and last position of its chain.
+    chains: tamarin_utils::FastMap<u64, (usize, usize)>,
+    /// `next[p]`: the next position on `p`'s chain, or `usize::MAX`.
+    next: Vec<usize>,
+}
+
+impl GoalIndex {
+    /// Index every entry of `goals`.
+    pub(crate) fn new(goals: &[(Goal, GoalStatus)]) -> Self {
+        let mut index = GoalIndex::default();
+        index.sync(goals);
+        index
+    }
+
+    /// A hash of cheap parts of `g`: its variant, the index of each node
+    /// variable, premise and conclusion indices, the fact tag's variant and
+    /// arity, a split's id, a disjunction's length. Equal goals have equal
+    /// keys: `Goal`'s derived `Eq` compares every one of these parts (`LVar`'s
+    /// `Eq` compares `idx`, `Fact`'s compares the tag and the terms).
+    pub(crate) fn key(g: &Goal) -> u64 {
+        use tamarin_utils::fx_hash_one;
+        let tag = |fa: &crate::fact::LNFact| (std::mem::discriminant(&fa.tag), fa.terms().len());
+        match g {
+            Goal::Action(i, fa) => fx_hash_one(&(0u8, i.idx, tag(fa))),
+            Goal::Chain((c, ci), (p, pi)) => fx_hash_one(&(1u8, c.idx, ci.0, p.idx, pi.0)),
+            Goal::Premise((p, pi), fa) => fx_hash_one(&(2u8, p.idx, pi.0, tag(fa))),
+            Goal::Split(id) => fx_hash_one(&(3u8, id.0)),
+            Goal::Disj(d) => fx_hash_one(&(4u8, d.0.len())),
+            Goal::Subterm(pair) => fx_hash_one(&(5u8, pair)),
+        }
+    }
+
+    /// Index the entries appended to `goals` since the index last saw it.
+    pub(crate) fn sync(&mut self, goals: &[(Goal, GoalStatus)]) {
+        for (g, _) in &goals[self.next.len()..] {
+            self.push(Self::key(g));
+        }
+    }
+
+    /// Record that the entry at position `self.next.len()` has key `key`.
+    pub(crate) fn push(&mut self, key: u64) {
+        let pos = self.next.len();
+        self.next.push(usize::MAX);
+        match self.chains.get_mut(&key) {
+            Some((_, last)) => {
+                self.next[*last] = pos;
+                *last = pos;
+            }
+            None => {
+                self.chains.insert(key, (pos, pos));
+            }
+        }
+    }
+
+    /// `goals.iter().position(|(k, _)| k == g)`, for `key == GoalIndex::key(g)`
+    /// and an index that has seen every entry of `goals`.
+    pub(crate) fn position(
+        &self,
+        goals: &[(Goal, GoalStatus)],
+        g: &Goal,
+        key: u64,
+    ) -> Option<usize> {
+        debug_assert_eq!(self.next.len(), goals.len(), "GoalIndex out of sync");
+        let mut pos = self.chains.get(&key)?.0;
+        loop {
+            if goals[pos].0 == *g {
+                return Some(pos);
+            }
+            pos = self.next[pos];
+            if pos == usize::MAX {
+                return None;
+            }
+        }
+    }
+}
+
 // =============================================================================
 // Source kind / side annotations
 // =============================================================================
@@ -1249,18 +1338,52 @@ impl System {
     /// next goal number and insert it, combining with an existing entry by
     /// `combineGoalStatus`. The number advances even when the goal exists.
     pub fn insert_goal_status(&mut self, g: Goal, status: GoalStatus) {
+        let slot = self.goal_position(&g);
+        self.insert_goal_status_at(g, status, slot);
+    }
+
+    /// The position of `g` in `goals`, if stored.
+    pub(crate) fn goal_position(&self, g: &Goal) -> Option<usize> {
+        self.goals.iter().position(|(existing, _)| existing == g)
+    }
+
+    /// [`insert_goal_status`](Self::insert_goal_status) with `slot` the
+    /// already known [`goal_position`](Self::goal_position) of `g`.
+    pub(crate) fn insert_goal_status_at(
+        &mut self,
+        g: Goal,
+        status: GoalStatus,
+        slot: Option<usize>,
+    ) {
+        debug_assert_eq!(slot, self.goal_position(&g));
         let st = GoalStatus {
             nr: self.next_goal_nr,
             ..status
         };
         self.next_goal_nr = self.next_goal_nr.wrapping_add(1);
-        let slot_idx = self.goals.iter().position(|(existing, _)| *existing == g);
-        if let Some(idx) = slot_idx {
+        if let Some(idx) = slot {
             self.goals_mut()[idx].1.merge_from(&st);
             return;
         }
         self.bump_cache_goal(&g);
         self.goals_mut().push((g, st));
+    }
+
+    /// [`insert_goal_status`](Self::insert_goal_status) for each entry in
+    /// turn, probing the goal store through one [`GoalIndex`].
+    pub(crate) fn insert_goal_statuses<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a (Goal, GoalStatus)>,
+    ) {
+        let mut index = GoalIndex::new(&self.goals);
+        for (g, status) in entries {
+            let key = GoalIndex::key(g);
+            let slot = index.position(&self.goals, g, key);
+            self.insert_goal_status_at(g.clone(), status.clone(), slot);
+            if slot.is_none() {
+                index.push(key);
+            }
+        }
     }
 
     /// Insert a new node into the sequent. Replaces an existing entry
