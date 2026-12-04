@@ -354,6 +354,71 @@ fn unifiable_rule_ac_insts_different_info_no() {
     assert!(!unifiable_rule_ac_insts(&h, &r1, &r2).unwrap());
 }
 
+/// The shortcuts of `unifiable_rule_ac_insts` answer as its former order did:
+/// equal rules first, then different infos or fact counts, then the unifier.
+#[test]
+fn unifiable_rule_ac_insts_matches_the_equality_first_order() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let reference = |r1: &RuleACInst, r2: &RuleACInst| -> bool {
+        if r1 == r2 {
+            return true;
+        }
+        if r1.info != r2.info
+            || r1.premises.len() != r2.premises.len()
+            || r1.conclusions.len() != r2.conclusions.len()
+        {
+            return false;
+        }
+        let pairs = r1
+            .premises
+            .iter()
+            .zip(&r2.premises)
+            .chain(r1.conclusions.iter().zip(&r2.conclusions));
+        unifiable_fact_eqs(&h, fact_term_eqs(pairs)).unwrap()
+    };
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let infos = [IntrRuleACInfo::Coerce, IntrRuleACInfo::ISend];
+    let mut rules: Vec<RuleACInst> = Vec::new();
+    for _ in 0..24 {
+        let facts = |below: &mut dyn FnMut(u64) -> u64| -> Vec<LNFact> {
+            (0..below(3))
+                .map(|_| {
+                    let v = msg_var(["a", "b"][below(2) as usize], below(2));
+                    if below(2) == 0 {
+                        in_fact(v)
+                    } else {
+                        out_fact(v)
+                    }
+                })
+                .collect()
+        };
+        let info = RuleInfo::Intr(infos[below(2) as usize].clone());
+        let premises = facts(&mut below);
+        let conclusions = facts(&mut below);
+        let actions = facts(&mut below);
+        rules.push(Rule::new(info, premises, conclusions, actions));
+    }
+    let (mut equal, mut unified) = (0, 0);
+    for r1 in &rules {
+        for r2 in &rules {
+            equal += usize::from(r1 == r2);
+            let got = unifiable_rule_ac_insts(&h, r1, r2).unwrap();
+            unified += usize::from(got && r1 != r2);
+            assert_eq!(got, reference(r1, r2), "{r1:?} vs {r2:?}");
+        }
+    }
+    assert!(equal >= rules.len() && unified > 0);
+}
+
 /// A rule with one distinguishable variable in each of its four
 /// variable-bearing lists.  The tests assert both `HasFrees` directions
 /// against this rule.  A walk that drops any single list is therefore visible.

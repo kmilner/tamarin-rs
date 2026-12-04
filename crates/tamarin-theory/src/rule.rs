@@ -1115,14 +1115,22 @@ pub fn unifiable_rule_ac_insts(
     r1: &RuleACInst,
     r2: &RuleACInst,
 ) -> Result<bool, AlgebraError> {
-    if r1 == r2 {
-        return Ok(true);
-    }
+    // Rules with different infos or fact counts differ, so the equality
+    // test below would fail for them too; reading the info once answers
+    // the common case of rules of different steps.
     if r1.info != r2.info
         || r1.premises.len() != r2.premises.len()
         || r1.conclusions.len() != r2.conclusions.len()
     {
         return Ok(false);
+    }
+    // `r1 == r2`, whose info comparison has just succeeded.
+    if r1.premises == r2.premises
+        && r1.conclusions == r2.conclusions
+        && r1.actions == r2.actions
+        && r1.new_vars == r2.new_vars
+    {
+        return Ok(true);
     }
     let pairs = r1
         .premises
