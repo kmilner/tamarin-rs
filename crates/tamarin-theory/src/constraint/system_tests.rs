@@ -945,3 +945,141 @@ fn always_before_is_reflexive_reachability() {
     assert!(s.always_before_with(&adj, &n(1), &n(2)));
     assert!(!s.always_before_with(&adj, &n(2), &n(1)));
 }
+
+/// A pool of goals for the [`GoalIndex`] tests in which many distinct goals
+/// share a shallow key: actions and premises at one node with one tag but
+/// different terms, and disjunctions of one length.
+fn goal_index_pool() -> Vec<Goal> {
+    use crate::constraint::constraints::Disj;
+    use crate::guarded::{gfalse, gtrue, Guarded};
+    use crate::rule::{ConcIdx, PremIdx};
+    use tamarin_term::lterm::pub_term;
+    let msg = |n: &str| pub_term::<LVar>(n);
+    let mut pool = Vec::new();
+    for node in [node_id("i", 0), node_id("j", 1)] {
+        for t in ["a", "b", "c"] {
+            pool.push(Goal::Action(node, crate::fact::ku_fact(msg(t))));
+            pool.push(Goal::Action(node, crate::fact::out_fact(msg(t))));
+            pool.push(Goal::Premise(
+                (node, PremIdx(0)),
+                crate::fact::ku_fact(msg(t)),
+            ));
+        }
+        pool.push(Goal::Premise(
+            (node, PremIdx(1)),
+            crate::fact::ku_fact(msg("a")),
+        ));
+        pool.push(Goal::Chain(
+            (node, ConcIdx(0)),
+            (node_id("k", 2), PremIdx(0)),
+        ));
+    }
+    for id in 0..3 {
+        pool.push(Goal::Split(crate::tools::equation_store::SplitId(id)));
+    }
+    let disj = |alts: Vec<Guarded>| Goal::Disj(Disj::new(alts));
+    pool.push(disj(vec![gtrue()]));
+    pool.push(disj(vec![gfalse()]));
+    pool.push(disj(vec![gtrue(), gfalse()]));
+    pool.push(Goal::Subterm((msg("a"), msg("b"))));
+    pool.push(Goal::Subterm((msg("b"), msg("a"))));
+    pool
+}
+
+/// Equal goals get equal keys, also when built independently.
+#[test]
+fn goal_index_key_agrees_with_goal_equality() {
+    let (a, b) = (goal_index_pool(), goal_index_pool());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(GoalIndex::key(x), GoalIndex::key(y), "{x:?}");
+    }
+    for x in &a {
+        for y in &a {
+            if x == y {
+                assert_eq!(GoalIndex::key(x), GoalIndex::key(y));
+            }
+        }
+    }
+}
+
+/// Against stores built by pseudo-random appends from the pool — duplicates
+/// included, so the first-match rule is exercised — `GoalIndex::position`
+/// answers what the linear `position` answers for every pool goal, whether
+/// the index was built whole, kept up by `push`, or caught up by `sync`.
+#[test]
+fn goal_index_position_is_the_linear_position() {
+    let pool = goal_index_pool();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..200 {
+        let len = rand(3 * pool.len());
+        let mut goals: Vec<(Goal, GoalStatus)> = Vec::new();
+        let mut pushed = GoalIndex::default();
+        let mut synced = GoalIndex::default();
+        for step in 0..len {
+            let g = pool[rand(pool.len())].clone();
+            pushed.push(GoalIndex::key(&g));
+            goals.push((g, GoalStatus::default()));
+            if step % 3 == 0 {
+                synced.sync(&goals);
+            }
+        }
+        synced.sync(&goals);
+        let whole = GoalIndex::new(&goals);
+        for g in &pool {
+            let expected = goals.iter().position(|(k, _)| k == g);
+            let key = GoalIndex::key(g);
+            assert_eq!(whole.position(&goals, g, key), expected, "{g:?}");
+            assert_eq!(pushed.position(&goals, g, key), expected, "{g:?}");
+            assert_eq!(synced.position(&goals, g, key), expected, "{g:?}");
+        }
+    }
+}
+
+/// `insert_goal_statuses` leaves the system `insert_goal_status` one entry at
+/// a time leaves: same goals in the same order, same statuses and counter.
+#[test]
+fn insert_goal_statuses_is_insert_goal_status_in_turn() {
+    let pool = goal_index_pool();
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..200 {
+        let mut base = System::empty();
+        for _ in 0..rand(pool.len()) {
+            let status = GoalStatus {
+                looping: rand(2) == 0,
+                solved: rand(2) == 0,
+                nr: 0,
+            };
+            base.insert_goal_status(pool[rand(pool.len())].clone(), status);
+        }
+        let entries: Vec<(Goal, GoalStatus)> = (0..rand(2 * pool.len()))
+            .map(|_| {
+                let status = GoalStatus {
+                    looping: rand(2) == 0,
+                    solved: rand(2) == 0,
+                    nr: rand(5) as u64,
+                };
+                (pool[rand(pool.len())].clone(), status)
+            })
+            .collect();
+        let mut one_by_one = base.clone();
+        for (g, st) in &entries {
+            one_by_one.insert_goal_status(g.clone(), st.clone());
+        }
+        let mut batched = base.clone();
+        batched.insert_goal_statuses(&entries);
+        assert_eq!(*batched.goals, *one_by_one.goals);
+        assert_eq!(batched.next_goal_nr, one_by_one.next_goal_nr);
+    }
+}
