@@ -5294,10 +5294,11 @@ fn independent_commutative_rows_list_every_combination_of_orientations() {
         .collect();
     let arms = canonical_ground_answers(native.unify(&qs).unwrap());
     assert_eq!(arms.len(), 1 << 13);
-    // Native's family has more rows than the unify check takes (it would
-    // overflow a test thread's stack), so the proved unifier's answers.
+    // The proved generator of the Maude backend's unification lists that
+    // family, so the unify check is not asked (native's family has more rows
+    // than it takes).
     let stats = &native.caches.stats.unify_check;
-    assert_eq!(stats.too_large.load(Ordering::Relaxed), 1);
+    assert_eq!(stats.requests.load(Ordering::Relaxed), 0);
     if let Some(path) = require_maude_path() {
         let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
         assert_eq!(arms, canonical_ground_answers(oracle.unify(&qs).unwrap()));

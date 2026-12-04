@@ -114,6 +114,12 @@ impl ConvCtx {
         &self.inverse
     }
 
+    /// The Maude literal a literal was converted to, if it was.
+    #[cfg(feature = "lean-unification")]
+    pub(crate) fn code(&self, l: &Lit<Name, LVar>) -> Option<&MaudeLit> {
+        self.forward.get(l)
+    }
+
     pub(crate) fn variable_bound(&self) -> u64 {
         self.variable_bound
     }
