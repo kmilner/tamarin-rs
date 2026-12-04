@@ -701,7 +701,19 @@ impl EquationStore {
                 "applyEqStore: dom and vrange not disjoint".into(),
             ));
         }
-        let new_subst = asubst.compose(&self.subst);
+        // `asubst.compose(&self.subst)`, composed in place. Only re-unifying
+        // a nonempty disjunct below can fail; when there is one, compose into
+        // a copy so that a failure leaves the store as it was.
+        let fallible = self
+            .conj
+            .iter()
+            .any(|d| d.substs.iter().any(|s| !s.is_empty()));
+        let mut new_subst = if fallible {
+            self.subst.clone()
+        } else {
+            std::mem::take(&mut self.subst)
+        };
+        new_subst.compose_into(asubst);
         // `varsRange newsubst`, the shared half of every `restrictVFresh` and
         // avoidance set below, with its largest index. Only a nonempty
         // disjunct reads them, so they are computed for the first one.
