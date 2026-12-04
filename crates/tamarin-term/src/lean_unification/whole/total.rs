@@ -19,7 +19,8 @@ use tamarin_utils::cancellation;
 
 use std::sync::Arc;
 use tamarin_algebra_sys::{
-    tamarin_lean_name_unifiers, tamarin_lean_self_name_unifiers, tamarin_lean_theory_match,
+    tamarin_lean_name_unifiers, tamarin_lean_self_name_unifiers,
+    tamarin_lean_theory_factored_unify, tamarin_lean_theory_match,
     tamarin_lean_theory_match_exists, tamarin_lean_theory_unify, tamarin_lean_theory_unify_exists,
 };
 
@@ -66,6 +67,10 @@ pub struct UnifyReplies {
     pub(crate) port_hits: std::sync::atomic::AtomicU64,
     /// Lookups of `ports` that found none.
     pub(crate) port_misses: std::sync::atomic::AtomicU64,
+    /// The replies of the factored unifier (`tamarin_theory_factored_unify`),
+    /// keyed by the words of the request, then its rank rows 6 to 9 and the
+    /// fuel ([`factored_unify`]).
+    factored: std::sync::Mutex<PortReplies>,
 }
 
 /// The stored replies of the port and the words they and their keys occupy.
@@ -89,11 +94,16 @@ const MATCH_MEMO: usize = 1 << 18;
 const NAMING_MEMO: usize = 1 << 16;
 
 impl UnifyReplies {
-    /// The stored families, and the words they and their requests occupy.
+    /// The stored families, of the total unifier and of the factored
+    /// unifier, and the words they and their requests occupy.
     pub(crate) fn size(&self) -> (usize, usize) {
         let replies = self.families.lock().unwrap();
-        let words = replies.iter().map(|(k, v)| k.len() + v.len()).sum();
-        (replies.len(), words)
+        let words: usize = replies.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let factored = self.factored.lock().unwrap();
+        (
+            replies.len() + factored.replies.len(),
+            words + factored.words,
+        )
     }
 
     /// The stored existence replies.
@@ -145,6 +155,25 @@ impl UnifyReplies {
         }
         if ports.replies.insert(key, reply).is_none() {
             ports.words += words;
+        }
+    }
+
+    /// The stored reply of the factored unifier to the request `key`.
+    fn factored_reply(&self, key: &[u64]) -> Option<std::sync::Arc<[u64]>> {
+        self.factored.lock().unwrap().replies.get(key).cloned()
+    }
+
+    /// Keep the reply of the factored unifier to the request `key`. The store
+    /// is emptied when it would outgrow [`PORT_MEMO_WORDS`].
+    fn store_factored_reply(&self, key: Box<[u64]>, reply: std::sync::Arc<[u64]>) {
+        let words = key.len() + reply.len();
+        let mut stored = self.factored.lock().unwrap();
+        if stored.words.saturating_add(words) > PORT_MEMO_WORDS {
+            stored.replies.clear();
+            stored.words = 0;
+        }
+        if stored.replies.insert(key, reply).is_none() {
+            stored.words += words;
         }
     }
 
@@ -1077,6 +1106,142 @@ pub(super) fn unify_packet(
     }
     let family = Unifiers { packet, reply, nat };
     Ok((family, false))
+}
+
+/// What the factored unifier made of a request ([`factored_unify`]).
+pub(crate) enum FactoredReply {
+    /// The family, and whether its reply came from the store.
+    Family(Unifiers, bool),
+    /// The port ran out of fuel, or an answer did not fit in words.
+    GaveUp,
+}
+
+/// The Maude backend's unification of `eqs` through the proved export
+/// `tamarin_theory_factored_unify`: that backend's free unifier, then the port
+/// of Maude's unification algorithm on the equations it leaves, composed. The
+/// reply has the form of the total unifier's ([`unify`]) and is read through
+/// the naming export in the same way. `None` when the request is outside the
+/// theory's operators.
+///
+/// `ranks` are the ranks of the session's operators ([`MaudeRanks`]); `skip`
+/// says that the backend does not run its free unifier on `eqs`; `code` gives
+/// the identifier the backend's conversion of the equations it leaves gives a
+/// variable or a name (`xN`, `p(k)`). With the order of the variables, these
+/// only decide which family is listed and in which order: whatever they are,
+/// the reply lists a complete family of unifiers (`theoryFactoredUnify_correct`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn factored_unify(
+    theory: &Arc<Theory>,
+    ranks: &crate::maude_ranks::MaudeRanks,
+    eqs: &[Equal<LNTerm>],
+    skip: bool,
+    code: impl Fn(&Lit<crate::lterm::Name, LVar>) -> Option<u64>,
+    fuel: u64,
+    replies: Option<&UnifyReplies>,
+    work: u64,
+) -> Result<Option<FactoredReply>, Error> {
+    let Some(packet) = Packet::encode_total(theory, eqs.iter().flat_map(|e| [&e.lhs, &e.rhs]))?
+    else {
+        return Ok(None);
+    };
+    let variables = packet.variables.values();
+    let mut order: Vec<usize> = (0..variables.len()).collect();
+    order.sort_unstable_by_key(|&at| variables[at]);
+    let mut places = vec![0u64; variables.len()];
+    for (place, &at) in order.iter().enumerate() {
+        places[at] = place as u64;
+    }
+    let extra: [Vec<u64>; 4] = [
+        variables
+            .iter()
+            .map(|v| code(&Lit::Var(*v)).unwrap_or(0))
+            .collect(),
+        packet
+            .names
+            .values()
+            .iter()
+            .map(|n| code(&Lit::Con(*n)).unwrap_or(0))
+            .collect(),
+        places,
+        vec![u64::from(skip)],
+    ];
+    // The reply is kept under the words of the request and these rows. Its
+    // emptiness is kept under the words alone, as the existence export's
+    // decision ([`unify_exists`]): a complete family is empty exactly when
+    // the request has no unifier.
+    let request = match replies {
+        Some(memo) => {
+            let words = packet.request_words()?;
+            let mut key = words.to_vec();
+            key.push(fuel);
+            for row in &extra {
+                key.push(row.len() as u64);
+                key.extend(row);
+            }
+            Some((memo, words, key.into_boxed_slice()))
+        }
+        None => None,
+    };
+    let reply = match &request {
+        Some((memo, _, key)) => memo.factored_reply(key),
+        None => None,
+    };
+    let reused = reply.is_some();
+    let reply = match reply {
+        Some(reply) => reply,
+        None => {
+            let mut rank_rows: Vec<Vec<u64>> = ranks.rows(theory).into_iter().collect();
+            rank_rows.extend(extra);
+            let rank_slices: Vec<_> = rank_rows.iter().map(|r| WordSlice::new(r)).collect();
+            initialize()?;
+            let rows = packet.rows();
+            let mut watch = Watch::new("unification", work);
+            let reply: std::sync::Arc<[u64]> = LEAN_THREAD
+                .with(|_| {
+                    // SAFETY: the shim copies every slice, which outlives the
+                    // call, and writes the watch, which outlives it too.
+                    // MatchRows owns the single output reference and releases
+                    // it on every exit.
+                    let raw = unsafe {
+                        tamarin_lean_theory_factored_unify(
+                            theory.flags(),
+                            WordSlice::new(theory.free()),
+                            theory.ac(),
+                            rank_slices.as_ptr(),
+                            rank_slices.len(),
+                            fuel,
+                            rows.as_ptr(),
+                            rows.len(),
+                            WordSlice::new(&packet.equations),
+                            watch.raw(),
+                        )
+                    };
+                    // A stopped call returned no reply.
+                    watch.finish()?;
+                    reply_words(&MatchRows::new(raw)?)
+                })?
+                .into();
+            drop(rows);
+            if let Some((memo, words, key)) = request
+                && let Some(found) = family_has_member(&reply)
+            {
+                memo.store_factored_reply(key, reply.clone());
+                memo.exists.lock().unwrap().insert(words, found);
+            }
+            reply
+        }
+    };
+    if rows_of(&reply).next() == Some(Some(&[3])) {
+        return Ok(Some(FactoredReply::GaveUp));
+    }
+    // Only a reply of the total unifier's form is read.
+    if family_has_member(&reply).is_none() {
+        return Err(Error::InvalidStatus(255));
+    }
+    Ok(Some(FactoredReply::Family(
+        Unifiers::of_reply(packet, reply)?,
+        reused,
+    )))
 }
 
 /// Decide whether [`unify`] would return a unifier, without listing the
