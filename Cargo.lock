@@ -1416,7 +1416,7 @@ dependencies = [
 [[package]]
 name = "tamarin-algebra-sys"
 version = "0.1.0"
-source = "git+https://github.com/kmilner/tamarin-algebra.git?rev=d5f12f844cdf04039e7c97342436330bf41b920a#d5f12f844cdf04039e7c97342436330bf41b920a"
+source = "git+https://github.com/kmilner/tamarin-algebra.git?rev=30e450bd623c18f5bd7408e14fc59ea092c7c4ec#30e450bd623c18f5bd7408e14fc59ea092c7c4ec"
 
 [[package]]
 name = "tamarin-build"
