@@ -1058,16 +1058,14 @@ fn partial_atom_valuation_last_returns_none_when_successor_not_in_trace() {
             crate::constraint::constraints::Reason::Formula,
         ));
     let last_n = |sys: &crate::constraint::system::System| {
-        let ab_adj = sys.build_always_before_adj();
-        let node_rule_map = sys.node_rule_map();
+        let views = AtomViews::new(sys);
         let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
         partial_atom_valuation_with(
             sys,
             &h,
-            &ab_adj,
-            &node_rule_map,
+            &views,
             &subterms,
             &ProtoAtom::Last(tamarin_term::vterm::var_term(mkvar_l("n", 0))),
         )
@@ -1129,15 +1127,13 @@ fn partial_atom_valuation_last_follows_unsolved_chains() {
             vec![],
         ),
     ));
-    let ab_adj = sys.build_always_before_adj();
-    let node_rule_map = sys.node_rule_map();
+    let views = AtomViews::new(&sys);
     let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
     let subterms = crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
     let last_n = partial_atom_valuation_with(
         &sys,
         &h,
-        &ab_adj,
-        &node_rule_map,
+        &views,
         &subterms,
         &crate::atom::ProtoAtom::Last(tamarin_term::vterm::var_term(n)),
     )
@@ -1158,16 +1154,14 @@ fn partial_atom_valuation_eq_unifies_before_reading_node_ids() {
     );
     let mut sys = System::empty();
     let eval = |sys: &System, x: LVar, y: LVar| {
-        let ab_adj = sys.build_always_before_adj();
-        let node_rule_map = sys.node_rule_map();
+        let views = AtomViews::new(sys);
         let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
         partial_atom_valuation_with(
             sys,
             &h,
-            &ab_adj,
-            &node_rule_map,
+            &views,
             &subterms,
             &crate::atom::ProtoAtom::EqE(var_term(x), var_term(y)),
         )

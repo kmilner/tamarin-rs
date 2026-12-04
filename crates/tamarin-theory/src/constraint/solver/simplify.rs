@@ -409,13 +409,12 @@ pub(crate) fn eval_formula_atoms_pass(
     let mut change_list: Vec<(Guarded, Guarded)> = Vec::new();
     {
         let algebra = red.ctx.algebra.clone();
-        let ab_adj = red.sys.build_always_before_adj();
-        let node_rule_map = red.sys.node_rule_map();
+        let views = AtomViews::new(&red.sys);
         let reducible = algebra.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
         let val = |a: &crate::atom::Atom<tamarin_term::lterm::LNTerm>| {
-            partial_atom_valuation_with(&red.sys, &algebra, &ab_adj, &node_rule_map, &subterms, a)
+            partial_atom_valuation_with(&red.sys, &algebra, &views, &subterms, a)
         };
         for fm in formulas.into_iter() {
             let simp = simplify_guarded_with(fm, &val)?;
@@ -481,18 +480,44 @@ fn apply_formula_atom_changes(
     Ok(SystemOutcome::Linear)
 }
 
+/// The two relations of a system that [`partial_atom_valuation_with`] reads,
+/// each built when an atom first needs it: building them reads the system
+/// only, so a pass that never asks pays for neither.
+pub(super) struct AtomViews<'s> {
+    sys: &'s crate::constraint::system::System,
+    before: std::cell::OnceCell<crate::constraint::system::PrebuiltAdj>,
+    rules: std::cell::OnceCell<crate::constraint::system::NodeRuleMap<'s>>,
+}
+
+impl<'s> AtomViews<'s> {
+    pub(super) fn new(sys: &'s crate::constraint::system::System) -> Self {
+        AtomViews {
+            sys,
+            before: std::cell::OnceCell::new(),
+            rules: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The pass's `rawLessRel`, HS's shared `before`.
+    fn before(&self) -> &crate::constraint::system::PrebuiltAdj {
+        self.before
+            .get_or_init(|| self.sys.build_always_before_adj())
+    }
+
+    /// Each node id's rule.
+    fn rules(&self) -> &crate::constraint::system::NodeRuleMap<'s> {
+        self.rules.get_or_init(|| self.sys.node_rule_map())
+    }
+}
+
 /// HS `partialAtomValuation` (Simplify.hs): `Some(b)` when the atom has truth
-/// value `b` in every model of the system, `None` when unknown. `ab_adj` is
-/// the pass's `rawLessRel`, HS's shared `before`.  HS runs its unifier
-/// purely, so a failed backend is an error, never "unknown".
+/// value `b` in every model of the system, `None` when unknown. `views` are
+/// relations of `sys`.  HS runs its unifier purely, so a failed backend is an
+/// error, never "unknown".
 fn partial_atom_valuation_with(
     sys: &crate::constraint::system::System,
     algebra: &tamarin_term::algebra_session::AlgebraSession,
-    ab_adj: &crate::constraint::system::PrebuiltAdj,
-    node_rule: &tamarin_utils::FastMap<
-        &crate::constraint::constraints::NodeId,
-        &crate::rule::RuleACInst,
-    >,
+    views: &AtomViews<'_>,
     subterms: &crate::tools::subterm_store::StoreValuation<'_>,
     atom: &crate::atom::Atom<tamarin_term::lterm::LNTerm>,
 ) -> Result<Option<bool>, crate::prove::ProveError> {
@@ -500,7 +525,7 @@ fn partial_atom_valuation_with(
     let failed = |error| crate::prove::ProveError::maude("atom valuation unification", error);
     let non_unifiable_nodes =
         |i: &crate::constraint::constraints::NodeId, j: &crate::constraint::constraints::NodeId| {
-            non_unifiable_nodes(algebra, node_rule, i, j).map_err(failed)
+            non_unifiable_nodes(algebra, views.rules(), i, j).map_err(failed)
         };
     Ok(match atom {
         ProtoAtom::Less(i, j) => {
@@ -511,10 +536,10 @@ fn partial_atom_valuation_with(
             if ni == nj {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &nj, &ni) {
+            if sys.always_before_with(views.before(), &nj, &ni) {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &ni, &nj) {
+            if sys.always_before_with(views.before(), &ni, &nj) {
                 return Ok(Some(true));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
@@ -543,8 +568,8 @@ fn partial_atom_valuation_with(
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(ab_adj, &ni, &nj)
-                || sys.always_before_with(ab_adj, &nj, &ni)
+            if sys.always_before_with(views.before(), &ni, &nj)
+                || sys.always_before_with(views.before(), &nj, &ni)
                 || non_unifiable_nodes(&ni, &nj)?
             {
                 return Ok(Some(false));
@@ -564,7 +589,7 @@ fn partial_atom_valuation_with(
                     return Ok(Some(true));
                 }
             }
-            let Some(rule) = node_rule.get(&n).copied() else {
+            let Some(rule) = views.rules().get(&n).copied() else {
                 return Ok(None);
             };
             if rule.actions.iter().any(|a| a == lnfa) {
@@ -587,7 +612,7 @@ fn partial_atom_valuation_with(
             if sys.is_last(&n) {
                 return Ok(Some(true));
             }
-            if crate::constraint::solver::goals::reachable_set_adj(ab_adj.map(), &n, false)
+            if crate::constraint::solver::goals::reachable_set_adj(views.before().map(), &n, false)
                 .iter()
                 .any(|j| sys.is_in_trace(j))
             {
