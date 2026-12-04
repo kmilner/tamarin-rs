@@ -101,7 +101,27 @@ pub(crate) struct Source {
 struct SourceCases {
     systems: std::sync::Mutex<Vec<SourceCase>>,
     var_bounds: std::sync::OnceLock<Option<(u64, u64)>>,
+    /// The refined and deduplicated cases [`apply_source`] computed for the
+    /// prepared matches of this source that it applied most recently (see
+    /// [`refined_source_cases`]).
+    refined: std::sync::Mutex<RefinedMemo>,
 }
+
+/// The refined cases of a source's [`REFINED_MEMO_LIMIT`] most recently used
+/// prepared matches. Which matches it keeps decides only what is recomputed.
+#[derive(Default)]
+struct RefinedMemo {
+    /// Each match's cases and the tick of its last use.
+    entries: tamarin_utils::FastMap<PreparedSourceMatch, (Vec<SourceCase>, u64)>,
+    tick: u64,
+}
+
+/// Prepared matches whose refined cases one source keeps; a new match evicts
+/// the least recently used one. Proof search reuses a few matches heavily
+/// (93-99% of the applications on most of the profiled theories repeat an
+/// earlier match), and keeping more than this many gained nothing measurable
+/// while holding more memory.
+const REFINED_MEMO_LIMIT: usize = 16;
 
 impl std::fmt::Debug for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,6 +185,7 @@ impl Source {
                 .set(std::sync::Arc::new(SourceCases {
                     systems: std::sync::Mutex::new(cases),
                     var_bounds: Default::default(),
+                    refined: Default::default(),
                 }))
                 .is_ok(),
             "source cases already initialised"
@@ -974,7 +995,7 @@ fn apply_first_source<'s>(
             continue;
         }
         if let Some(prepared) = prepare_source_match(red.ctx, source, goal)? {
-            let branches = apply_source(red, source.cases_or_empty(), &prepared, goal)?;
+            let branches = apply_source(red, source, &prepared, goal)?;
             return Ok(Some((index, branches)));
         }
     }
@@ -988,26 +1009,11 @@ fn apply_first_source<'s>(
 /// counter at the pick and carries only its own draws onward.
 fn apply_source(
     red: &Reduction<'_>,
-    cases: Vec<SourceCase>,
+    source: &Source,
     prepared: &PreparedSourceMatch,
     live_goal: &crate::constraint::constraints::Goal,
 ) -> Result<Vec<SourceBranch>, crate::prove::ProveError> {
-    let mut refined = Vec::new();
-    for (name, case_sys) in cases {
-        refined.extend(
-            refine_source_case(red.ctx, prepared, case_sys)?
-                .into_iter()
-                .map(|case| (name.clone(), case)),
-        );
-    }
-    let msig = red.ctx.algebra.maude_sig();
-    let refined = remove_redundant_cases(
-        msig.enable_bp,
-        msig.enable_mset,
-        &prepared.stable_vars,
-        |(_, case): &(Vec<String>, System)| case,
-        refined,
-    );
+    let refined = refined_source_cases(red.ctx, source, prepared)?;
     let keep_vars: Vec<_> = prepared.stable_vars.iter().copied().collect();
     let mut out = Vec::new();
     for (name, case) in refined {
@@ -1018,6 +1024,81 @@ fn apply_source(
         }
     }
     Ok(out)
+}
+
+/// `refineSource` (Sources.hs) of every case of `source` under `prepared`,
+/// with redundant cases removed: the part of [`apply_source`] that reads
+/// neither the live system nor its fresh-variable supply.
+///
+/// The result is a function of the source's cases, the prepared match and
+/// the theory's algebra alone: [`refine_source_case`] starts its reductions
+/// from the case and `prepared.refine_seed`, and the deduplication reads the
+/// signature's flags and `prepared.stable_vars`. Every prepared field is part
+/// of the key, and a source's cases are fixed once set, so a source keeps the
+/// result per prepared match and later applications with an equal match
+/// reuse it. Proof search meets the same goal of the same source very often,
+/// because `cleanup` renumbers the variables of every system it stores.
+fn refined_source_cases(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    source: &Source,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+    let Some(cases) = source.cases.get() else {
+        return Ok(Vec::new());
+    };
+    {
+        let mut memo = cases.refined.lock().unwrap();
+        memo.tick += 1;
+        let tick = memo.tick;
+        if let Some((refined, used)) = memo.entries.get_mut(prepared) {
+            *used = tick;
+            return Ok(refined.clone());
+        }
+    }
+    let input = cases.systems.lock().unwrap().clone();
+    let refined = refine_source_cases(ctx, input, prepared)?;
+    let mut memo = cases.refined.lock().unwrap();
+    if !memo.entries.contains_key(prepared) {
+        if memo.entries.len() >= REFINED_MEMO_LIMIT {
+            let oldest = memo
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                memo.entries.remove(&oldest);
+            }
+        }
+        let tick = memo.tick;
+        memo.entries
+            .insert(prepared.clone(), (refined.clone(), tick));
+    }
+    Ok(refined)
+}
+
+/// [`refined_source_cases`] without the memo: refine each case in order and
+/// remove the redundant ones.
+fn refine_source_cases(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    cases: Vec<SourceCase>,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+    let mut refined = Vec::new();
+    for (name, case_sys) in cases {
+        refined.extend(
+            refine_source_case(ctx, prepared, case_sys)?
+                .into_iter()
+                .map(|case| (name.clone(), case)),
+        );
+    }
+    let msig = ctx.algebra.maude_sig();
+    Ok(remove_redundant_cases(
+        msig.enable_bp,
+        msig.enable_mset,
+        &prepared.stable_vars,
+        |(_, case): &(Vec<String>, System)| case,
+        refined,
+    ))
 }
 
 /// Render a step-name list as a single user-facing case-name string,
@@ -1171,6 +1252,10 @@ pub(super) fn source_goal_may_match(
 /// substitution.  Keeping that boundary explicit both avoids repeated Maude
 /// matching and prevents a failed individual case from being mistaken for a
 /// failed source match.
+///
+/// Equal prepared matches of one source refine its cases to equal results,
+/// which [`refined_source_cases`] keeps under this key.
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct PreparedSourceMatch {
     renamed_abstract_node: tamarin_term::lterm::LVar,
     prem_rewire: Option<(crate::rule::PremIdx, crate::rule::PremIdx)>,
