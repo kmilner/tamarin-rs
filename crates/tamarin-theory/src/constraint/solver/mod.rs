@@ -34,6 +34,7 @@ mod case_fingerprint;
 pub mod context;
 pub mod contradictions;
 pub mod goals;
+pub(crate) mod implied_record;
 pub mod proof_method;
 pub mod reduction;
 pub mod rename_precise;

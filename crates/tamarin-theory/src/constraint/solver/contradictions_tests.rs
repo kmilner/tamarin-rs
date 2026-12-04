@@ -381,8 +381,9 @@ fn pair_destructor_system() -> System {
 }
 
 /// The shared checker — the walk shared between checkers, the per-snapshot
-/// index, and the verdicts kept per term and restriction up to a shift of
-/// its fresh indices — answers every probe as the unshared definition does,
+/// index, and the verdicts kept per term and restriction up to an
+/// order-preserving renaming of its fresh indices — answers every probe as
+/// the unshared definition does,
 /// whatever the order of the probes and the free substitutions they come
 /// with.
 #[test]
@@ -409,6 +410,12 @@ fn subst_nf_checker_agrees_with_the_unshared_definition() {
         LNSubstVFresh::from_list([(v("z"), msg_var("c", 7)), (v("w"), pair_at(1, 2))]),
         LNSubstVFresh::from_list([(v("y"), pair_at(5, 6)), (v("w"), msg_var("c", 1))]),
         LNSubstVFresh::from_list([(v("u"), pair_at(5, 6))]),
+        // The same up to an order-preserving renaming of the witnesses, and
+        // with their order reversed.
+        LNSubstVFresh::from_list([(v("x"), pair_at(5, 9))]),
+        LNSubstVFresh::from_list([(v("x"), pair_at(9, 5))]),
+        LNSubstVFresh::from_list([(v("z"), msg_var("c", 30)), (v("w"), pair_at(1, 20))]),
+        LNSubstVFresh::from_list([(v("z"), msg_var("c", 1)), (v("w"), pair_at(2, 20))]),
     ];
     let fsubsts = [
         LNSubst::empty(),
@@ -467,11 +474,11 @@ fn subst_nf_checker_walks_a_changed_snapshot_again() {
     assert!(after.base.get().unwrap().is_empty());
 }
 
-/// Restrictions whose images differ by a uniform shift of their variable
-/// indices are one key and build one `t'`; any other difference keeps
-/// them apart.
+/// Restrictions whose images differ by an order-preserving renaming of their
+/// variable indices are one key; a uniform shift builds the very same `t'`.
+/// Any other difference keeps them apart.
 #[test]
-fn restriction_keys_equate_exactly_the_shifted_images() {
+fn restriction_keys_equate_order_isomorphic_images() {
     use crate::tools::equation_store::LNSubstVFresh;
     use std::hash::BuildHasher;
     use tamarin_term::builtin::{fresh_var, hash, msg_var, pair};
@@ -490,13 +497,18 @@ fn restriction_keys_equate_exactly_the_shifted_images() {
     };
     let base = images(5, 7);
     let hasher = *tamarin_utils::FastMap::<(), ()>::default().hasher();
-    for (label, other, same) in [
-        ("shifted by 10", images(15, 17), true),
-        ("shifted to 0", images(0, 2), true),
-        ("different gap", images(5, 8), false),
+    // (label, key, same key, same `t'`)
+    for (label, other, same, same_t_prime) in [
+        ("shifted by 10", images(15, 17), true, true),
+        ("shifted to 0", images(0, 2), true, true),
+        ("different gap", images(5, 8), true, false),
+        ("far apart", images(1, 1000), true, false),
+        ("order reversed", images(7, 5), false, false),
+        ("indices merged", images(5, 5), false, false),
         (
             "one image dropped",
             key(vec![(x, pair(msg_var("a", 5), fresh_var("k", 7)))]),
+            false,
             false,
         ),
         (
@@ -506,6 +518,7 @@ fn restriction_keys_equate_exactly_the_shifted_images() {
                 (y, msg_var("a", 7)),
             ]),
             false,
+            false,
         ),
         (
             "different name",
@@ -513,6 +526,7 @@ fn restriction_keys_equate_exactly_the_shifted_images() {
                 (x, pair(msg_var("b", 5), fresh_var("k", 7))),
                 (y, msg_var("a", 7)),
             ]),
+            false,
             false,
         ),
     ] {
@@ -522,8 +536,75 @@ fn restriction_keys_equate_exactly_the_shifted_images() {
         }
         assert_eq!(
             base.t_prime(&t, &tvars) == other.t_prime(&t, &tvars),
-            same,
+            same_t_prime,
             "{label}"
         );
+    }
+}
+
+/// A key equates restrictions whose `t'` are the same up to a renaming that
+/// keeps every variable's name and sort and the order of all their indices,
+/// so that every AC argument list keeps its order: random images over an AC
+/// symbol, ranked alike, give `t'` of the same shape.
+#[test]
+fn equal_restriction_keys_build_order_isomorphic_t_primes() {
+    use crate::tools::equation_store::LNSubstVFresh;
+    use tamarin_term::builtin::{msg_var, pair};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    let x = LVar::new("x", LSort::Msg, 0);
+    let y = LVar::new("y", LSort::Msg, 3);
+    let t = pair(msg_var("x", 0), msg_var("y", 3));
+    let tvars = tamarin_term::vterm::vars_vterm(&t);
+    let mul = |args: Vec<tamarin_term::lterm::LNTerm>| {
+        tamarin_term::term::f_app_ac(tamarin_term::function_symbols::AcSym::Mult, args)
+    };
+    // The same shape with every variable index forgotten.
+    fn shape(t: &tamarin_term::lterm::LNTerm, out: &mut Vec<String>) {
+        match t {
+            Term::Lit(Lit::Var(v)) => out.push(format!("{}:{:?}", v.name, v.sort)),
+            Term::Lit(Lit::Con(c)) => out.push(format!("{c:?}")),
+            Term::App(f, args) => {
+                out.push(format!("{f:?}/{}", args.len()));
+                for a in args.iter() {
+                    shape(a, out);
+                }
+            }
+        }
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for round in 0..300 {
+        // Three witnesses at increasing random indices, twice.
+        let draw = |next: &mut dyn FnMut(u64) -> u64| {
+            let a = 10 + next(5);
+            let b = a + 1 + next(50);
+            let c = b + 1 + next(50);
+            [a, b, c]
+        };
+        let (first, second) = (draw(&mut next), draw(&mut next));
+        let names = ["p", "q", "p"];
+        let picks: Vec<usize> = (0..4).map(|_| next(3) as usize).collect();
+        let build = |idx: [u64; 3]| {
+            let w = |k: usize| msg_var(names[k], idx[k]);
+            vec![
+                (x, mul(vec![w(picks[0]), w(picks[1])])),
+                (y, pair(w(picks[2]), mul(vec![w(picks[3]), w(0)]))),
+            ]
+        };
+        let (r1, r2) = (
+            Restriction::new(&LNSubstVFresh::from_list(build(first)), &tvars),
+            Restriction::new(&LNSubstVFresh::from_list(build(second)), &tvars),
+        );
+        assert!(r1 == r2, "round {round}");
+        let (mut s1, mut s2) = (Vec::new(), Vec::new());
+        shape(&r1.t_prime(&t, &tvars), &mut s1);
+        shape(&r2.t_prime(&t, &tvars), &mut s2);
+        assert_eq!(s1, s2, "round {round}");
     }
 }

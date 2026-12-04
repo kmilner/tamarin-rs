@@ -471,6 +471,13 @@ pub struct System {
     /// the cache Cells.  Private: readable/writable only through
     /// `subst_marker_matches` / `record_subst_marker` / `clear_subst_marker`.
     subst_applied_marker: Cell<Option<(u64, u64)>>,
+    /// What runs of the implied-formulas pass on this system matched, for
+    /// the next run to skip (see `solver::implied_record`); dropped by
+    /// `cleanup`. Not content: a stale record is detected by the run that
+    /// reads it. Cloned verbatim (shared) and excluded from `PartialEq` like
+    /// the cache Cells.
+    pub(crate) implied_record:
+        Option<Arc<crate::constraint::solver::implied_record::ImpliedRecord>>,
 }
 
 // Manual `Clone` — copies the cache value (NOT invalidates).  System
@@ -491,6 +498,7 @@ impl Clone for System {
             content_stamp,
             subst_stamp,
             subst_applied_marker,
+            implied_record,
         } = self;
         Self {
             content: content.clone(),
@@ -508,6 +516,7 @@ impl Clone for System {
             content_stamp: Cell::new(content_stamp.get()),
             subst_stamp: Cell::new(subst_stamp.get()),
             subst_applied_marker: Cell::new(subst_applied_marker.get()),
+            implied_record: implied_record.clone(),
         }
     }
 }
@@ -536,6 +545,7 @@ impl PartialEq for System {
             content_stamp: _,
             subst_stamp: _,
             subst_applied_marker: _,
+            implied_record: _,
         } = self;
         *source_kind == other.source_kind
             && *side == other.side
@@ -1700,6 +1710,11 @@ impl System {
     ///
     /// Resets the system's variable indices and clears the substitution.
     pub fn cleanup(mut self) -> Self {
+        // The system leaves the proof step: drop the implied-formulas record,
+        // which a system waiting in the proof tree would otherwise hold
+        // (it costs memory there and rarely pays once every variable is
+        // renamed).
+        self.implied_record = None;
         crate::constraint::solver::rename_precise::rename_precise_system(&mut self);
         self.eq_store_mut().subst = tamarin_term::subst::Subst::from_list(Vec::new());
         // The subst is inside `bounds_max`'s walk (dom + range,
