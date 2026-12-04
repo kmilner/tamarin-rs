@@ -3564,20 +3564,15 @@ impl AlgebraSession {
                 _ => return Ok(None),
             }
         }
-        let codes: rustc_hash::FxHashMap<_, u64> = ctx
-            .bindings()
-            .iter()
-            .filter_map(|(m, lit)| match m {
-                MaudeLit::MaudeVar(id, _) | MaudeLit::MaudeConst(id, _) => Some((*lit, *id)),
-                MaudeLit::FreshVar(..) => None,
-            })
-            .collect();
         let reply = crate::lean_unification::factored_unify(
             theory,
             self.maude_ranks(),
             request,
             skip,
-            |lit| codes.get(lit).copied(),
+            |lit| match ctx.code(lit)? {
+                MaudeLit::MaudeVar(id, _) | MaudeLit::MaudeConst(id, _) => Some(*id),
+                MaudeLit::FreshVar(..) => None,
+            },
             MAUDE_PORT_FUEL,
             self.shared_replies(),
             self.reference.search_work,
