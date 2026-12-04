@@ -219,7 +219,17 @@ pub(crate) fn non_unifiable_nodes(
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
 ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
-    match (rules.get(i), rules.get(j)) {
+    non_unifiable_rules(algebra, rules.get(i).copied(), rules.get(j).copied())
+}
+
+/// [`non_unifiable_nodes`] over the two nodes' rules, already looked up:
+/// `false` when either node is missing.
+fn non_unifiable_rules(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    i: Option<&crate::rule::RuleACInst>,
+    j: Option<&crate::rule::RuleACInst>,
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+    match (i, j) {
         (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(algebra, a, b)?),
         _ => Ok(false),
     }
@@ -1553,19 +1563,21 @@ pub(crate) fn enforce_fresh_ordering_pass(
     let nodes_snapshot = red.sys.nodes.clone();
     // Built on the first unifiability query: most runs find no candidate.
     let node_rules = std::cell::OnceCell::new();
-    let algebra = red.ctx.algebra.clone();
-    // HS runs the unifier purely, so a dead or cancelled backend aborts the
-    // pass rather than reading as "unifiable".
-    let non_unifiable = |i: &crate::constraint::constraints::NodeId,
-                         j: &crate::constraint::constraints::NodeId| {
-        let rules = node_rules.get_or_init(|| {
+    let rules = || {
+        node_rules.get_or_init(|| {
             let mut rules = crate::constraint::system::NodeRuleMap::default();
             for (id, rule) in nodes_snapshot.iter() {
                 rules.entry(id).or_insert(rule);
             }
             rules
-        });
-        non_unifiable_nodes(&algebra, rules, i, j)
+        })
+    };
+    let algebra = red.ctx.algebra.clone();
+    // HS runs the unifier purely, so a dead or cancelled backend aborts the
+    // pass rather than reading as "unifiable".
+    let non_unifiable = |i: Option<&crate::rule::RuleACInst>,
+                         j: Option<&crate::rule::RuleACInst>| {
+        non_unifiable_rules(&algebra, i, j)
             .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
     };
 
@@ -1658,7 +1670,8 @@ pub(crate) fn enforce_fresh_ordering_pass(
             if other_id == sup_id {
                 continue;
             }
-            if !non_unifiable(sup_id, other_id)? {
+            let rules = rules();
+            if !non_unifiable(rules.get(sup_id).copied(), rules.get(other_id).copied())? {
                 continue;
             }
             if less_idx.is_none() {
@@ -1691,17 +1704,33 @@ pub(crate) fn enforce_fresh_ordering_pass(
         crate::constraint::constraints::NodeConc,
         crate::constraint::constraints::NodeId,
     > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
+    // A route, and the rules of its tail nodes, depend on the supplier only.
+    let mut routes: std::collections::BTreeMap<
+        crate::constraint::constraints::NodeId,
+        (
+            Vec<crate::constraint::constraints::NodeId>,
+            Vec<Option<&crate::rule::RuleACInst>>,
+        ),
+    > = std::collections::BTreeMap::new();
+    let rules = rules();
     for (i, j) in &new_lesses {
-        let rs = plain_route(*i, &single_linear_conc, &edge_map);
+        let (rs, tail_rules) = routes.entry(*i).or_insert_with(|| {
+            let rs = plain_route(*i, &single_linear_conc, &edge_map);
+            let tail_rules = rs
+                .iter()
+                .skip(1)
+                .map(|t_id| rules.get(t_id).copied())
+                .collect();
+            (rs, tail_rules)
+        });
         if rs.len() <= 1 {
             continue;
         }
-        // `tail rs` — all nodes after the first.
-        let tail = &rs[1..];
         // Side condition: `all (nonUnifiableNodes j) (tail rs)`.
+        let rule_j = rules.get(j).copied();
         let mut all_non_unifiable = true;
-        for t_id in tail {
-            if !non_unifiable(j, t_id)? {
+        for rule_t in tail_rules.iter() {
+            if !non_unifiable(rule_j, *rule_t)? {
                 all_non_unifiable = false;
                 break;
             }
