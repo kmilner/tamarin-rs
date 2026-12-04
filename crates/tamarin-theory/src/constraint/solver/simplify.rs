@@ -599,9 +599,22 @@ fn eq_node_id(t: &tamarin_term::lterm::LNTerm) -> Option<crate::constraint::cons
     ))
 }
 
+/// Checking mode for semi-naive matching (`TAM_IMPLIED_CHECK` set): every
+/// run of the implied-formulas pass also enumerates every assignment and
+/// asserts that it adds the same instances in the same order.
+static IMPLIED_CHECK: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TAM_IMPLIED_CHECK").is_some());
+
+/// Actions matched against guards by one run of the implied-formulas pass
+/// from which on the system keeps a record of the run (see
+/// `implied_record`).
+const MATCHING_WORTH_RECORDING: u64 = 16;
+
 /// CR-rule *S_∀*, HS `insertImpliedFormulas` (Simplify.hs) over
 /// `impliedFormulas` (System.hs): instantiate each universal formula and
-/// lemma at every matching assignment of the system's actions.
+/// lemma at every matching assignment of the system's actions. Assignments
+/// that an earlier run on the system already enumerated are skipped (see
+/// `implied_record`).
 fn insert_implied_formulas_pass(
     red: &mut Reduction,
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
@@ -621,42 +634,51 @@ fn insert_implied_formulas_pass(
     // Temporary duplicate nodes can otherwise repeatedly generate witnesses
     // for the same existential obligation. Match upstream's stable-pass gate.
     let stable = red.changed == ChangeIndicator::Unchanged;
+    let seed = after_index(crate::constraint::solver::reduction::bounds_max(&red.sys));
 
     // `impliedFormulas` (System.hs) opens every universal, including
     // residual formulas with no binders. `openGuarded` (Guarded.hs) freshens
     // bound variables throughout the guards and body before matching.
     // All binders in this pass share one FreshT-style counter seeded beyond
     // the live system and ambient fresh-variable supply.
-    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(after_index(
-        crate::constraint::solver::reduction::bounds_max(&red.sys),
-    ));
-    // `Stored.toList sFormulas ++ Stored.toList sLemmas`.
-    use crate::constraint::system::formulas_in_set_order;
-    let universals: Vec<(Vec<LVar>, Vec<AAtom<LNTerm>>, Guarded)> =
-        formulas_in_set_order(&red.sys.formulas)
-            .into_iter()
-            .chain(formulas_in_set_order(&red.sys.lemmas))
-            .filter(|formula| stable || !has_existential(formula))
-            .filter_map(|f| match f {
-                Guarded::GGuarded {
-                    qua: Quantifier::All,
-                    ..
-                } => {
-                    let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
-                        .expect("the arm matched a universal GGuarded");
-                    Some((xs, new_guards, new_body))
-                }
-                // Upstream #958: non-universal safety assumptions (including
-                // false and ground Boolean formulas) still require reduction.
-                // An empty matching prefix emits the formula itself through the
-                // same dedup/insertion path. Existential reuse lemmas are not
-                // assumptions that may be forced into every proof state.
-                _ if crate::guarded::is_safety_formula(f) => {
-                    Some((Vec::new(), Vec::new(), f.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(seed);
+    // `Stored.toList sFormulas ++ Stored.toList sLemmas`, as stored.
+    fn in_set_order(store: &[std::sync::Arc<Guarded>]) -> Vec<&std::sync::Arc<Guarded>> {
+        let mut ordered: Vec<&std::sync::Arc<Guarded>> = store.iter().collect();
+        // `Arc`'s order is its value's.
+        ordered.sort();
+        ordered
+    }
+    type Opened<'f> = (
+        &'f std::sync::Arc<Guarded>,
+        Vec<LVar>,
+        Vec<AAtom<LNTerm>>,
+        Guarded,
+    );
+    let universals: Vec<Opened<'_>> = in_set_order(&red.sys.formulas)
+        .into_iter()
+        .chain(in_set_order(&red.sys.lemmas))
+        .filter(|f| stable || !has_existential(f))
+        .filter_map(|closed| match &**closed {
+            f @ Guarded::GGuarded {
+                qua: Quantifier::All,
+                ..
+            } => {
+                let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
+                    .expect("the arm matched a universal GGuarded");
+                Some((closed, xs, new_guards, new_body))
+            }
+            // Upstream #958: non-universal safety assumptions (including
+            // false and ground Boolean formulas) still require reduction.
+            // An empty matching prefix emits the formula itself through the
+            // same dedup/insertion path. Existential reuse lemmas are not
+            // assumptions that may be forced into every proof state.
+            f if crate::guarded::is_safety_formula(f) => {
+                Some((closed, Vec::new(), Vec::new(), f.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     if universals.is_empty() {
         return Ok(SystemOutcome::Linear);
     }
@@ -673,8 +695,19 @@ fn insert_implied_formulas_pass(
         actions_by_tag.entry(fa.tag).or_default().push(ai as u32);
     }
 
+    // Semi-naive matching against the system's last run (see
+    // `implied_record`).
+    let previous = red.sys.implied_record.clone();
+    let mut record_run = super::implied_record::RecordRun::new(
+        previous.as_deref(),
+        &sys_actions,
+        &red.sys.formulas,
+        &red.sys.solved_formulas,
+    );
+
     let algebra = red.ctx.algebra.clone();
     let mut new_formulas: Vec<Guarded> = Vec::new();
+    let mut attempts = 0;
     // Stored formulas are kept in stored normal form, so a normalised
     // candidate is compared structurally, as `Stored.notMember` does.
     debug_assert!(red
@@ -683,7 +716,9 @@ fn insert_implied_formulas_pass(
         .iter()
         .chain(red.sys.solved_formulas.iter())
         .all(|f| crate::guarded::normalise_stored_formula_cow(f).is_none()));
-    for (vars, guards, body) in &universals {
+    let check = *IMPLIED_CHECK;
+    let mut full_formulas: Vec<Guarded> = Vec::new();
+    for (closed, vars, guards, body) in &universals {
         // HS `prepare` / `sortGAtoms` (System.hs, Guarded.hs): actions, then
         // equalities, drive matching in that order; the remaining atoms
         // become preconditions of the instance.
@@ -703,23 +738,91 @@ fn insert_implied_formulas_pass(
             .filter(|a| !matches!(a, ProtoAtom::Action(_, _) | ProtoAtom::EqE(_, _)))
             .collect();
 
+        // The leaves of earlier runs that this run need not visit again.
+        let plan = record_run.plan(closed, &sys_actions);
+        let seminaive = plan.novelty.as_ref().map(|novelty| {
+            let mut new_from = vec![false; driving_guards.len() + 1];
+            for j in (0..driving_guards.len()).rev() {
+                new_from[j] = new_from[j + 1]
+                    || matches!(driving_guards[j], ProtoAtom::Action(_, fa) if novelty.new_tags.contains(&fa.tag));
+            }
+            SemiNaive {
+                is_new: &novelty.is_new,
+                new_from,
+            }
+        });
+        let mut visited = Vec::new();
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
-        try_match_all_guards(
-            &algebra,
+        GuardWalk {
+            algebra: &algebra,
             vars,
-            &driving_guards,
-            &sys_actions,
-            &actions_by_tag,
+            pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+            guards: &driving_guards,
+            sys_actions: &sys_actions,
+            actions_by_tag: &actions_by_tag,
             body,
-            &red.sys,
-            &other_guards,
-            &mut new_formulas,
-        )?;
+            sys: &red.sys,
+            other_guards: &other_guards,
+            out: &mut new_formulas,
+            seminaive,
+            leaves: Some(&mut visited),
+            slots: &record_run.slots,
+            path: Vec::new(),
+            attempts: 0,
+        }
+        .run()
+        .map(|n| attempts += n)?;
+        if check {
+            try_match_all_guards(
+                &algebra,
+                vars,
+                &driving_guards,
+                &sys_actions,
+                &actions_by_tag,
+                body,
+                &red.sys,
+                &other_guards,
+                &mut full_formulas,
+            )?;
+        }
+        // A leaf that still mentions a binder of this run would be built
+        // differently by the next.
+        let exact = visited
+            .iter()
+            .all(|leaf| crate::guarded::max_var_idx(&leaf.instance) < seed);
+        record_run.enumerated(closed, plan.carried, visited, exact);
     }
+    if check {
+        assert_eq!(
+            new_formulas, full_formulas,
+            "semi-naive implied formulas differ from full enumeration"
+        );
+    }
+    // A record is kept where matching costs more than keeping it: on a
+    // system that has one, or after a run that matched enough actions.
+    let record = (record_run.continues() || attempts >= MATCHING_WORTH_RECORDING).then(|| {
+        // Universals an unstable run leaves out stay recorded while the
+        // system holds them.
+        let held: tamarin_utils::FastSet<*const Guarded> = if stable {
+            Default::default()
+        } else {
+            red.sys
+                .formulas
+                .iter()
+                .chain(red.sys.lemmas.iter())
+                .map(std::sync::Arc::as_ptr)
+                .collect()
+        };
+        std::sync::Arc::new(
+            record_run.finish(&sys_actions, |f| held.contains(&std::sync::Arc::as_ptr(f))),
+        )
+    });
     if new_formulas.is_empty() {
+        red.sys.implied_record = record;
         return Ok(SystemOutcome::Linear);
     }
+    red.sys.implied_record = record;
     red.changed = ChangeIndicator::Changed;
     red.insert_formulas(new_formulas)
 }
@@ -741,32 +844,98 @@ pub(crate) fn try_match_all_guards(
     other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     out: &mut Vec<crate::guarded::Guarded>,
 ) -> Result<(), crate::prove::ProveError> {
-    use crate::atom::ProtoAtom;
-    use crate::guarded::subst_guarded;
+    GuardWalk {
+        algebra,
+        vars,
+        pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+        guards: action_guards,
+        sys_actions,
+        actions_by_tag,
+        body,
+        sys,
+        other_guards,
+        out,
+        seminaive: None,
+        leaves: None,
+        slots: &[],
+        path: Vec::new(),
+        attempts: 0,
+    }
+    .run()
+    .map(|_| ())
+}
 
-    // The universal's bound variables, as `(name, idx)`.
-    let pattern_vars: std::collections::BTreeSet<(&'static str, u64)> =
-        vars.iter().map(|v| (v.name, v.idx)).collect();
+/// Which assignments a semi-naive walk may skip (see `implied_record`): those
+/// using only actions some recorded action equals.
+struct SemiNaive<'a> {
+    /// Per system action: no recorded action equals it.
+    is_new: &'a [bool],
+    /// Per guard index `j` (and one past the last): whether some action guard
+    /// at `j` or later shares its fact tag with a new action, so that an
+    /// assignment completed from `j` on can still use a new action.
+    new_from: Vec<bool>,
+}
+
+/// [`try_match_all_guards`]'s enumeration, which can skip the assignments of
+/// a [`SemiNaive`] and record the instance of every assignment it visits.
+struct GuardWalk<'a, 'o> {
+    algebra: &'a tamarin_term::algebra_session::AlgebraSession,
+    vars: &'a [tamarin_term::lterm::LVar],
+    /// The universal's bound variables, as `(name, idx)`.
+    pattern_vars: std::collections::BTreeSet<(&'static str, u64)>,
+    guards: &'a [&'a crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    sys_actions: &'a [(
+        crate::constraint::constraints::NodeId,
+        &'a crate::fact::LNFact,
+    )],
+    actions_by_tag: &'a tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>>,
+    body: &'a crate::guarded::Guarded,
+    sys: &'a crate::constraint::system::System,
+    other_guards: &'a [&'a crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    out: &'o mut Vec<crate::guarded::Guarded>,
+    seminaive: Option<SemiNaive<'a>>,
+    leaves: Option<&'o mut Vec<super::implied_record::Leaf>>,
+    /// The record slot of each system action, when recording leaves.
+    slots: &'a [u32],
+    /// The slots of the actions of the assignment being built, in guard
+    /// order.
+    path: Vec<u32>,
+    /// Actions matched against a guard so far.
+    attempts: u64,
+}
+
+impl GuardWalk<'_, '_> {
+    /// Enumerate, returning the number of actions matched against a guard.
+    fn run(mut self) -> Result<u64, crate::prove::ProveError> {
+        // Without a semi-naive restriction every assignment counts as using
+        // a new action.
+        let uses_new = self.seminaive.is_none();
+        self.rec(0, &LNSubst::empty(), uses_new)?;
+        Ok(self.attempts)
+    }
 
     fn rec(
-        algebra: &tamarin_term::algebra_session::AlgebraSession,
-        vars: &[tamarin_term::lterm::LVar],
-        pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-        guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+        &mut self,
         guard_idx: usize,
-        sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
-        actions_by_tag: &tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>>,
         acc: &LNSubst,
-        body: &crate::guarded::Guarded,
-        sys: &crate::constraint::system::System,
-        other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
-        out: &mut Vec<crate::guarded::Guarded>,
+        uses_new: bool,
     ) -> Result<(), crate::prove::ProveError> {
-        if guard_idx == guards.len() {
+        use crate::atom::ProtoAtom;
+        use crate::guarded::subst_guarded;
+        if !uses_new
+            && self
+                .seminaive
+                .as_ref()
+                .is_some_and(|sn| !sn.new_from[guard_idx])
+        {
+            return Ok(());
+        }
+        if guard_idx == self.guards.len() {
             // Every driving guard matched: the instance is
             // `gall [] otherAtoms succedent` under the substitution. Atom
             // valuation is left to `evalFormulaAtoms`, as in Haskell.
-            let surviving_gatoms: Vec<crate::atom::Atom<crate::formula::BLNTerm>> = other_guards
+            let surviving_gatoms: Vec<crate::atom::Atom<crate::formula::BLNTerm>> = self
+                .other_guards
                 .iter()
                 .map(|g| {
                     crate::guarded::lift_free_atom(&crate::atom::map_atom(g, &mut |t| {
@@ -774,7 +943,7 @@ pub(crate) fn try_match_all_guards(
                     }))
                 })
                 .collect();
-            let body_subst = subst_guarded(body, acc);
+            let body_subst = subst_guarded(self.body, acc);
             // HS `insertImpliedFormulas` normalises each instance before its
             // membership test against both stores (150f5eba).
             let implied = crate::guarded::normalise_stored_formula_owned(crate::guarded::gall(
@@ -782,33 +951,59 @@ pub(crate) fn try_match_all_guards(
                 surviving_gatoms,
                 body_subst,
             ));
-            if !crate::guarded::stores_contains(&sys.formulas, &implied)
-                && !crate::guarded::stores_contains(&sys.solved_formulas, &implied)
-                && !out.contains(&implied)
-            {
-                out.push(implied);
+            let stored = super::implied_record::find_stored(
+                &self.sys.formulas,
+                &self.sys.solved_formulas,
+                &implied,
+            );
+            if let Some(leaves) = self.leaves.as_deref_mut() {
+                leaves.push(super::implied_record::Leaf::new(
+                    &implied,
+                    self.path.as_slice().into(),
+                    stored.clone(),
+                ));
+            }
+            if stored.is_none() && !self.out.contains(&implied) {
+                self.out.push(implied);
             }
             return Ok(());
         }
-        match guards[guard_idx] {
+        match self.guards[guard_idx] {
             ProtoAtom::Action(g_time, g_fact) => {
                 // `applySkAction subst (a, fa)` (System.hs).
                 let g_fact_subst = tamarin_term::apply::Apply::apply(g_fact.clone(), acc);
                 let g_time_subst = tamarin_term::subst::apply_vterm(acc, g_time.clone());
-                let tag_group = actions_by_tag
+                let tag_group = self
+                    .actions_by_tag
                     .get(&g_fact_subst.tag)
                     .map(|v| v.as_slice())
                     .unwrap_or(&[]);
                 for &ai in tag_group {
-                    let (i, fa_sys) = &sys_actions[ai as usize];
+                    let (i, fa_sys) = &self.sys_actions[ai as usize];
                     if g_fact_subst.arity() != fa_sys.arity() {
                         continue;
                     }
+                    let uses_new_here = uses_new
+                        || self
+                            .seminaive
+                            .as_ref()
+                            .is_some_and(|sn| sn.is_new[ai as usize]);
+                    // An assignment without a new action so far that cannot
+                    // take one later is skipped before matching.
+                    if !uses_new_here
+                        && self
+                            .seminaive
+                            .as_ref()
+                            .is_some_and(|sn| !sn.new_from[guard_idx + 1])
+                    {
+                        continue;
+                    }
                     // Each AC matcher is its own candidate (`candidateSubsts`).
+                    self.attempts += 1;
                     let substs_here = match_atom_via_session(
-                        algebra,
-                        vars,
-                        pattern_vars,
+                        self.algebra,
+                        self.vars,
+                        &self.pattern_vars,
                         &g_fact_subst,
                         &g_time_subst,
                         i,
@@ -818,20 +1013,14 @@ pub(crate) fn try_match_all_guards(
                         let Some(combined) = combine_substs(acc, &subst_here) else {
                             continue;
                         };
-                        rec(
-                            algebra,
-                            vars,
-                            pattern_vars,
-                            guards,
-                            guard_idx + 1,
-                            sys_actions,
-                            actions_by_tag,
-                            &combined,
-                            body,
-                            sys,
-                            other_guards,
-                            out,
-                        )?;
+                        if self.leaves.is_some() {
+                            self.path.push(self.slots[ai as usize]);
+                        }
+                        let result = self.rec(guard_idx + 1, &combined, uses_new_here);
+                        if self.leaves.is_some() {
+                            self.path.pop();
+                        }
+                        result?;
                     }
                 }
             }
@@ -840,8 +1029,8 @@ pub(crate) fn try_match_all_guards(
                 // side without unbound pattern variables is the subject.
                 let s_subst = tamarin_term::subst::apply_vterm(acc, s.clone());
                 let t_subst = tamarin_term::subst::apply_vterm(acc, t.clone());
-                let s_has_pat = atom_has_unbound_pattern_var(&s_subst, vars);
-                let t_has_pat = atom_has_unbound_pattern_var(&t_subst, vars);
+                let s_has_pat = atom_has_unbound_pattern_var(&s_subst, self.vars);
+                let t_has_pat = atom_has_unbound_pattern_var(&t_subst, self.vars);
                 let (subj_term, pat_term) = match (s_has_pat, t_has_pat) {
                     (false, _) => (s_subst, t_subst),
                     (true, false) => (t_subst, s_subst),
@@ -850,47 +1039,22 @@ pub(crate) fn try_match_all_guards(
                     (true, true) => return Ok(()),
                 };
                 // `matchTerm term pat` (Guarded.hs).
-                for m in match_skolemized(algebra, pattern_vars, vec![(subj_term, pat_term)])? {
+                for m in match_skolemized(
+                    self.algebra,
+                    &self.pattern_vars,
+                    vec![(subj_term, pat_term)],
+                )? {
                     let subst_here = LNSubst::from_list(m);
                     let Some(combined) = combine_substs(acc, &subst_here) else {
                         continue;
                     };
-                    rec(
-                        algebra,
-                        vars,
-                        pattern_vars,
-                        guards,
-                        guard_idx + 1,
-                        sys_actions,
-                        actions_by_tag,
-                        &combined,
-                        body,
-                        sys,
-                        other_guards,
-                        out,
-                    )?;
+                    self.rec(guard_idx + 1, &combined, uses_new)?;
                 }
             }
             _ => (),
         }
         Ok(())
     }
-
-    rec(
-        algebra,
-        vars,
-        &pattern_vars,
-        action_guards,
-        0,
-        sys_actions,
-        actions_by_tag,
-        &LNSubst::empty(),
-        body,
-        sys,
-        other_guards,
-        out,
-    )?;
-    Ok(())
 }
 
 /// Combine two substitutions. If they map the same key to different

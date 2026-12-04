@@ -1775,3 +1775,213 @@ fn restriction_guard_nested_ac_keeps_rigid_system_variables_and_time() {
         );
     }
 }
+
+// =========================================================================
+// Semi-naive guard matching (`implied_record`)
+// =========================================================================
+
+/// Over random action sets that change between two runs, the semi-naive walk
+/// (skipping assignments over recorded actions) adds the instances the full
+/// enumeration adds, in the same order, and its carried and visited leaves
+/// are the full enumeration's leaves.
+#[test]
+fn seminaive_guard_walk_agrees_with_full_enumeration() {
+    use crate::atom::ProtoAtom;
+    use crate::constraint::solver::implied_record::{Leaf, RecordRun};
+    use crate::fact::{proto_fact, LNFact, Multiplicity};
+    use crate::guarded::{lift_free_atom, Guarded};
+    use tamarin_term::builtin::pair;
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::var_term;
+    let Some(h) = maude() else { return };
+
+    // `All x y #i #j. A(x) @ i & B(x, y) @ j ==> x = y`, opened at 100.
+    let x = LVar::new("x", LSort::Msg, 100);
+    let y = LVar::new("y", LSort::Msg, 101);
+    let ti = LVar::new("i", LSort::Node, 102);
+    let tj = LVar::new("j", LSort::Node, 103);
+    let vars = [x, y, ti, tj];
+    let a = |t| proto_fact(Multiplicity::Linear, "A", vec![t]);
+    let b = |s, t| proto_fact(Multiplicity::Linear, "B", vec![s, t]);
+    let guards = [
+        ProtoAtom::Action(var_term(ti), a(var_term(x))),
+        ProtoAtom::Action(var_term(tj), b(var_term(x), var_term(y))),
+    ];
+    let guard_refs: Vec<_> = guards.iter().collect();
+    let body = Guarded::Atom(lift_free_atom(&ProtoAtom::EqE(var_term(x), var_term(y))));
+    let term = |k: u64| match k % 3 {
+        0 => tamarin_term::builtin::msg_var("c", k / 3),
+        1 => pair(
+            tamarin_term::builtin::msg_var("c", k / 3),
+            tamarin_term::builtin::msg_var("d", 0),
+        ),
+        _ => tamarin_term::builtin::msg_var("d", k / 3),
+    };
+    // A small deterministic generator.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let random_actions = |next: &mut dyn FnMut(u64) -> u64| -> Vec<(LVar, LNFact)> {
+        (0..2 + next(8))
+            .map(|_| {
+                let node = LVar::new("n", LSort::Node, next(4));
+                let fact = if next(2) == 0 {
+                    a(term(next(3)))
+                } else {
+                    b(term(next(3)), term(next(3)))
+                };
+                (node, fact)
+            })
+            .collect()
+    };
+    let walk = |sys: &System,
+                actions: &[(LVar, &LNFact)],
+                slots: &[u32],
+                seminaive: Option<SemiNaive<'_>>,
+                leaves: &mut Vec<Leaf>|
+     -> Vec<Guarded> {
+        let mut by_tag: tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>> = Default::default();
+        for (ai, (_, fa)) in actions.iter().enumerate() {
+            by_tag.entry(fa.tag).or_default().push(ai as u32);
+        }
+        let mut out = Vec::new();
+        GuardWalk {
+            algebra: &h,
+            vars: &vars,
+            pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+            guards: &guard_refs,
+            sys_actions: actions,
+            actions_by_tag: &by_tag,
+            body: &body,
+            sys,
+            other_guards: &[],
+            out: &mut out,
+            seminaive,
+            leaves: Some(leaves),
+            slots,
+            path: Vec::new(),
+            attempts: 0,
+        }
+        .run()
+        .unwrap();
+        out
+    };
+    let universal = std::sync::Arc::new(crate::guarded::gtrue());
+    let mut nontrivial = 0;
+    for round in 0..200 {
+        let first = random_actions(&mut next);
+        let mut second: Vec<(LVar, LNFact)> =
+            first.iter().filter(|_| next(4) != 0).cloned().collect();
+        second.extend(random_actions(&mut next));
+        if next(2) == 0 {
+            second.reverse();
+        }
+        let first_refs: Vec<(LVar, &LNFact)> = first.iter().map(|(i, f)| (*i, f)).collect();
+        let second_refs: Vec<(LVar, &LNFact)> = second.iter().map(|(i, f)| (*i, f)).collect();
+        // The first run adds its instances to the system.
+        let mut sys = System::empty();
+        let mut run = RecordRun::new(None, &first_refs, &[], &[]);
+        let plan = run.plan(&universal, &first_refs);
+        assert!(plan.novelty.is_none());
+        let mut first_leaves = Vec::new();
+        for f in walk(
+            &sys,
+            &first_refs,
+            &run.slots.clone(),
+            None,
+            &mut first_leaves,
+        ) {
+            sys.formulas_mut().push(std::sync::Arc::new(f));
+        }
+        let first_instances: Vec<(Vec<u32>, Guarded)> = first_leaves
+            .iter()
+            .map(|l| (l.slots.to_vec(), (*l.instance).clone()))
+            .collect();
+        run.enumerated(&universal, plan.carried, first_leaves, true);
+        let record = run.finish(&first_refs, |_| false);
+
+        let mut run = RecordRun::new(
+            Some(&record),
+            &second_refs,
+            &sys.formulas,
+            &sys.solved_formulas,
+        );
+        let slots = run.slots.clone();
+        let plan = run.plan(&universal, &second_refs);
+        let novelty = plan
+            .novelty
+            .clone()
+            .expect("every recorded instance is stored");
+        let mut new_from = vec![false; guards.len() + 1];
+        for j in (0..guards.len()).rev() {
+            new_from[j] = new_from[j + 1]
+                || matches!(&guards[j], ProtoAtom::Action(_, fa) if novelty.new_tags.contains(&fa.tag));
+        }
+        let mut visited = Vec::new();
+        let seminaive_out = walk(
+            &sys,
+            &second_refs,
+            &slots,
+            Some(SemiNaive {
+                is_new: &novelty.is_new,
+                new_from,
+            }),
+            &mut visited,
+        );
+        let mut full_leaves = Vec::new();
+        let full_out = walk(&sys, &second_refs, &slots, None, &mut full_leaves);
+        assert_eq!(seminaive_out, full_out, "round {round}");
+        let carried_count: usize = plan.carried.iter().map(|c| c.len()).sum();
+        let key = |leaves: &mut dyn Iterator<Item = &Leaf>| {
+            let mut v: Vec<(Vec<u32>, Guarded)> = leaves
+                .map(|l| (l.slots.to_vec(), (*l.instance).clone()))
+                .collect();
+            v.sort_by(|p, q| (&p.0, &p.1).cmp(&(&q.0, &q.1)));
+            v.dedup();
+            v
+        };
+        assert_eq!(
+            key(&mut plan
+                .carried
+                .iter()
+                .flat_map(|c| c.iter())
+                .chain(visited.iter())),
+            key(&mut full_leaves.iter()),
+            "round {round}"
+        );
+        if carried_count > 0 && full_leaves.len() > carried_count {
+            nontrivial += 1;
+        }
+        // A recorded instance missing from the stores forces a full walk,
+        // unless one of its actions is gone.
+        if let Some((first_slots, instance)) = first_instances.first() {
+            let mut emptied = sys.clone();
+            emptied.formulas_mut().retain(|f| **f != *instance);
+            let mut run = RecordRun::new(
+                Some(&record),
+                &second_refs,
+                &emptied.formulas,
+                &emptied.solved_formulas,
+            );
+            // Live: some recorded leaf with this instance has all its
+            // actions present.
+            let _ = first_slots;
+            let live = first_instances
+                .iter()
+                .any(|(sl, inst)| inst == instance && sl.iter().all(|s| slots.contains(s)));
+            assert_eq!(
+                run.plan(&universal, &second_refs).novelty.is_none(),
+                live,
+                "round {round}"
+            );
+        }
+    }
+    assert!(
+        nontrivial > 50,
+        "the rounds must exercise matching: {nontrivial}"
+    );
+}
