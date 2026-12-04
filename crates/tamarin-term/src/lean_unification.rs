@@ -16,10 +16,10 @@ mod theory;
 pub(crate) use theory::Theory;
 mod whole;
 pub(crate) use whole::{
-    maude_unify, module_equations, propose_unifiers, proved_maude_variants, total_unify,
-    total_unify_exists, unpack_conjunction, Conjunction, FamilyCheck, GaveUp, Normality, PortReply,
-    Proposal, Reduced, ReductionTable, Unifiers, UnifyCheck, UnifyReplies, VariantsReply,
-    UNIFY_CHECK_ROWS,
+    factored_unify, maude_unify, module_equations, propose_unifiers, proved_maude_variants,
+    total_unify, total_unify_exists, unpack_conjunction, Conjunction, FactoredReply, FamilyCheck,
+    GaveUp, Normality, PortReply, Proposal, Reduced, ReductionTable, Unifiers, UnifyCheck,
+    UnifyReplies, VariantsReply, UNIFY_CHECK_ROWS,
 };
 
 use std::fmt;

@@ -1995,13 +1995,50 @@ mod certified_unifiers {
         )]
     }
 
+    /// A session on `backend`. On proved-only the proved generator of the
+    /// Maude backend's unification is left unasked: these tests are about
+    /// what answers without it, the proposal of native's family and the
+    /// unify check ([`proved_only_lists_natives_family_from_the_proved_generator`]
+    /// is about the generator).
     fn start(backend: AlgebraBackend) -> AlgebraSession {
+        let mut h = generating(backend);
+        h.set_factored_unify(false);
+        h
+    }
+
+    /// A session on `backend` as a run has it.
+    fn generating(backend: AlgebraBackend) -> AlgebraSession {
         AlgebraSession::start_with_backend(
             "/nonexistent/maude",
             crate::maude_sig::xor_maude_sig(),
             backend,
         )
         .unwrap()
+    }
+
+    /// Proved-only lists native's family itself, from the proved generator
+    /// of the Maude backend's unification (`tamarin_theory_factored_unify`),
+    /// where the total unifier's family is another: nothing is proposed or
+    /// checked, and the answer counts as proved. The equation store's split
+    /// stands for that family as it is.
+    #[test]
+    fn proved_only_lists_natives_family_from_the_proved_generator() {
+        let eqs = sums();
+        let native = start(AlgebraBackend::Native).unify(&eqs).unwrap();
+        assert_ne!(
+            native,
+            proved(&eqs),
+            "the total unifier lists another family"
+        );
+        let h = generating(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.unify(&eqs).unwrap(), native);
+        assert_eq!(counts(&h), [0; 12]);
+        assert_eq!(h.provenance().fresh(Command::Unify, Origin::Proved), 1);
+        let h = generating(AlgebraBackend::ProvedOnly);
+        let split = h.certified_unify_split(&eqs).unwrap().expect("a unifier");
+        assert_eq!(store(&h), [0, 0, 1, 0, 0]);
+        assert!(split.free.is_empty());
+        h.check_backend_status().unwrap();
     }
 
     /// Proved-only with native's family replaced by `tamper` before the check.
