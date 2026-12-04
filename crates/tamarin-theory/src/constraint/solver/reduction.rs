@@ -411,11 +411,15 @@ impl<'ctx> Reduction<'ctx> {
         let mut new_less: Vec<crate::constraint::constraints::LessAtom> =
             Vec::with_capacity(self.sys.less_atoms.len());
         // `LessAtom::Eq` ignores the reason. Keep the first occurrence of
-        // each endpoint pair, preserving insertion order.
+        // each endpoint pair, preserving insertion order. Sized for every
+        // atom up front: the set is only probed, never iterated.
         let mut seen_less: tamarin_utils::FastSet<(
             crate::constraint::constraints::NodeId,
             crate::constraint::constraints::NodeId,
-        )> = tamarin_utils::FastSet::default();
+        )> = tamarin_utils::FastSet::with_capacity_and_hasher(
+            self.sys.less_atoms.len(),
+            Default::default(),
+        );
         // Change bit for the conditional cache invalidation — the dedup
         // drops only atoms whose image EQUALS a kept one, so an
         // all-identity rewrite cannot change the max free-var idx.
