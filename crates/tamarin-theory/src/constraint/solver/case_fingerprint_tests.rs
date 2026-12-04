@@ -235,6 +235,71 @@ fn equal_after_normalisation_implies_equal_fingerprints() {
     assert!(equal_pairs > 100, "the test exercises equal pairs");
 }
 
+/// Like the full fingerprint, the shape reads only values normalisation keeps
+/// and `Equal` systems share.
+#[test]
+fn equal_after_normalisation_implies_equal_shapes() {
+    let mut g = Gen(0x5eed_0f5a_a9e5_1234);
+    let stable = stable();
+    let (mut equal_pairs, mut different_shapes) = (0, 0);
+    for _ in 0..2000 {
+        let a = system(&mut g);
+        let b = if g.coin() {
+            let monotone = g.coin();
+            renamed_copy(&mut g, &a, monotone)
+        } else {
+            system(&mut g)
+        };
+        assert_eq!(shape_fp(&a), shape_fp(&norm_sys_for_compare(&a, &stable)));
+        let (na, nb) = (
+            norm_sys_for_compare(&a, &stable),
+            norm_sys_for_compare(&b, &stable),
+        );
+        if compare_systems_up_to_new_vars(&na, &nb).is_eq() {
+            equal_pairs += 1;
+            assert_eq!(shape_fp(&a), shape_fp(&b));
+        } else if shape_fp(&a) != shape_fp(&b) {
+            different_shapes += 1;
+        }
+    }
+    assert!(equal_pairs > 100, "the test exercises equal pairs");
+    assert!(different_shapes > 100, "the shape separates some systems");
+}
+
+/// The shape-grouped check answers `true` whenever all full fingerprints are
+/// pairwise distinct, which is what the check answered before shapes.
+#[test]
+fn grouping_by_shape_keeps_every_distinct_verdict() {
+    let mut g = Gen(0x0123_4567_89ab_cdef);
+    let stable = stable();
+    let (mut grouped_only, mut both) = (0, 0);
+    for _ in 0..1000 {
+        let mut cases: Vec<System> = Vec::new();
+        for _ in 0..2 + g.below(5) {
+            let sys = if !cases.is_empty() && g.below(4) == 0 {
+                let base = cases[g.below(cases.len())].clone();
+                let monotone = g.coin();
+                renamed_copy(&mut g, &base, monotone)
+            } else {
+                system(&mut g)
+            };
+            cases.push(sys);
+        }
+        let mut fps: Vec<u64> = cases.iter().map(|s| system_fp(s, &stable)).collect();
+        fps.sort_unstable();
+        let all_distinct = fps.windows(2).all(|w| w[0] != w[1]);
+        let grouped = fingerprints_distinct(cases.iter(), &stable);
+        assert!(!all_distinct || grouped);
+        if all_distinct {
+            both += 1;
+        } else if grouped {
+            grouped_only += 1;
+        }
+    }
+    assert!(both > 100, "the test exercises distinct lists");
+    let _ = grouped_only;
+}
+
 /// The fast path and the full path of `remove_redundant_cases` agree on
 /// random case lists with and without renamed duplicates.
 #[test]

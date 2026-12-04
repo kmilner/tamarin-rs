@@ -397,15 +397,67 @@ pub(crate) fn system_fp(sys: &System, stable: &BTreeSet<LVar>) -> u64 {
     seq(acc, u64::from(sys.side.is_some()))
 }
 
-/// Whether the fingerprints of `systems` are pairwise distinct, in which case
-/// no two of them can compare `Equal` after normalisation.
+/// A coarse fingerprint that reads no variable: the multiset of the nodes'
+/// rule shapes (the info as [`info_fp`] reads it, and the tag and arity of
+/// every premise, conclusion and action), the number of equation-store
+/// disjunctions, whether `last_atom` is set, `next_goal_nr`, `source_kind`
+/// and whether `side` is set.
+///
+/// Sound in the sense of the module docs: normalisation renames variables,
+/// sorts the nodes without removing any and sorts each disjunction's
+/// substitutions, none of which changes a value read here, and two
+/// normalised systems that compare `Equal` hold equal node lists (so equal
+/// rule infos, fact tags and fact counts), equally many disjunctions and
+/// equal values in the other fields read.  So cases with different shapes
+/// never compare `Equal`.
+pub(crate) fn shape_fp(sys: &System) -> u64 {
+    let mut nodes = Bag::default();
+    for (_, rule) in sys.nodes.iter() {
+        let mut acc = info_fp(rule);
+        for facts in fact_lists(rule) {
+            acc = seq(acc, facts.len() as u64);
+            for fact in facts {
+                acc = seq(seq(acc, fx_hash_one(&fact.tag)), fact.terms().len() as u64);
+            }
+        }
+        nodes.add(acc);
+    }
+    let mut acc = nodes.fp(0);
+    acc = seq(acc, sys.eq_store().conj.len() as u64);
+    acc = seq(acc, u64::from(sys.last_atom.is_some()));
+    acc = seq(acc, sys.next_goal_nr);
+    acc = seq(acc, fx_hash_one(&sys.source_kind));
+    seq(acc, u64::from(sys.side.is_some()))
+}
+
+/// Whether no two of `systems` can compare `Equal` after normalisation.
+///
+/// Cases of different shapes ([`shape_fp`]) never do, so only cases that
+/// share a shape need the full fingerprint, and those must be pairwise
+/// distinct within each shape.  This holds whenever all full fingerprints
+/// are pairwise distinct, so it answers `true` at least as often as
+/// comparing them all.
 pub(crate) fn fingerprints_distinct<'a>(
     systems: impl IntoIterator<Item = &'a System>,
     stable: &BTreeSet<LVar>,
 ) -> bool {
-    let mut fps: Vec<u64> = systems.into_iter().map(|s| system_fp(s, stable)).collect();
-    fps.sort_unstable();
-    fps.windows(2).all(|w| w[0] != w[1])
+    let systems: Vec<&System> = systems.into_iter().collect();
+    let mut shapes: Vec<(u64, usize)> = systems
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (shape_fp(s), i))
+        .collect();
+    shapes.sort_unstable();
+    let mut fps: Vec<u64> = Vec::new();
+    shapes.chunk_by(|a, b| a.0 == b.0).all(|group| {
+        if group.len() < 2 {
+            return true;
+        }
+        fps.clear();
+        fps.extend(group.iter().map(|&(_, i)| system_fp(systems[i], stable)));
+        fps.sort_unstable();
+        fps.windows(2).all(|w| w[0] != w[1])
+    })
 }
 
 #[cfg(test)]
