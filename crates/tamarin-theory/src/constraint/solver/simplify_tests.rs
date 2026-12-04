@@ -1775,3 +1775,89 @@ fn restriction_guard_nested_ac_keeps_rigid_system_variables_and_time() {
         );
     }
 }
+
+/// `fresh_var_occurrences` lists node `idx` under a supplied fresh variable
+/// `v` exactly when the per-node probe it replaced held: some premise or
+/// action term contains `v` not below a reducible symbol
+/// (`elem_not_below_reducible`).  Random nodes over a reducible `fst`, a
+/// free `pair` and an AC `*`, with repeated and unsupplied variables.
+#[test]
+fn fresh_var_occurrences_match_the_per_node_probe() {
+    use crate::constraint::constraints::NodeId;
+    use crate::fact::{proto_fact, LNFact, Multiplicity};
+    use crate::rule::{IntrRuleACInfo, Rule, RuleACInst, RuleInfo};
+    use crate::tools::subterm_store::elem_not_below_reducible;
+    use tamarin_term::function_symbols::{fst_sym, pair_sym, AcSym, FunSym};
+    use tamarin_term::lterm::{LNTerm, LSort, LVar};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::var_term;
+
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let vars: Vec<LVar> = (0..4)
+        .map(|i| LVar::new("x", LSort::Fresh, i))
+        .chain((0..2).map(|i| LVar::new("m", LSort::Msg, i)))
+        .collect();
+    let reducible: tamarin_utils::FastSet<FunSym> = [FunSym::NoEq(fst_sym())].into_iter().collect();
+    fn term(next: &mut impl FnMut(u64) -> u64, vars: &[LVar], depth: u32) -> LNTerm {
+        let pick = if depth == 0 { 0 } else { next(4) };
+        match pick {
+            0 => var_term(vars[next(vars.len() as u64) as usize]),
+            1 => Term::App(
+                FunSym::NoEq(pair_sym()),
+                vec![term(next, vars, depth - 1), term(next, vars, depth - 1)].into(),
+            ),
+            2 => Term::App(
+                FunSym::NoEq(fst_sym()),
+                vec![term(next, vars, depth - 1)].into(),
+            ),
+            _ => Term::App(
+                FunSym::Ac(AcSym::Mult),
+                vec![term(next, vars, depth - 1), term(next, vars, depth - 1)].into(),
+            ),
+        }
+    }
+    let facts = |next: &mut dyn FnMut(u64) -> u64| -> Vec<LNFact> {
+        let mut next = next;
+        (0..next(3))
+            .map(|_| proto_fact(Multiplicity::Linear, "F", vec![term(&mut next, &vars, 3)]))
+            .collect()
+    };
+    for _ in 0..500 {
+        let nodes: Vec<(NodeId, RuleACInst)> = (0..next(6))
+            .map(|i| {
+                let rule = Rule::new(
+                    RuleInfo::Intr(IntrRuleACInfo::Coerce),
+                    facts(&mut next),
+                    facts(&mut next),
+                    facts(&mut next),
+                );
+                (LVar::new("i", LSort::Node, i), rule)
+            })
+            .collect();
+        let suppliers: Vec<(NodeId, LVar)> = (0..next(4))
+            .map(|i| (LVar::new("i", LSort::Node, i), vars[next(4) as usize]))
+            .collect();
+        let occurrences = fresh_var_occurrences(&nodes, &suppliers, &reducible);
+        for (_, fresh) in &suppliers {
+            let expected: Vec<usize> = nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, rule))| {
+                    rule.premises
+                        .iter()
+                        .chain(rule.actions.iter())
+                        .flat_map(|fact| fact.terms().iter())
+                        .any(|t| elem_not_below_reducible(&reducible, &var_term(*fresh), t))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            assert_eq!(occurrences[fresh], expected);
+        }
+    }
+}

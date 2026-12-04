@@ -610,26 +610,26 @@ pub fn is_true_false(reducible: &FastSet<FunSym>, small: &LNTerm, big: &LNTerm) 
     }
 }
 
-/// Collector companion to [`elem_not_below_reducible`], specialised for the
+/// Visitor companion to [`elem_not_below_reducible`], specialised for the
 /// case where `inner` is a **Fresh-sort variable leaf**.
 ///
 /// For a `Var` `inner`, `elem_not_below_reducible`'s `inner == outer` base case
 /// can only fire at a `Var` leaf (a var is a `Lit`, never an `App`), so the
 /// predicate reduces to "`inner` occurs in `outer` on a root-to-leaf path never
 /// crossing a reducible-headed `App`" — a property of `outer` and the var
-/// alone, INDEPENDENT of which fresh var is queried.  This walk collects, in a
-/// single pass over `t`, EVERY Fresh-sort variable `v` for which
-/// `elem_not_below_reducible(reducible, Lit(Var(v)), t)` holds.  Callers that
+/// alone, INDEPENDENT of which fresh var is queried.  This walk calls `visit`,
+/// in a single pass over `t`, on every occurrence of a Fresh-sort variable `v`
+/// for which `elem_not_below_reducible(reducible, Lit(Var(v)), t)` holds (a
+/// variable occurring more than once is visited more than once).  Callers that
 /// would otherwise probe `t` once per candidate fresh var (see
-/// `enforce_fresh_ordering_pass`) precompute this set once and replace the walk
-/// with a hash-membership test.  The three arms mirror
-/// `elem_not_below_reducible` exactly: cross a reducible head ⇒ stop; other
-/// `App` ⇒ recurse args; a Fresh `Var` leaf ⇒ collect it; anything else ⇒
-/// contributes nothing.
-pub fn collect_fresh_vars_not_below_reducible(
+/// `enforce_fresh_ordering_pass`) index the visited variables once instead.
+/// The three arms mirror `elem_not_below_reducible` exactly: cross a reducible
+/// head ⇒ stop; other `App` ⇒ recurse args; a Fresh `Var` leaf ⇒ visit it;
+/// anything else ⇒ contributes nothing.
+pub fn for_each_fresh_var_not_below_reducible(
     reducible: &FastSet<FunSym>,
     t: &LNTerm,
-    out: &mut FastSet<tamarin_term::lterm::LVar>,
+    visit: &mut impl FnMut(tamarin_term::lterm::LVar),
 ) {
     use tamarin_term::lterm::LSort;
     use tamarin_term::vterm::Lit;
@@ -639,12 +639,10 @@ pub fn collect_fresh_vars_not_below_reducible(
                 return;
             }
             for a in args.iter() {
-                collect_fresh_vars_not_below_reducible(reducible, a, out);
+                for_each_fresh_var_not_below_reducible(reducible, a, visit);
             }
         }
-        Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => {
-            out.insert(*v);
-        }
+        Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => visit(*v),
         _ => {}
     }
 }
