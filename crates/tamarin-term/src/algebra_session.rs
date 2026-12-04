@@ -1464,6 +1464,11 @@ struct Reference {
     /// proved-only.
     #[cfg(test)]
     proposer_fault: Option<ProposerFault>,
+    /// Whether proved-only leaves the proved generator of the Maude
+    /// backend's unification unasked ([`AlgebraSession::factored_family`]),
+    /// so that the proposal and the unify check answer instead.
+    #[cfg(test)]
+    no_factored: bool,
 }
 
 /// Where [`Reference::split_fault`] makes the equation store's split on
@@ -1506,6 +1511,8 @@ impl Default for Reference {
             split_fault: None,
             #[cfg(test)]
             proposer_fault: None,
+            #[cfg(test)]
+            no_factored: false,
         }
     }
 }
@@ -2088,6 +2095,13 @@ impl AlgebraSession {
     ) {
         self.reference.unify = alone;
         self.reference.tamper_unifiers = tamper;
+    }
+
+    /// Leave the proved generator of the Maude backend's unification unasked
+    /// on proved-only, so that native's family is proposed and checked.
+    #[cfg(all(test, feature = "lean-unification"))]
+    pub(crate) fn set_factored_unify(&mut self, on: bool) {
+        self.reference.no_factored = !on;
     }
 
     /// Make the equation store's split on proved-only fail at `fault`.
@@ -3402,17 +3416,32 @@ impl AlgebraSession {
             Conjunction::Clash => Vec::new(),
             Conjunction::Unsupported => return Err(unsupported()),
             Conjunction::Rows(rows) => {
-                let checked = match check {
-                    Some(check) => self.unify_checked(theory, &rows, check)?,
-                    None => None,
+                // For a request the Maude backend's free unifier solves
+                // alone, the total unifier's family is that backend's
+                // composition. For another, that backend's family comes from
+                // the proved generator of its unification, where it answers.
+                let free = solved_by_free_unifier(eqs);
+                let factored = if free {
+                    None
+                } else {
+                    self.factored_family(theory, &rows)?
                 };
-                let family = match checked {
-                    Some((family, accepted, reused)) => {
+                let generated = factored.is_some();
+                let checked = match (&factored, check) {
+                    (None, Some(check)) => self.unify_checked(theory, &rows, check)?,
+                    _ => None,
+                };
+                let family = match (factored, checked) {
+                    (Some((family, reused)), _) => {
+                        stored = reused;
+                        family
+                    }
+                    (None, Some((family, accepted, reused))) => {
                         verdict = accepted;
                         stored = reused;
                         family
                     }
-                    None => {
+                    (None, None) => {
                         let (family, reused) = crate::lean_unification::total_unify(
                             theory,
                             &rows,
@@ -3427,7 +3456,6 @@ impl AlgebraSession {
                 // For a request the Maude backend's free unifier solves
                 // alone, the algebra library proposes the names that
                 // backend composes itself.
-                let free = solved_by_free_unifier(eqs);
                 debug_assert!(
                     !free || factor_unification(&self.sig, eqs).is_none_or(|(_, r)| r.is_empty()),
                     "the free unifier leaves an AC or C equation of {eqs:?}",
@@ -3470,8 +3498,9 @@ impl AlgebraSession {
                     }
                 };
                 // An empty family is proved to say that no unifier exists, so
-                // no other family can be accepted in its place.
-                if !certify || proved.is_empty() {
+                // no other family can be accepted in its place. The proved
+                // generator's family is already the one native lists.
+                if !certify || proved.is_empty() || generated {
                     proved
                 } else {
                     self.certified_unifiers(theory, eqs, &rows, proved)?
@@ -3486,6 +3515,78 @@ impl AlgebraSession {
             provenance.record(Asked::Unify, origin);
         }
         Ok((answers, origin, verdict))
+    }
+
+    /// The family of the proved generator of the Maude backend's unification
+    /// (the contract export `tamarin_theory_factored_unify`) for `request`, a
+    /// conjunction of algebraic terms, and whether its reply was stored.
+    ///
+    /// That export runs the Maude backend's free unifier and the port of
+    /// Maude's algorithm on the equations it leaves, and is proved to reply a
+    /// complete family of unifiers whatever ranks, order of variables and
+    /// names of the Maude backend's conversion it is told
+    /// (`theoryFactoredUnify_correct`). Those are worked out here, by the
+    /// backend's own free unifier and conversion of the equations it leaves,
+    /// and decide only which family is listed and in which order, as with
+    /// [`crate::lean_unification::maude_unify`]. `None` where the export is
+    /// turned off (`TAM_RS_FACTORED_UNIFY=0`, or
+    /// `TAM_RS_NATIVE_REFERENCE=unify`), the request is outside the theory's
+    /// operators, the port gives up, or the backend's free unifier leaves no
+    /// equation or finds no unifier: the total unifier then answers.
+    #[cfg(feature = "lean-unification")]
+    fn factored_family(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        request: &[Equal<LNTerm>],
+    ) -> Result<Option<(crate::lean_unification::Unifiers, bool)>, AlgebraError> {
+        use crate::lean_unification::FactoredReply;
+        use crate::maude_types::MaudeLit;
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let off = *OFF
+            .get_or_init(|| std::env::var("TAM_RS_FACTORED_UNIFY").is_ok_and(|value| value == "0"));
+        #[cfg(test)]
+        let off = off || self.reference.no_factored;
+        if off || self.reference.unify {
+            return Ok(None);
+        }
+        let skip = has_kind_sum(&self.sig, request);
+        let mut ctx = ConvCtx::new();
+        if !skip {
+            // Where the backend's free unifier settles the request alone, or
+            // finds no unifier, the total unifier answers it as cheaply, and
+            // its family is that backend's composition
+            // ([`Self::certified_unifiers`] compares the two without the
+            // check).
+            match factor_unification(&self.sig, request) {
+                Some((_, residual)) if !residual.is_empty() => {
+                    conj_eqs_mterms(&residual, &mut ctx);
+                }
+                _ => return Ok(None),
+            }
+        }
+        let codes: rustc_hash::FxHashMap<_, u64> = ctx
+            .bindings()
+            .iter()
+            .filter_map(|(m, lit)| match m {
+                MaudeLit::MaudeVar(id, _) | MaudeLit::MaudeConst(id, _) => Some((*lit, *id)),
+                MaudeLit::FreshVar(..) => None,
+            })
+            .collect();
+        let reply = crate::lean_unification::factored_unify(
+            theory,
+            self.maude_ranks(),
+            request,
+            skip,
+            |lit| codes.get(lit).copied(),
+            MAUDE_PORT_FUEL,
+            self.shared_replies(),
+            self.reference.search_work,
+        );
+        match reply {
+            Ok(Some(FactoredReply::Family(family, reused))) => Ok(Some((family, reused))),
+            Ok(Some(FactoredReply::GaveUp) | None) => Ok(None),
+            Err(error) => Err(self.lean_error(error)),
+        }
     }
 
     /// The total unifier's family for `request`, a conjunction of algebraic

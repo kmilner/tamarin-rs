@@ -15,8 +15,8 @@ mod unify_check;
 pub(crate) use total::Unifiers;
 pub use total::UnifyReplies;
 pub(crate) use total::{
-    has_match as total_has_match, matches as total_match, unify as total_unify,
-    unify_exists as total_unify_exists,
+    factored_unify, has_match as total_has_match, matches as total_match, unify as total_unify,
+    unify_exists as total_unify_exists, FactoredReply,
 };
 pub(crate) use unify_check::{
     propose as propose_unifiers, Proposal, UnifyCheck, MAX_ROWS as UNIFY_CHECK_ROWS,
