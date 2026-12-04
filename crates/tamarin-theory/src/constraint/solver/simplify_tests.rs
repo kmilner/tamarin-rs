@@ -2065,3 +2065,97 @@ fn seminaive_guard_walk_agrees_with_full_enumeration() {
         "the rounds must exercise matching: {nontrivial}"
     );
 }
+
+/// The edge grouping answers what the map-based grouping it replaces
+/// answered, on random edge lists with repeated endpoints and edges.
+#[test]
+fn edge_uniqueness_eqs_matches_the_map_grouping() {
+    use crate::constraint::constraints::{Edge, NodeConc, NodeId, NodePrem};
+    use crate::rule::{ConcIdx, PremIdx};
+    use std::collections::{BTreeMap, BTreeSet};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::rewriting::Equal;
+    // The former body of `enforce_edge_uniqueness_pass`, over set-ordered
+    // edges and the set of linear conclusions.
+    fn reference(edges: &[&Edge], linear_concs: &BTreeSet<NodeConc>) -> Option<Vec<Equal<NodeId>>> {
+        let mut by_tgt: BTreeMap<NodePrem, Vec<NodeConc>> = BTreeMap::new();
+        let mut by_src: BTreeMap<NodeConc, Vec<NodePrem>> = BTreeMap::new();
+        for e in edges {
+            by_tgt.entry(e.tgt).or_default().push(e.src);
+            by_src.entry(e.src).or_default().push(e.tgt);
+        }
+        let mut node_eqs = Vec::new();
+        let mut clash = false;
+        for (_, srcs) in by_tgt {
+            if srcs.len() < 2 {
+                continue;
+            }
+            for other in srcs.iter().skip(1) {
+                if srcs[0].1 != other.1 {
+                    clash = true;
+                    continue;
+                }
+                node_eqs.push(Equal {
+                    lhs: srcs[0].0,
+                    rhs: other.0,
+                });
+            }
+        }
+        if clash {
+            return None;
+        }
+        for (src, prems) in by_src {
+            if prems.len() < 2 || !linear_concs.contains(&src) {
+                continue;
+            }
+            for other in prems.iter().skip(1) {
+                if prems[0].1 != other.1 {
+                    clash = true;
+                    continue;
+                }
+                node_eqs.push(Equal {
+                    lhs: prems[0].0,
+                    rhs: other.0,
+                });
+            }
+        }
+        (!clash).then_some(node_eqs)
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let node = |i: u64| LVar::new(["i", "j"][(i % 2) as usize], LSort::Node, i / 2);
+    let (mut equations, mut clashes) = (0, 0);
+    for _ in 0..5000 {
+        let mut edges: Vec<Edge> = (0..below(8))
+            .map(|_| Edge {
+                src: (node(below(5)), ConcIdx(below(2) as usize)),
+                tgt: (node(below(5)), PremIdx(below(2) as usize)),
+            })
+            .collect();
+        edges.sort();
+        let linear_concs: BTreeSet<NodeConc> = edges
+            .iter()
+            .map(|e| e.src)
+            .filter(|_| below(3) != 0)
+            .collect();
+        let refs: Vec<&Edge> = edges.iter().collect();
+        let expected = reference(&refs, &linear_concs);
+        let got = edge_uniqueness_eqs(&refs, |c| linear_concs.contains(c));
+        let render = |eqs: &Option<Vec<Equal<NodeId>>>| {
+            eqs.as_ref()
+                .map(|eqs| eqs.iter().map(|e| (e.lhs, e.rhs)).collect::<Vec<_>>())
+        };
+        assert_eq!(render(&got), render(&expected), "{edges:?}");
+        match expected {
+            Some(eqs) if !eqs.is_empty() => equations += 1,
+            None => clashes += 1,
+            _ => {}
+        }
+    }
+    assert!(equations > 100 && clashes > 100);
+}

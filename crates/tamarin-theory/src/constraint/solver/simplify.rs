@@ -1982,84 +1982,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
 fn enforce_edge_uniqueness_pass(
     red: &mut Reduction,
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
-    // HS `proveLinearConc`: the conclusion exists and is a linear fact.
-    let linear_concs: std::collections::BTreeSet<crate::constraint::constraints::NodeConc> = {
-        let rules = red.sys.node_rule_map();
-        red.sys
-            .edges
-            .iter()
-            .map(|e| e.src)
-            .filter(|(v, i)| {
-                rules
-                    .get(v)
-                    .and_then(|ru| ru.conclusions.get(i.0))
-                    .is_some_and(|fa| fa.is_linear())
-            })
-            .collect()
+    let node_eqs = {
+        // HS `proveLinearConc`: the conclusion exists and is a linear fact.
+        let rules = std::cell::OnceCell::new();
+        let linear = |(v, i): &crate::constraint::constraints::NodeConc| {
+            rules
+                .get_or_init(|| red.sys.node_rule_map())
+                .get(v)
+                .and_then(|ru| ru.conclusions.get(i.0))
+                .is_some_and(|fa| fa.is_linear())
+        };
+        edge_uniqueness_eqs(&red.sys.edges_in_set_order(), linear)
     };
-    // `mergeNodes eSrc eTgt edges`, then `mergeNodes eTgt eSrc` on the
-    // edges from linear conclusions. Each requires equal indices and
-    // equates the node ids; `substSystem` merges the nodes later.
-    let mut by_tgt: std::collections::BTreeMap<
-        crate::constraint::constraints::NodePrem,
-        Vec<crate::constraint::constraints::NodeConc>,
-    > = std::collections::BTreeMap::new();
-    let mut by_src: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeConc,
-        Vec<crate::constraint::constraints::NodePrem>,
-    > = std::collections::BTreeMap::new();
-    // HS groups `S.toList sEdges`.
-    for e in red.sys.edges_in_set_order() {
-        by_tgt.entry(e.tgt).or_default().push(e.src);
-        by_src.entry(e.src).or_default().push(e.tgt);
-    }
-    let mut node_eqs: Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>> =
-        Vec::new();
-    let mut conc_idx_clash = false;
-    let mut prem_idx_clash = false;
-    for (_tgt, srcs) in by_tgt {
-        if srcs.len() < 2 {
-            continue;
-        }
-        let keep = &srcs[0];
-        for other in srcs.iter().skip(1) {
-            if keep.1 != other.1 {
-                conc_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if conc_idx_clash {
+    let Some(mut node_eqs) = node_eqs else {
         red.mark_contradictory();
         return Ok(SystemOutcome::Contradictory);
-    }
-    for (src, prems) in by_src {
-        if prems.len() < 2 {
-            continue;
-        }
-        if !linear_concs.contains(&src) {
-            continue;
-        }
-        let keep = &prems[0];
-        for other in prems.iter().skip(1) {
-            if keep.1 != other.1 {
-                prem_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if prem_idx_clash {
-        red.mark_contradictory();
-        return Ok(SystemOutcome::Contradictory);
-    }
+    };
     node_eqs.retain(|e| e.lhs != e.rhs);
     if node_eqs.is_empty() {
         return Ok(SystemOutcome::Linear);
@@ -2067,6 +2005,64 @@ fn enforce_edge_uniqueness_pass(
     let res = red.solve_node_id_eqs(&node_eqs);
     red.changed = ChangeIndicator::Changed;
     complete_solve(red, res)
+}
+
+/// The node equations of [`enforce_edge_uniqueness_pass`] over `edges` in set
+/// order, or `None` on an index clash: `mergeNodes eSrc eTgt edges`, then
+/// `mergeNodes eTgt eSrc` on the edges out of conclusions `linear` accepts.
+/// Each group of edges into one premise (out of one conclusion) equates the
+/// first edge's source (target) node with every other's; groups are taken in
+/// premise (conclusion) order and their edges in set order. `linear` is asked
+/// only of conclusions with two or more outgoing edges.
+fn edge_uniqueness_eqs(
+    edges: &[&crate::constraint::constraints::Edge],
+    linear: impl Fn(&crate::constraint::constraints::NodeConc) -> bool,
+) -> Option<Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>>> {
+    use tamarin_term::rewriting::Equal;
+    let mut node_eqs = Vec::new();
+    // In set order the edges out of one conclusion are adjacent, in premise
+    // order; a stable sort by premise makes the edges into one premise
+    // adjacent, in conclusion order.
+    let mut by_tgt = edges.to_vec();
+    by_tgt.sort_by_key(|a| a.tgt);
+    let mut clash = false;
+    for group in by_tgt.chunk_by(|a, b| a.tgt == b.tgt) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        for other in others {
+            if keep.src.1 != other.src.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.src.0,
+                rhs: other.src.0,
+            });
+        }
+    }
+    if clash {
+        return None;
+    }
+    for group in edges.chunk_by(|a, b| a.src == b.src) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        if others.is_empty() || !linear(&keep.src) {
+            continue;
+        }
+        for other in others {
+            if keep.tgt.1 != other.tgt.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.tgt.0,
+                rhs: other.tgt.0,
+            });
+        }
+    }
+    (!clash).then_some(node_eqs)
 }
 
 /// Lift a `NodeId` (an `LVar` of sort Node) to an `LNTerm` variable —
