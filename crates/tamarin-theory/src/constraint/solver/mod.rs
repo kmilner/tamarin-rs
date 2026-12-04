@@ -30,6 +30,7 @@
 //! of which are ported here.
 
 pub mod annotated_goals;
+mod case_fingerprint;
 pub mod context;
 pub mod contradictions;
 pub mod goals;
