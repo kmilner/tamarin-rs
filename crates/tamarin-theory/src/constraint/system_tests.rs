@@ -1083,3 +1083,57 @@ fn insert_goal_statuses_is_insert_goal_status_in_turn() {
         assert_eq!(batched.next_goal_nr, one_by_one.next_goal_nr);
     }
 }
+
+/// `ReachingSets` answers what `always_before_with` answers, for every source
+/// and target of pseudo-random relations on six nodes (cycles, self-loops,
+/// duplicate atoms and edges, isolated nodes, a node outside the relation,
+/// repeated sources), except a source asked about itself, which the
+/// reachability guard skips.
+#[test]
+fn reaching_sets_answer_always_before_with() {
+    use crate::constraint::constraints::{Edge, Reason};
+    use crate::rule::{ConcIdx, PremIdx};
+    let nodes: Vec<NodeId> = (0..7).map(|i| node_id("n", i)).collect();
+    let mut state: u64 = 0x5851_f42d_4c95_7f2d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..500 {
+        let mut s = System::empty();
+        // Node 6 never appears in the relation.
+        for _ in 0..rand(10) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_less(LessAtom::new(a, b, Reason::Formula));
+        }
+        for _ in 0..rand(6) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_edge(Edge {
+                src: (a, ConcIdx(0)),
+                tgt: (b, PremIdx(rand(2))),
+            });
+        }
+        let adj = s.build_always_before_adj();
+        let sources: Vec<NodeId> = (0..rand(10)).map(|_| nodes[rand(7)]).collect();
+        let mut reaching = ReachingSets::new(&adj, &sources);
+        // Twice over the targets: the second pass reads the stored rows.
+        for _ in 0..2 {
+            for k in &nodes {
+                let row = reaching.row(k).to_vec();
+                assert_eq!(row.len(), sources.len());
+                for (j, reaches) in sources.iter().zip(row) {
+                    if j != k {
+                        assert_eq!(
+                            reaches,
+                            s.always_before_with(&adj, j, k),
+                            "{j:?} < {k:?} in {:?}",
+                            adj.map()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
