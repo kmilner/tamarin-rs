@@ -282,6 +282,10 @@ fn non_injective_fact_instances_pairs(
     // (`sys` is read-only), so build it once and query with
     // `always_before_with` instead of rebuilding the relation per pair.
     let ab_adj = sys.build_always_before_adj();
+    // Every node is asked whether it reaches the edge's target `k`: one
+    // reverse search per distinct `k` answers all of them. Built on the first
+    // edge that gets that far.
+    let mut reaching: Option<crate::constraint::system::ReachingSets> = None;
     for e in &edges_sorted {
         let (i, conc_idx) = (e.src.0, e.src.1);
         let k = e.tgt.0;
@@ -303,13 +307,23 @@ fn non_injective_fact_instances_pairs(
         let conflicting = |fa: &crate::fact::LNFact| -> bool {
             fa.tag == k_fa_prem.tag && fa.terms().first() == Some(k_term)
         };
-        for (j, j_rule) in &nodes_sorted {
+        let reaching_k = reaching
+            .get_or_insert_with(|| {
+                crate::constraint::system::ReachingSets::new(
+                    &ab_adj,
+                    nodes_sorted.iter().map(|(j, _)| j),
+                )
+            })
+            .row(&k);
+        for ((j, j_rule), &j_reaches_k) in nodes_sorted.iter().zip(reaching_k) {
             if j == &i || j == &k {
                 continue;
             }
             // Haskell's `guard (k ∈ reachableSet [j] less)` runs
             // *before* the case dispatch — so we require it up-front.
-            if !sys.always_before_with(&ab_adj, j, &k) {
+            // `j != k`, so this is `always_before_with(&ab_adj, j, &k)`.
+            debug_assert_eq!(j_reaches_k, sys.always_before_with(&ab_adj, j, &k));
+            if !j_reaches_k {
                 continue;
             }
             let has_conflict = j_rule.premises.iter().any(conflicting)

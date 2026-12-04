@@ -59,6 +59,82 @@ impl PrebuiltAdj {
     }
 }
 
+/// `alwaysBefore j k` for a fixed list of sources `j` and few targets `k`,
+/// over the relation of a [`PrebuiltAdj`]: per target, one search of the
+/// reversed relation marks every source that reaches it, instead of a
+/// forward search per source.
+#[derive(Debug)]
+pub(crate) struct ReachingSets {
+    /// A dense index for every node of the relation.
+    ids: tamarin_utils::FastMap<NodeId, usize>,
+    /// The reversed relation over dense indices.
+    rev: Vec<Vec<usize>>,
+    /// The dense index of each source, `None` for one outside the relation.
+    sources: Vec<Option<usize>>,
+    /// Per target, [`ReachingSets::row`].
+    rows: tamarin_utils::FastMap<NodeId, Vec<bool>>,
+}
+
+impl ReachingSets {
+    pub(crate) fn new<'a>(
+        adj: &PrebuiltAdj,
+        sources: impl IntoIterator<Item = &'a NodeId>,
+    ) -> Self {
+        let mut ids: tamarin_utils::FastMap<NodeId, usize> = tamarin_utils::FastMap::default();
+        let mut rev: Vec<Vec<usize>> = Vec::new();
+        let mut id = |n: &NodeId, rev: &mut Vec<Vec<usize>>| {
+            *ids.entry(*n).or_insert_with(|| {
+                rev.push(Vec::new());
+                rev.len() - 1
+            })
+        };
+        for (from, tos) in &adj.adj {
+            let from = id(from, &mut rev);
+            for to in tos {
+                let to = id(to, &mut rev);
+                rev[to].push(from);
+            }
+        }
+        let sources = sources.into_iter().map(|n| ids.get(n).copied()).collect();
+        ReachingSets {
+            ids,
+            rev,
+            sources,
+            rows: tamarin_utils::FastMap::default(),
+        }
+    }
+
+    /// Per source position, whether that source has a path of one or more
+    /// steps to `k`. For a source `j != k` this is
+    /// [`System::always_before_with`]`(adj, j, k)`.
+    pub(crate) fn row(&mut self, k: &NodeId) -> &[bool] {
+        let ReachingSets {
+            ids,
+            rev,
+            sources,
+            rows,
+        } = self;
+        rows.entry(*k).or_insert_with(|| {
+            let mut reached = vec![false; rev.len()];
+            if let Some(&k) = ids.get(k) {
+                let mut stack = vec![k];
+                while let Some(n) = stack.pop() {
+                    for &p in &rev[n] {
+                        if !reached[p] {
+                            reached[p] = true;
+                            stack.push(p);
+                        }
+                    }
+                }
+            }
+            sources
+                .iter()
+                .map(|j| j.is_some_and(|j| reached[j]))
+                .collect()
+        })
+    }
+}
+
 /// Probe-index type for [`System::add_less_indexed`]: maps each stored
 /// atom's `(smaller, larger)` pair (the identity key — `LessAtom`'s manual
 /// `Eq`/`Ord` in constraints.rs ignore the reason) to the FIRST `less_atoms`
