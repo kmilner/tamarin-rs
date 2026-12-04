@@ -13,6 +13,10 @@ description = "The Tamarin prover for security protocol verification (Rust port)
 # Maude-only build.
 default = ["lean-unification"]
 lean-unification = ["tamarin-term/lean-unification"]
+# Audit build: every case deduplication also runs the full comparison and
+# asserts that the case fingerprints agree with it (constraint/solver/
+# case_fingerprint.rs).  Off by default; never in a release binary.
+case-fingerprint-check = ["tamarin-theory/case-fingerprint-check"]
 
 [lib]
 name = "tamarin_prover"
