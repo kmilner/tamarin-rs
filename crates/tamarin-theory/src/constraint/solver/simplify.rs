@@ -1527,6 +1527,21 @@ fn fresh_var_occurrences(
     occurrences
 }
 
+/// A node id as a hash key: equality is the id's, the hash reads only its
+/// index (which equal ids share), so a lookup does not hash the name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NodeKey(crate::constraint::constraints::NodeId);
+
+impl std::hash::Hash for NodeKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.idx.hash(state);
+    }
+}
+
+/// HS's `M.lookup v sNodes` for the fresh-ordering pass: each node id's
+/// first rule, like [`crate::constraint::system::NodeRuleMap`].
+type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, &'a crate::rule::RuleACInst>;
+
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
 /// actions contain `~x` (directly or through positive subterms) outside a
@@ -1565,9 +1580,10 @@ pub(crate) fn enforce_fresh_ordering_pass(
     let node_rules = std::cell::OnceCell::new();
     let rules = || {
         node_rules.get_or_init(|| {
-            let mut rules = crate::constraint::system::NodeRuleMap::default();
+            let mut rules = NodeIdRules::default();
+            rules.reserve(nodes_snapshot.len());
             for (id, rule) in nodes_snapshot.iter() {
-                rules.entry(id).or_insert(rule);
+                rules.entry(NodeKey(*id)).or_insert(rule);
             }
             rules
         })
@@ -1671,7 +1687,10 @@ pub(crate) fn enforce_fresh_ordering_pass(
                 continue;
             }
             let rules = rules();
-            if !non_unifiable(rules.get(sup_id).copied(), rules.get(other_id).copied())? {
+            if !non_unifiable(
+                rules.get(&NodeKey(*sup_id)).copied(),
+                rules.get(&NodeKey(*other_id)).copied(),
+            )? {
                 continue;
             }
             if less_idx.is_none() {
@@ -1719,7 +1738,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
             let tail_rules = rs
                 .iter()
                 .skip(1)
-                .map(|t_id| rules.get(t_id).copied())
+                .map(|t_id| rules.get(&NodeKey(*t_id)).copied())
                 .collect();
             (rs, tail_rules)
         });
@@ -1727,7 +1746,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
             continue;
         }
         // Side condition: `all (nonUnifiableNodes j) (tail rs)`.
-        let rule_j = rules.get(j).copied();
+        let rule_j = rules.get(&NodeKey(*j)).copied();
         let mut all_non_unifiable = true;
         for rule_t in tail_rules.iter() {
             if !non_unifiable(rule_j, *rule_t)? {
