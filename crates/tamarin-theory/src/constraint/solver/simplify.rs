@@ -409,13 +409,12 @@ pub(crate) fn eval_formula_atoms_pass(
     let mut change_list: Vec<(Guarded, Guarded)> = Vec::new();
     {
         let algebra = red.ctx.algebra.clone();
-        let ab_adj = red.sys.build_always_before_adj();
-        let node_rule_map = red.sys.node_rule_map();
+        let views = AtomViews::new(&red.sys);
         let reducible = algebra.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
         let val = |a: &crate::atom::Atom<tamarin_term::lterm::LNTerm>| {
-            partial_atom_valuation_with(&red.sys, &algebra, &ab_adj, &node_rule_map, &subterms, a)
+            partial_atom_valuation_with(&red.sys, &algebra, &views, &subterms, a)
         };
         for fm in formulas.into_iter() {
             let simp = simplify_guarded_with(fm, &val)?;
@@ -481,18 +480,44 @@ fn apply_formula_atom_changes(
     Ok(SystemOutcome::Linear)
 }
 
+/// The two relations of a system that [`partial_atom_valuation_with`] reads,
+/// each built when an atom first needs it: building them reads the system
+/// only, so a pass that never asks pays for neither.
+pub(super) struct AtomViews<'s> {
+    sys: &'s crate::constraint::system::System,
+    before: std::cell::OnceCell<crate::constraint::system::PrebuiltAdj>,
+    rules: std::cell::OnceCell<crate::constraint::system::NodeRuleMap<'s>>,
+}
+
+impl<'s> AtomViews<'s> {
+    pub(super) fn new(sys: &'s crate::constraint::system::System) -> Self {
+        AtomViews {
+            sys,
+            before: std::cell::OnceCell::new(),
+            rules: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The pass's `rawLessRel`, HS's shared `before`.
+    fn before(&self) -> &crate::constraint::system::PrebuiltAdj {
+        self.before
+            .get_or_init(|| self.sys.build_always_before_adj())
+    }
+
+    /// Each node id's rule.
+    fn rules(&self) -> &crate::constraint::system::NodeRuleMap<'s> {
+        self.rules.get_or_init(|| self.sys.node_rule_map())
+    }
+}
+
 /// HS `partialAtomValuation` (Simplify.hs): `Some(b)` when the atom has truth
-/// value `b` in every model of the system, `None` when unknown. `ab_adj` is
-/// the pass's `rawLessRel`, HS's shared `before`.  HS runs its unifier
-/// purely, so a failed backend is an error, never "unknown".
+/// value `b` in every model of the system, `None` when unknown. `views` are
+/// relations of `sys`.  HS runs its unifier purely, so a failed backend is an
+/// error, never "unknown".
 fn partial_atom_valuation_with(
     sys: &crate::constraint::system::System,
     algebra: &tamarin_term::algebra_session::AlgebraSession,
-    ab_adj: &crate::constraint::system::PrebuiltAdj,
-    node_rule: &tamarin_utils::FastMap<
-        &crate::constraint::constraints::NodeId,
-        &crate::rule::RuleACInst,
-    >,
+    views: &AtomViews<'_>,
     subterms: &crate::tools::subterm_store::StoreValuation<'_>,
     atom: &crate::atom::Atom<tamarin_term::lterm::LNTerm>,
 ) -> Result<Option<bool>, crate::prove::ProveError> {
@@ -500,7 +525,7 @@ fn partial_atom_valuation_with(
     let failed = |error| crate::prove::ProveError::maude("atom valuation unification", error);
     let non_unifiable_nodes =
         |i: &crate::constraint::constraints::NodeId, j: &crate::constraint::constraints::NodeId| {
-            non_unifiable_nodes(algebra, node_rule, i, j).map_err(failed)
+            non_unifiable_nodes(algebra, views.rules(), i, j).map_err(failed)
         };
     Ok(match atom {
         ProtoAtom::Less(i, j) => {
@@ -511,10 +536,10 @@ fn partial_atom_valuation_with(
             if ni == nj {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &nj, &ni) {
+            if sys.always_before_with(views.before(), &nj, &ni) {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &ni, &nj) {
+            if sys.always_before_with(views.before(), &ni, &nj) {
                 return Ok(Some(true));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
@@ -543,8 +568,8 @@ fn partial_atom_valuation_with(
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(ab_adj, &ni, &nj)
-                || sys.always_before_with(ab_adj, &nj, &ni)
+            if sys.always_before_with(views.before(), &ni, &nj)
+                || sys.always_before_with(views.before(), &nj, &ni)
                 || non_unifiable_nodes(&ni, &nj)?
             {
                 return Ok(Some(false));
@@ -564,7 +589,7 @@ fn partial_atom_valuation_with(
                     return Ok(Some(true));
                 }
             }
-            let Some(rule) = node_rule.get(&n).copied() else {
+            let Some(rule) = views.rules().get(&n).copied() else {
                 return Ok(None);
             };
             if rule.actions.iter().any(|a| a == lnfa) {
@@ -587,7 +612,7 @@ fn partial_atom_valuation_with(
             if sys.is_last(&n) {
                 return Ok(Some(true));
             }
-            if crate::constraint::solver::goals::reachable_set_adj(ab_adj.map(), &n, false)
+            if crate::constraint::solver::goals::reachable_set_adj(views.before().map(), &n, false)
                 .iter()
                 .any(|j| sys.is_in_trace(j))
             {
@@ -1957,84 +1982,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
 fn enforce_edge_uniqueness_pass(
     red: &mut Reduction,
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
-    // HS `proveLinearConc`: the conclusion exists and is a linear fact.
-    let linear_concs: std::collections::BTreeSet<crate::constraint::constraints::NodeConc> = {
-        let rules = red.sys.node_rule_map();
-        red.sys
-            .edges
-            .iter()
-            .map(|e| e.src)
-            .filter(|(v, i)| {
-                rules
-                    .get(v)
-                    .and_then(|ru| ru.conclusions.get(i.0))
-                    .is_some_and(|fa| fa.is_linear())
-            })
-            .collect()
+    let node_eqs = {
+        // HS `proveLinearConc`: the conclusion exists and is a linear fact.
+        let rules = std::cell::OnceCell::new();
+        let linear = |(v, i): &crate::constraint::constraints::NodeConc| {
+            rules
+                .get_or_init(|| red.sys.node_rule_map())
+                .get(v)
+                .and_then(|ru| ru.conclusions.get(i.0))
+                .is_some_and(|fa| fa.is_linear())
+        };
+        edge_uniqueness_eqs(&red.sys.edges_in_set_order(), linear)
     };
-    // `mergeNodes eSrc eTgt edges`, then `mergeNodes eTgt eSrc` on the
-    // edges from linear conclusions. Each requires equal indices and
-    // equates the node ids; `substSystem` merges the nodes later.
-    let mut by_tgt: std::collections::BTreeMap<
-        crate::constraint::constraints::NodePrem,
-        Vec<crate::constraint::constraints::NodeConc>,
-    > = std::collections::BTreeMap::new();
-    let mut by_src: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeConc,
-        Vec<crate::constraint::constraints::NodePrem>,
-    > = std::collections::BTreeMap::new();
-    // HS groups `S.toList sEdges`.
-    for e in red.sys.edges_in_set_order() {
-        by_tgt.entry(e.tgt).or_default().push(e.src);
-        by_src.entry(e.src).or_default().push(e.tgt);
-    }
-    let mut node_eqs: Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>> =
-        Vec::new();
-    let mut conc_idx_clash = false;
-    let mut prem_idx_clash = false;
-    for (_tgt, srcs) in by_tgt {
-        if srcs.len() < 2 {
-            continue;
-        }
-        let keep = &srcs[0];
-        for other in srcs.iter().skip(1) {
-            if keep.1 != other.1 {
-                conc_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if conc_idx_clash {
+    let Some(mut node_eqs) = node_eqs else {
         red.mark_contradictory();
         return Ok(SystemOutcome::Contradictory);
-    }
-    for (src, prems) in by_src {
-        if prems.len() < 2 {
-            continue;
-        }
-        if !linear_concs.contains(&src) {
-            continue;
-        }
-        let keep = &prems[0];
-        for other in prems.iter().skip(1) {
-            if keep.1 != other.1 {
-                prem_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if prem_idx_clash {
-        red.mark_contradictory();
-        return Ok(SystemOutcome::Contradictory);
-    }
+    };
     node_eqs.retain(|e| e.lhs != e.rhs);
     if node_eqs.is_empty() {
         return Ok(SystemOutcome::Linear);
@@ -2042,6 +2005,64 @@ fn enforce_edge_uniqueness_pass(
     let res = red.solve_node_id_eqs(&node_eqs);
     red.changed = ChangeIndicator::Changed;
     complete_solve(red, res)
+}
+
+/// The node equations of [`enforce_edge_uniqueness_pass`] over `edges` in set
+/// order, or `None` on an index clash: `mergeNodes eSrc eTgt edges`, then
+/// `mergeNodes eTgt eSrc` on the edges out of conclusions `linear` accepts.
+/// Each group of edges into one premise (out of one conclusion) equates the
+/// first edge's source (target) node with every other's; groups are taken in
+/// premise (conclusion) order and their edges in set order. `linear` is asked
+/// only of conclusions with two or more outgoing edges.
+fn edge_uniqueness_eqs(
+    edges: &[&crate::constraint::constraints::Edge],
+    linear: impl Fn(&crate::constraint::constraints::NodeConc) -> bool,
+) -> Option<Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>>> {
+    use tamarin_term::rewriting::Equal;
+    let mut node_eqs = Vec::new();
+    // In set order the edges out of one conclusion are adjacent, in premise
+    // order; a stable sort by premise makes the edges into one premise
+    // adjacent, in conclusion order.
+    let mut by_tgt = edges.to_vec();
+    by_tgt.sort_by_key(|a| a.tgt);
+    let mut clash = false;
+    for group in by_tgt.chunk_by(|a, b| a.tgt == b.tgt) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        for other in others {
+            if keep.src.1 != other.src.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.src.0,
+                rhs: other.src.0,
+            });
+        }
+    }
+    if clash {
+        return None;
+    }
+    for group in edges.chunk_by(|a, b| a.src == b.src) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        if others.is_empty() || !linear(&keep.src) {
+            continue;
+        }
+        for other in others {
+            if keep.tgt.1 != other.tgt.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.tgt.0,
+                rhs: other.tgt.0,
+            });
+        }
+    }
+    (!clash).then_some(node_eqs)
 }
 
 /// Lift a `NodeId` (an `LVar` of sort Node) to an `LNTerm` variable —

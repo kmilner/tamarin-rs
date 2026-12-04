@@ -796,6 +796,119 @@ fn source_application_uses_complete_conjoin_state() {
         .any(|(goal, _)| matches!(goal, Goal::Split(id) if id == &disjunction.split_id)));
 }
 
+/// The memo of refined source cases returns what refining the cases afresh
+/// returns, for every prepared match, on a miss and on a hit alike, and keeps
+/// the results of different matches apart.
+#[test]
+fn refined_source_cases_memo_equals_a_fresh_refinement() {
+    use tamarin_term::builtin::pair;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    let ctx = crate::constraint::solver::context::ProofContext::new(maude, Vec::new());
+    let mut two_nodes = System::empty();
+    two_nodes.content_mut().nodes = Arc::new(vec![
+        (nvar(0), rule_holding(mterm(1))),
+        (nvar(2), rule_holding(pair(mterm(1), mterm(3)))),
+    ]);
+    two_nodes.content_mut().less_atoms = vec![LessAtom::new(nvar(2), nvar(0), Reason::Fresh)];
+    let mut every_field = system_with_a_variable_per_field(pair(mterm(1), mterm(4)));
+    Arc::make_mut(&mut every_field.content_mut().nodes).push((nvar(0), rule_holding(mterm(1))));
+    let source = Source::eager(
+        Goal::Action(nvar(0), crate::fact::ku_fact(mterm(1))),
+        vec![
+            (vec!["two".to_string()], two_nodes),
+            (vec!["every".to_string()], every_field),
+        ],
+    );
+    let lives: Vec<Goal> = [
+        (7, 8, 9),
+        (7, 8, 8),
+        (300, 2, 1),
+        (7, 8, 9),
+        (5, 1, 0),
+        (300, 2, 1),
+    ]
+    .into_iter()
+    .map(|(node, a, b)| Goal::Action(nvar(node), crate::fact::ku_fact(pair(mterm(a), mterm(b)))))
+    .collect();
+    for live in &lives {
+        let prepared = prepare_source_match(&ctx, &source, live)
+            .unwrap()
+            .expect("the variable pattern matches every pair");
+        let fresh = refine_source_cases(&ctx, source.cases_or_empty(), &prepared).unwrap();
+        assert!(!fresh.is_empty());
+        for _ in 0..2 {
+            assert_eq!(
+                refined_source_cases(&ctx, &source, &prepared).unwrap(),
+                fresh
+            );
+        }
+    }
+    let memo = source
+        .cases
+        .get()
+        .unwrap()
+        .refined
+        .lock()
+        .unwrap()
+        .entries
+        .len();
+    assert_eq!(memo, 4, "one entry per distinct prepared match");
+}
+
+/// Past its limit the memo evicts the least recently used match, and an
+/// evicted match is refined afresh to the same cases.
+#[test]
+fn refined_source_cases_memo_evicts_the_least_recently_used_match() {
+    use tamarin_term::builtin::pair;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    let ctx = crate::constraint::solver::context::ProofContext::new(maude, Vec::new());
+    let mut case = System::empty();
+    case.content_mut().nodes = Arc::new(vec![(nvar(0), rule_holding(mterm(1)))]);
+    let source = Source::eager(
+        Goal::Action(nvar(0), crate::fact::ku_fact(mterm(1))),
+        vec![(vec!["only".to_string()], case)],
+    );
+    let prepared = |i: u64| {
+        let live = Goal::Action(
+            nvar(7),
+            crate::fact::ku_fact(pair(mterm(100 + i), mterm(200 + i))),
+        );
+        prepare_source_match(&ctx, &source, &live).unwrap().unwrap()
+    };
+    let keys: Vec<_> = (0..REFINED_MEMO_LIMIT as u64 + 1).map(prepared).collect();
+    let fresh: Vec<_> = keys
+        .iter()
+        .map(|key| refine_source_cases(&ctx, source.cases_or_empty(), key).unwrap())
+        .collect();
+    let memo = || source.cases.get().unwrap().refined.lock().unwrap();
+    for (key, expected) in keys.iter().zip(&fresh).take(REFINED_MEMO_LIMIT) {
+        assert_eq!(&refined_source_cases(&ctx, &source, key).unwrap(), expected);
+    }
+    // Using the first match again makes the second the least recently used.
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[0]).unwrap(),
+        fresh[0]
+    );
+    let last = REFINED_MEMO_LIMIT;
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[last]).unwrap(),
+        fresh[last]
+    );
+    assert_eq!(memo().entries.len(), REFINED_MEMO_LIMIT);
+    assert!(memo().entries.contains_key(&keys[0]));
+    assert!(!memo().entries.contains_key(&keys[1]));
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[1]).unwrap(),
+        fresh[1]
+    );
+}
+
 #[test]
 fn source_clone_shares_cases_but_owns_its_lazy_cell() {
     let source = Source::eager(
