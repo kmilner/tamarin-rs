@@ -459,9 +459,13 @@ fn proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers() {
         &path,
         "proved-only",
         &["--prove"],
-        &[("TAM_ALGEBRA_STATS", "1")],
+        &[("TAM_ALGEBRA_STATS", "1"), ("TAM_RS_FACTORED_UNIFY", "0")],
     );
     assert_parity(Parity::Output, &stdout, &reference, example);
+    // The default route lists these families from the proved generator and
+    // asks the check about none; the check is exercised with it switched off.
+    let (generated, _) = run_model_with(&path, "proved-only", &["--prove"], &[]);
+    assert_parity(Parity::Output, &generated, &reference, example);
     let count = |key: &str| {
         stderr
             .lines()
