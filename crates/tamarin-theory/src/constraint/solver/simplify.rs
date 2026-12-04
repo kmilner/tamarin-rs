@@ -219,7 +219,17 @@ pub(crate) fn non_unifiable_nodes(
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
 ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
-    match (rules.get(i), rules.get(j)) {
+    non_unifiable_rules(algebra, rules.get(i).copied(), rules.get(j).copied())
+}
+
+/// [`non_unifiable_nodes`] over the two nodes' rules, already looked up:
+/// `false` when either node is missing.
+fn non_unifiable_rules(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    i: Option<&crate::rule::RuleACInst>,
+    j: Option<&crate::rule::RuleACInst>,
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+    match (i, j) {
         (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(algebra, a, b)?),
         _ => Ok(false),
     }
@@ -1489,6 +1499,63 @@ fn terms_containing_fresh(
     containing.into_iter().collect()
 }
 
+/// For each supplied fresh variable, the positions of the nodes whose
+/// premises or actions contain it not below a reducible symbol, ascending and
+/// without repeats. Position `idx` is listed under `v` exactly when the walk
+/// of [`for_each_fresh_var_not_below_reducible`] over node `idx`'s premise and
+/// action terms visits `v`.
+///
+/// [`for_each_fresh_var_not_below_reducible`]: crate::tools::subterm_store::for_each_fresh_var_not_below_reducible
+fn fresh_var_occurrences(
+    nodes: &[(
+        crate::constraint::constraints::NodeId,
+        crate::rule::RuleACInst,
+    )],
+    suppliers: &[(
+        crate::constraint::constraints::NodeId,
+        tamarin_term::lterm::LVar,
+    )],
+    reducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
+) -> tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<usize>> {
+    let mut occurrences: tamarin_utils::FastMap<_, Vec<usize>> = suppliers
+        .iter()
+        .map(|(_, fresh_var)| (*fresh_var, Vec::new()))
+        .collect();
+    for (idx, (_, rule)) in nodes.iter().enumerate() {
+        for fact in rule.premises.iter().chain(rule.actions.iter()) {
+            for term in fact.terms().iter() {
+                crate::tools::subterm_store::for_each_fresh_var_not_below_reducible(
+                    reducible,
+                    term,
+                    &mut |fresh_var| {
+                        if let Some(positions) = occurrences.get_mut(&fresh_var)
+                            && positions.last() != Some(&idx)
+                        {
+                            positions.push(idx);
+                        }
+                    },
+                );
+            }
+        }
+    }
+    occurrences
+}
+
+/// A node id as a hash key: equality is the id's, the hash reads only its
+/// index (which equal ids share), so a lookup does not hash the name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NodeKey(crate::constraint::constraints::NodeId);
+
+impl std::hash::Hash for NodeKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.idx.hash(state);
+    }
+}
+
+/// HS's `M.lookup v sNodes` for the fresh-ordering pass: each node id's
+/// first rule, like [`crate::constraint::system::NodeRuleMap`].
+type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, &'a crate::rule::RuleACInst>;
+
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
 /// actions contain `~x` (directly or through positive subterms) outside a
@@ -1523,30 +1590,27 @@ pub(crate) fn enforce_fresh_ordering_pass(
     // `newLesses`. The node snapshot is an `Arc` handle, so `insert_less`
     // below cannot disturb it.
     let nodes_snapshot = red.sys.nodes.clone();
-    let mut node_rules = crate::constraint::system::NodeRuleMap::default();
-    for (id, rule) in nodes_snapshot.iter() {
-        node_rules.entry(id).or_insert(rule);
-    }
+    // Built on the first unifiability query: most runs find no candidate.
+    let node_rules = std::cell::OnceCell::new();
+    let rules = || {
+        node_rules.get_or_init(|| {
+            let mut rules = NodeIdRules::default();
+            rules.reserve(nodes_snapshot.len());
+            for (id, rule) in nodes_snapshot.iter() {
+                rules.entry(NodeKey(*id)).or_insert(rule);
+            }
+            rules
+        })
+    };
     let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
     // pass rather than reading as "unifiable".
-    let non_unifiable = |i: &crate::constraint::constraints::NodeId,
-                         j: &crate::constraint::constraints::NodeId| {
-        non_unifiable_nodes(&algebra, &node_rules, i, j)
+    let non_unifiable = |i: Option<&crate::rule::RuleACInst>,
+                         j: Option<&crate::rule::RuleACInst>| {
+        non_unifiable_rules(&algebra, i, j)
             .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
     };
 
-    // `getRoute` follows nodes with a single linear conclusion.
-    let single_linear_conc: std::collections::BTreeSet<crate::constraint::constraints::NodeId> =
-        nodes_snapshot
-            .iter()
-            .filter(|(_, r)| r.conclusions.len() == 1 && r.conclusions[0].is_linear())
-            .map(|(id, _)| *id)
-            .collect();
-    let edge_map: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeConc,
-        crate::constraint::constraints::NodeId,
-    > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
     let mut new_lesses: Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
@@ -1582,64 +1646,65 @@ pub(crate) fn enforce_fresh_ordering_pass(
             });
         }
     }
-    // Index direct fresh-variable occurrences for O(1) probes. Only a supplier
-    // whose flood-fill reaches additional terms needs the general term checks.
-    let node_fresh_vars: Vec<tamarin_utils::FastSet<LVar>> = nodes_snapshot
-        .iter()
-        .map(|(_, rule)| {
-            let mut out = tamarin_utils::FastSet::default();
-            for fact in rule.premises.iter().chain(rule.actions.iter()) {
-                for term in fact.terms().iter() {
-                    crate::tools::subterm_store::collect_fresh_vars_not_below_reducible(
-                        reducible, term, &mut out,
-                    );
-                }
-            }
-            out
-        })
-        .collect();
-    let node_terms: Vec<Vec<&tamarin_term::lterm::LNTerm>> = if raw_subterms.is_empty() {
-        Vec::new()
-    } else {
-        nodes_snapshot
-            .iter()
-            .map(|(_, rule)| {
-                rule.premises
-                    .iter()
-                    .chain(rule.actions.iter())
-                    .flat_map(|fact| fact.terms().iter())
-                    .collect()
-            })
-            .collect()
-    };
+    // The nodes whose premises or actions contain each supplied fresh
+    // variable directly (not below a reducible symbol), in ascending node
+    // position. Only a supplier whose flood-fill reaches additional terms
+    // needs the general term checks against every node.
+    let direct_occurrences = fresh_var_occurrences(&nodes_snapshot, &suppliers, reducible);
+    let node_terms: std::cell::OnceCell<Vec<Vec<&tamarin_term::lterm::LNTerm>>> =
+        std::cell::OnceCell::new();
 
     // Lazily built dedup index for the less-atom inserts below.
     let mut less_idx: Option<crate::constraint::system::LessIndex> = None;
 
+    // Candidate node positions of the current supplier, ascending.
+    let mut candidates: Vec<usize> = Vec::new();
     for (sup_id, fresh_var) in &suppliers {
-        for (idx, (other_id, _)) in nodes_snapshot.iter().enumerate() {
+        let direct = &direct_occurrences[fresh_var];
+        candidates.clear();
+        match containing_by_fresh
+            .get(fresh_var)
+            .filter(|containing| containing.len() > 1)
+        {
+            // Every node is a candidate when it contains the fresh variable
+            // directly or one of the terms the flood-fill reached.
+            Some(containing) => {
+                let node_terms = node_terms.get_or_init(|| {
+                    nodes_snapshot
+                        .iter()
+                        .map(|(_, rule)| {
+                            rule.premises
+                                .iter()
+                                .chain(rule.actions.iter())
+                                .flat_map(|fact| fact.terms().iter())
+                                .collect()
+                        })
+                        .collect()
+                });
+                candidates.extend((0..nodes_snapshot.len()).filter(|idx| {
+                    direct.binary_search(idx).is_ok()
+                        || containing.iter().any(|term| {
+                            node_terms[*idx].iter().any(|outer| {
+                                crate::tools::subterm_store::elem_not_below_reducible(
+                                    reducible, term, outer,
+                                )
+                            })
+                        })
+                }));
+            }
+            // Otherwise exactly the nodes containing it directly.
+            None => candidates.extend_from_slice(direct),
+        }
+        for idx in &candidates {
+            let other_id = &nodes_snapshot[*idx].0;
             if other_id == sup_id {
                 continue;
             }
-            let direct = node_fresh_vars[idx].contains(fresh_var);
-            let transitive = || {
-                containing_by_fresh
-                    .get(fresh_var)
-                    .is_some_and(|containing| {
-                        containing.len() > 1
-                            && containing.iter().any(|term| {
-                                node_terms[idx].iter().any(|outer| {
-                                    crate::tools::subterm_store::elem_not_below_reducible(
-                                        reducible, term, outer,
-                                    )
-                                })
-                            })
-                    })
-            };
-            if !direct && !transitive() {
-                continue;
-            }
-            if !non_unifiable(sup_id, other_id)? {
+            let rules = rules();
+            if !non_unifiable(
+                rules.get(&NodeKey(*sup_id)).copied(),
+                rules.get(&NodeKey(*other_id)).copied(),
+            )? {
                 continue;
             }
             if less_idx.is_none() {
@@ -1654,24 +1719,51 @@ pub(crate) fn enforce_fresh_ordering_pass(
             new_lesses.push((*sup_id, *other_id));
         }
     }
+    if new_lesses.is_empty() {
+        return Ok(SystemOutcome::Linear);
+    }
 
     // `enhancedLesses`: `last (route i) < j` when the whole route tail is
     // non-unifiable with `j` (csf23-subterms FreshOrderingTest::Order2).
-    let supplier_ids: std::collections::BTreeSet<_> = suppliers.iter().map(|(id, _)| *id).collect();
+    // Every `i` in `new_lesses` is a supplier (a `frI`).
+    // `getRoute` follows nodes with a single linear conclusion.
+    let single_linear_conc: std::collections::BTreeSet<crate::constraint::constraints::NodeId> =
+        nodes_snapshot
+            .iter()
+            .filter(|(_, r)| r.conclusions.len() == 1 && r.conclusions[0].is_linear())
+            .map(|(id, _)| *id)
+            .collect();
+    let edge_map: std::collections::BTreeMap<
+        crate::constraint::constraints::NodeConc,
+        crate::constraint::constraints::NodeId,
+    > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
+    // A route, and the rules of its tail nodes, depend on the supplier only.
+    let mut routes: std::collections::BTreeMap<
+        crate::constraint::constraints::NodeId,
+        (
+            Vec<crate::constraint::constraints::NodeId>,
+            Vec<Option<&crate::rule::RuleACInst>>,
+        ),
+    > = std::collections::BTreeMap::new();
+    let rules = rules();
     for (i, j) in &new_lesses {
-        if !supplier_ids.contains(i) {
-            continue;
-        } // i must be a frI
-        let rs = plain_route(*i, &single_linear_conc, &edge_map);
+        let (rs, tail_rules) = routes.entry(*i).or_insert_with(|| {
+            let rs = plain_route(*i, &single_linear_conc, &edge_map);
+            let tail_rules = rs
+                .iter()
+                .skip(1)
+                .map(|t_id| rules.get(&NodeKey(*t_id)).copied())
+                .collect();
+            (rs, tail_rules)
+        });
         if rs.len() <= 1 {
             continue;
         }
-        // `tail rs` — all nodes after the first.
-        let tail = &rs[1..];
         // Side condition: `all (nonUnifiableNodes j) (tail rs)`.
+        let rule_j = rules.get(&NodeKey(*j)).copied();
         let mut all_non_unifiable = true;
-        for t_id in tail {
-            if !non_unifiable(j, t_id)? {
+        for rule_t in tail_rules.iter() {
+            if !non_unifiable(rule_j, *rule_t)? {
                 all_non_unifiable = false;
                 break;
             }

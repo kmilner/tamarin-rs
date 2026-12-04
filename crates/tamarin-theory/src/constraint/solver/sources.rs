@@ -489,24 +489,19 @@ fn refine_one_source(
     }
     // `removeRedundantCases` runs once over all refined branches. Larger
     // sources compute the comparison keys on several workers.
-    let deduped = if still_distinct {
-        deferred_filtered
-    } else if needs_dedup
-        && deferred_filtered.len() >= LARGE_SOURCE
-        && rayon::current_num_threads() > 1
+    let deduped = if still_distinct
+        || !needs_dedup
+        || deferred_filtered.len() < 2
+        || no_case_is_redundant(&deferred_filtered, |c| &c.1, &stable_vars)
     {
+        deferred_filtered
+    } else if deferred_filtered.len() >= LARGE_SOURCE && rayon::current_num_threads() > 1 {
         let keyed = tamarin_utils::parallel::map_independent(deferred_filtered, move |case| {
             (norm_sys_for_compare(&case.1, &stable_vars), case)
         })?;
         deduplicate_normalized_cases(keyed)
     } else {
-        remove_redundant_cases(
-            sig.enable_bp,
-            sig.enable_mset,
-            &stable_vars,
-            |c| &c.1,
-            deferred_filtered,
-        )
+        remove_redundant_cases_by_normalising(&stable_vars, |c| &c.1, deferred_filtered)
     };
     Ok((Source::eager(src.goal, deduped), changed))
 }
@@ -1718,7 +1713,7 @@ fn rn(rename: &Bindings, v: &tamarin_term::lterm::LVar) -> tamarin_term::lterm::
 /// so this sorts and dedups them after the rename.  `dropNameHintsBound`
 /// then rewrites every equation-store disjunct substitution into its
 /// name-hint-free canonical form.
-fn norm_sys_for_compare(
+pub(super) fn norm_sys_for_compare(
     sys: &crate::constraint::system::System,
     stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
 ) -> crate::constraint::system::System {
@@ -1788,7 +1783,7 @@ fn compare_rules_up_to_new_vars(
 /// formulas, solvedFormulas, lemmas, goals, nextGoalNr, sourceKind,
 /// diffSystem.  `SystemContent` declares its fields in another order, so the
 /// chain below names the HS one field by field.
-fn compare_systems_up_to_new_vars(
+pub(super) fn compare_systems_up_to_new_vars(
     a: &crate::constraint::system::System,
     b: &crate::constraint::system::System,
 ) -> std::cmp::Ordering {
@@ -1941,14 +1936,90 @@ where
     // `sortOn fst` are the identity on it, so skip the normalisation
     // (`norm_sys_for_compare` is pure, so eliding it for len<2 cannot
     // perturb fresh-var numbering, goal order, or stdout).
-    if cases.len() < 2 {
+    if cases.len() < 2 || no_case_is_redundant(&cases, &get_sys, stable_vars) {
         return cases;
     }
+    remove_redundant_cases_by_normalising(stable_vars, get_sys, cases)
+}
+
+/// The deduplication of [`remove_redundant_cases`] without its shortcuts:
+/// normalise every case and keep, in input order, the cases `sortednub_by`
+/// keeps.
+pub(super) fn remove_redundant_cases_by_normalising<T, F>(
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+    get_sys: F,
+    cases: Vec<T>,
+) -> Vec<T>
+where
+    F: Fn(&T) -> &crate::constraint::system::System,
+{
     deduplicate_normalized_cases(
         cases
             .into_iter()
             .map(|case| (norm_sys_for_compare(get_sys(&case), stable_vars), case)),
     )
+}
+
+/// Whether the case fingerprints rule out every duplicate: when they are
+/// pairwise distinct, no two cases compare `Equal` after normalisation, so
+/// `sortednub_by` keeps every case and the input order is restored — the
+/// deduplication returns its input unchanged (see [`case_fingerprint`]).
+///
+/// With the `case-fingerprint-check` feature every call also runs the full
+/// comparison and asserts that it agrees.
+///
+/// [`case_fingerprint`]: super::case_fingerprint
+fn no_case_is_redundant<T, F>(
+    cases: &[T],
+    get_sys: F,
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+) -> bool
+where
+    F: Fn(&T) -> &crate::constraint::system::System,
+{
+    let distinct =
+        super::case_fingerprint::fingerprints_distinct(cases.iter().map(&get_sys), stable_vars);
+    #[cfg(feature = "case-fingerprint-check")]
+    check_case_fingerprints(cases.iter().map(&get_sys).collect(), stable_vars, distinct);
+    distinct
+}
+
+/// The `case-fingerprint-check` audit of [`no_case_is_redundant`]: every pair
+/// of cases that compares `Equal` after normalisation has equal
+/// fingerprints, and when the fingerprints are distinct the full
+/// deduplication keeps every case in input order.
+#[cfg(feature = "case-fingerprint-check")]
+fn check_case_fingerprints(
+    systems: Vec<&crate::constraint::system::System>,
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+    distinct: bool,
+) {
+    use super::case_fingerprint::system_fp;
+    let fingerprints: Vec<u64> = systems.iter().map(|s| system_fp(s, stable_vars)).collect();
+    let normalised: Vec<System> = systems
+        .iter()
+        .map(|s| norm_sys_for_compare(s, stable_vars))
+        .collect();
+    for i in 0..normalised.len() {
+        for j in i + 1..normalised.len() {
+            if compare_systems_up_to_new_vars(&normalised[i], &normalised[j]).is_eq() {
+                assert_eq!(
+                    fingerprints[i], fingerprints[j],
+                    "case fingerprint check: cases {i} and {j} compare Equal after \
+                     normalisation but have different fingerprints"
+                );
+            }
+        }
+    }
+    let n = normalised.len();
+    let survivors = deduplicate_normalized_cases(normalised.into_iter().zip(0..n));
+    if distinct {
+        assert_eq!(
+            survivors,
+            (0..n).collect::<Vec<_>>(),
+            "case fingerprint check: distinct fingerprints but the full path removed a case"
+        );
+    }
 }
 
 fn deduplicate_normalized_cases<T>(cases: impl IntoIterator<Item = (System, T)>) -> Vec<T> {

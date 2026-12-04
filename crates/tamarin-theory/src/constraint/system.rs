@@ -147,8 +147,20 @@ impl ReachingSets {
 /// mutation path; instead a caller running many inserts against a
 /// stable-between-inserts Vec builds one with [`System::build_less_index`]
 /// and passes it by `&mut`.
-pub type LessIndex =
-    tamarin_utils::FastMap<(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar), usize>;
+pub type LessIndex = tamarin_utils::FastMap<LessKey, usize>;
+
+/// A less-atom's `(smaller, larger)` pair as a [`LessIndex`] key.  Equality
+/// is that of the two variables; the hash reads only their indices, which
+/// equal pairs share, so a probe does not hash the variables' names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LessKey(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar);
+
+impl std::hash::Hash for LessKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.idx.hash(state);
+        self.1.idx.hash(state);
+    }
+}
 
 /// Probe index over a goal store, answering `goals.iter().position(|(k, _)|
 /// k == g)` without the linear walk.
@@ -1548,8 +1560,9 @@ impl System {
     /// pairs.  `LVar` is interned, so each key clone is a pointer copy.
     pub fn build_less_index(&self) -> LessIndex {
         let mut idx: LessIndex = tamarin_utils::FastMap::default();
+        idx.reserve(self.less_atoms.len());
         for (i, la) in self.less_atoms.iter().enumerate() {
-            idx.entry((la.smaller, la.larger)).or_insert(i);
+            idx.entry(LessKey(la.smaller, la.larger)).or_insert(i);
         }
         idx
     }
@@ -1572,7 +1585,7 @@ impl System {
     /// the last indexed insert (within `enforce_fresh_ordering_pass` the only
     /// mutators are these calls — Maude unifiability queries are read-only).
     pub fn add_less_indexed(&mut self, l: LessAtom, idx: &mut LessIndex) -> bool {
-        let key = (l.smaller, l.larger);
+        let key = LessKey(l.smaller, l.larger);
         let len = self.less_atoms.len();
         let appended = self.put_less(l, idx.get(&key).copied());
         if appended {
