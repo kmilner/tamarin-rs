@@ -1702,29 +1702,36 @@ struct AppliedTerm {
 /// An [`AppliedTerm`]'s `t == t' || nf' t'` for one [`Restriction`].
 struct Verdict {
     is_nf: bool,
-    /// The `t'` it was obtained on, to check a later hit against.
-    #[cfg(debug_assertions)]
-    t_prime: tamarin_term::lterm::LNTerm,
 }
 
 /// `restrictVFresh tvars subst0` for one term's `tvars`, as its (variable,
-/// image) pairs in domain order, compared and hashed up to a uniform shift
-/// of the indices of the variables in the images.
+/// image) pairs in domain order, compared and hashed up to an
+/// order-preserving renaming of the indices of the variables in the images:
+/// each such index stands for its rank among them.
 ///
-/// Two restrictions equal in this sense give the same `t'`.  The images'
-/// variables are fresh: `freshToFreeAvoidingFast subst tvars`
+/// The images' variables are fresh: `freshToFreeAvoidingFast subst tvars`
 /// ([`tamarin_term::subst_vfresh::SubstVFresh::fresh_to_free_avoiding_vars`])
-/// renames them onto indices that depend on `tvars` and on the image
-/// variables' indices only through their order — a shift that puts the least
-/// of them just above `tvars`, or else the indices `tvars` leaves unused, in
-/// order — keeping their names and sorts.  A uniform shift keeps that order
-/// (and the order of terms, which compares variables by index first, so
-/// every AC argument list stays as it is), so it renames both restrictions'
-/// images to the same terms.
+/// renames them, keeping names and sorts, either by the uniform shift that
+/// puts the least of them just above `tvars`, or, when that shift does not
+/// fit in `u64`, onto the indices `tvars` leaves unused, in order. Two
+/// restrictions equal in this sense, taking the same branch ([`Self::uniform`]),
+/// give `t'` that are the same up to a renaming of the images' variables
+/// that keeps their names, sorts and the order of their indices among
+/// themselves and above every other variable of `t'` (in the second branch
+/// the very same `t'`). Terms order variables by index, then sort, then
+/// name, so such a renaming keeps every AC argument list in order: the two
+/// `t'` have the same shape, and `t == t' || nf' t'` has the same answer on
+/// both. On every backend `nf'` reads a term's variables only through that
+/// order, equality, names and sorts; the proved normalizer on proved-only
+/// receives the term's words, in which variables are numbered by first
+/// occurrence, so it is asked the very same question for both (its own memo
+/// of verdicts by words rests on this, see `ReductionTable::normal`).
 struct Restriction {
     pairs: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
-    /// The least index of a variable in the images, or 0 if they have none.
-    shift: u64,
+    /// The distinct indices of the variables in the images.
+    indices: Indices,
+    /// Whether `t'` renames the images by a uniform shift.
+    uniform: bool,
 }
 
 impl Restriction {
@@ -1733,19 +1740,33 @@ impl Restriction {
         subst: &crate::tools::equation_store::LNSubstVFresh,
         tvars: &[tamarin_term::lterm::LVar],
     ) -> Self {
-        use tamarin_term::lterm::HasFrees;
         let pairs: Vec<_> = tvars
             .iter()
             .filter_map(|v| subst.image_of(v).map(|image| (*v, image.clone())))
             .collect();
-        let mut shift = u64::MAX;
-        for (_, image) in &pairs {
-            image.for_each_free(&mut |v| shift = shift.min(v.idx));
-        }
+        let indices = Indices::of(&pairs);
+        // `IndexRenaming::uniform_bounds` with `fresh_to_free_avoiding_vars`'s
+        // start.
+        let uniform = match indices.bounds() {
+            Some((min, max)) => tvars
+                .iter()
+                .map(|v| v.idx)
+                .max()
+                .map_or(Some(0), |m| m.checked_add(1))
+                .and_then(|start| start.checked_add(max - min))
+                .is_some(),
+            None => true,
+        };
         Restriction {
             pairs,
-            shift: if shift == u64::MAX { 0 } else { shift },
+            indices,
+            uniform,
         }
+    }
+
+    /// The rank of an image variable's index.
+    fn rank(&self, idx: u64) -> u64 {
+        self.indices.rank(idx)
     }
 
     /// `t' = apply (freshToFreeAvoidingFast subst tvars) t`, for the `t`
@@ -1766,15 +1787,15 @@ impl Restriction {
     }
 }
 
-/// Hashes the shape and the (shifted) variable indices only: a part of what
-/// `eq` compares, so equal restrictions hash alike.  Names, sorts and
-/// function symbols are left to `eq`; hashing their bytes cost more than the
-/// rare collision they would avoid.
+/// Hashes the shape and the ranks of the images' variable indices only: a
+/// part of what `eq` compares, so equal restrictions hash alike. Names,
+/// sorts and function symbols are left to `eq`; hashing their bytes cost
+/// more than the rare collision they would avoid.
 impl std::hash::Hash for Restriction {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         fn hash_term<H: std::hash::Hasher>(
             t: &tamarin_term::lterm::LNTerm,
-            shift: u64,
+            r: &Restriction,
             state: &mut H,
         ) {
             use tamarin_term::term::Term;
@@ -1783,21 +1804,22 @@ impl std::hash::Hash for Restriction {
                 Term::Lit(Lit::Con(_)) => state.write_u8(0),
                 Term::Lit(Lit::Var(v)) => {
                     state.write_u8(1);
-                    state.write_u64(v.idx - shift);
+                    state.write_u64(r.rank(v.idx));
                 }
                 Term::App(_, args) => {
                     state.write_u8(2);
                     state.write_usize(args.len());
                     for a in args.iter() {
-                        hash_term(a, shift, state);
+                        hash_term(a, r, state);
                     }
                 }
             }
         }
+        state.write_u8(self.uniform as u8);
         state.write_usize(self.pairs.len());
         for (v, image) in &self.pairs {
             state.write_u64(v.idx);
-            hash_term(image, self.shift, state);
+            hash_term(image, self, state);
         }
     }
 }
@@ -1806,39 +1828,120 @@ impl PartialEq for Restriction {
     fn eq(&self, other: &Self) -> bool {
         fn eq_term(
             a: &tamarin_term::lterm::LNTerm,
-            a_shift: u64,
+            ra: &Restriction,
             b: &tamarin_term::lterm::LNTerm,
-            b_shift: u64,
+            rb: &Restriction,
+            same_indices: bool,
         ) -> bool {
             use tamarin_term::term::Term;
             use tamarin_term::vterm::Lit;
             match (a, b) {
                 (Term::Lit(Lit::Con(x)), Term::Lit(Lit::Con(y))) => x == y,
                 (Term::Lit(Lit::Var(x)), Term::Lit(Lit::Var(y))) => {
-                    x.idx - a_shift == y.idx - b_shift && x.sort == y.sort && x.name == y.name
+                    ra.rank(x.idx) == rb.rank(y.idx) && x.sort == y.sort && x.name == y.name
                 }
                 (Term::App(f, xs), Term::App(g, ys)) => {
                     f == g
                         && xs.len() == ys.len()
-                        && ((a_shift == b_shift && std::sync::Arc::ptr_eq(xs, ys))
+                        && ((same_indices && std::sync::Arc::ptr_eq(xs, ys))
                             || xs
                                 .iter()
                                 .zip(ys.iter())
-                                .all(|(x, y)| eq_term(x, a_shift, y, b_shift)))
+                                .all(|(x, y)| eq_term(x, ra, y, rb, same_indices)))
                 }
                 _ => false,
             }
         }
-        self.pairs.len() == other.pairs.len()
+        let same_indices = self.indices == other.indices;
+        self.uniform == other.uniform
+            && self.indices.count() == other.indices.count()
+            && self.pairs.len() == other.pairs.len()
             && self
                 .pairs
                 .iter()
                 .zip(&other.pairs)
-                .all(|((v, x), (w, y))| v == w && eq_term(x, self.shift, y, other.shift))
+                .all(|((v, x), (w, y))| v == w && eq_term(x, self, y, other, same_indices))
     }
 }
 
 impl Eq for Restriction {}
+
+/// The distinct indices of a [`Restriction`]'s image variables, ascending.
+#[derive(PartialEq)]
+enum Indices {
+    /// `len` consecutive indices from `min` (none when `len` is 0).
+    Run { min: u64, len: u64 },
+    /// Any other set.
+    Listed(Vec<u64>),
+}
+
+impl Indices {
+    fn of(pairs: &[(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)]) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        // Few distinct indices are collected without allocating.
+        const INLINE: usize = 16;
+        let mut inline = [0u64; INLINE];
+        let mut n = 0;
+        let mut spilled: Vec<u64> = Vec::new();
+        for (_, image) in pairs {
+            image.for_each_free(&mut |v| {
+                if n < INLINE {
+                    if !inline[..n].contains(&v.idx) {
+                        inline[n] = v.idx;
+                        n += 1;
+                    }
+                } else {
+                    spilled.push(v.idx);
+                }
+            });
+        }
+        let mut all: Vec<u64>;
+        let distinct: &mut [u64] = if spilled.is_empty() {
+            &mut inline[..n]
+        } else {
+            all = inline.to_vec();
+            all.append(&mut spilled);
+            all.sort_unstable();
+            all.dedup();
+            &mut all
+        };
+        distinct.sort_unstable();
+        match (distinct.first(), distinct.last()) {
+            (None, _) | (_, None) => Indices::Run { min: 0, len: 0 },
+            (Some(&min), Some(&max)) if max - min + 1 == distinct.len() as u64 => Indices::Run {
+                min,
+                len: distinct.len() as u64,
+            },
+            _ => Indices::Listed(distinct.to_vec()),
+        }
+    }
+
+    /// The least and greatest index.
+    fn bounds(&self) -> Option<(u64, u64)> {
+        match self {
+            Indices::Run { len: 0, .. } => None,
+            Indices::Run { min, len } => Some((*min, min + (len - 1))),
+            Indices::Listed(v) => Some((v[0], v[v.len() - 1])),
+        }
+    }
+
+    fn count(&self) -> u64 {
+        match self {
+            Indices::Run { len, .. } => *len,
+            Indices::Listed(v) => v.len() as u64,
+        }
+    }
+
+    /// The rank of one of the indices.
+    fn rank(&self, idx: u64) -> u64 {
+        match self {
+            Indices::Run { min, .. } => idx - min,
+            Indices::Listed(v) => v
+                .binary_search(&idx)
+                .expect("an index of an image variable") as u64,
+        }
+    }
+}
 
 impl AppliedTerms {
     /// Apply `fsubst` to `base`.  A term that comes out as it was under
@@ -1943,9 +2046,20 @@ impl SubstNfChecker {
             let is_nf = match verdicts.get(&restriction) {
                 Some(verdict) => {
                     // The key's claim, checked where assertions run: this
-                    // restriction builds the `t'` the verdict was obtained on.
+                    // restriction's `t'` has the verdict.
                     #[cfg(debug_assertions)]
-                    assert_eq!(restriction.t_prime(t, tvars), verdict.t_prime);
+                    {
+                        let t_prime = restriction.t_prime(t, tvars);
+                        assert_eq!(
+                            t_prime == *t
+                                || tamarin_term::norm::is_normal_on_backend(
+                                    &sig,
+                                    &self.algebra,
+                                    &t_prime
+                                )?,
+                            verdict.is_nf
+                        );
+                    }
                     verdict.is_nf
                 }
                 None => {
@@ -1964,14 +2078,7 @@ impl SubstNfChecker {
                     // representations but both in NF.
                     let is_nf = t_prime == *t
                         || tamarin_term::norm::is_normal_on_backend(&sig, &self.algebra, &t_prime)?;
-                    verdicts.insert(
-                        restriction,
-                        Verdict {
-                            is_nf,
-                            #[cfg(debug_assertions)]
-                            t_prime,
-                        },
-                    );
+                    verdicts.insert(restriction, Verdict { is_nf });
                     is_nf
                 }
             };
