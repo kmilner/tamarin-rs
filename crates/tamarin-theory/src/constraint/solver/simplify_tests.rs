@@ -2341,3 +2341,70 @@ fn fresh_var_occurrences_equal_the_walk_over_the_set() {
         assert_eq!(got, want);
     }
 }
+
+/// `NodeRules` answers what a linear search for an id's first rule answers,
+/// by position and by id (including ids no node has), over pseudo-random
+/// node lists: strictly ascending ones, which take the positional path, and
+/// shuffled ones with repeated ids, which take the map.
+#[test]
+fn node_rules_are_each_ids_first_rule() {
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let rule = |k: usize| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(names[k % names.len()]),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: vec![],
+            }),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let mut state: u64 = 0x3c6e_f372_fe94_f82b;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut ascending, mut other) = (0, 0);
+    for _ in 0..500 {
+        let mut nodes: Vec<(
+            crate::constraint::constraints::NodeId,
+            crate::rule::RuleACInst,
+        )> = (0..rand(8))
+            .map(|k| (LVar::new("i", LSort::Node, rand(6) as u64), rule(k)))
+            .collect();
+        if rand(2) == 0 {
+            nodes.sort_by_key(|(id, _)| *id);
+            nodes.dedup_by_key(|(id, _)| *id);
+        }
+        let first = |id: &crate::constraint::constraints::NodeId| {
+            nodes
+                .iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, rule)| (rule, crate::rule::unifiability_key(rule)))
+        };
+        let rules = NodeRules::new(&nodes);
+        if rules.ascending {
+            ascending += 1;
+        } else {
+            other += 1;
+        }
+        for (at, (id, _)) in nodes.iter().enumerate() {
+            let (rule, key) = rules.at(at);
+            let (want, want_key) = first(id).unwrap();
+            assert!(std::ptr::eq(rule, want) && key == want_key);
+        }
+        for idx in 0..7 {
+            let id = LVar::new("i", LSort::Node, idx);
+            let got = rules.of(&id).map(|(rule, key)| (rule as *const _, key));
+            let want = first(&id).map(|(rule, key)| (rule as *const _, key));
+            assert_eq!(got, want);
+        }
+    }
+    assert!(ascending > 0 && other > 0, "{ascending} {other}");
+}

@@ -1766,6 +1766,82 @@ type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, KeyedRule<'a>>;
 /// A rule with its [`crate::rule::unifiability_key`].
 type KeyedRule<'a> = (&'a crate::rule::RuleACInst, u64);
 
+/// HS's `M.lookup v sNodes` for the fresh-ordering pass, by node position
+/// and by node id: the first rule of each id, with its
+/// [`crate::rule::unifiability_key`], built on first use. With strictly
+/// ascending ids (no id repeats) a position's rule is its own and an id is
+/// found by binary search; otherwise both go through a map from id to its
+/// first rule.
+struct NodeRules<'a> {
+    nodes: &'a [(
+        crate::constraint::constraints::NodeId,
+        crate::rule::RuleACInst,
+    )],
+    ascending: bool,
+    by_id: std::cell::OnceCell<NodeIdRules<'a>>,
+    by_position: std::cell::OnceCell<Vec<KeyedRule<'a>>>,
+}
+
+impl<'a> NodeRules<'a> {
+    fn new(
+        nodes: &'a [(
+            crate::constraint::constraints::NodeId,
+            crate::rule::RuleACInst,
+        )],
+    ) -> Self {
+        NodeRules {
+            nodes,
+            ascending: nodes.windows(2).all(|w| w[0].0 < w[1].0),
+            by_id: std::cell::OnceCell::new(),
+            by_position: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Each id's first rule.
+    fn by_id(&self) -> &NodeIdRules<'a> {
+        self.by_id.get_or_init(|| {
+            let mut rules = NodeIdRules::default();
+            rules.reserve(self.nodes.len());
+            for (id, rule) in self.nodes {
+                rules
+                    .entry(NodeKey(*id))
+                    .or_insert_with(|| (rule, crate::rule::unifiability_key(rule)));
+            }
+            rules
+        })
+    }
+
+    /// The first rule of the id of the node at position `at`.
+    fn at(&self, at: usize) -> KeyedRule<'a> {
+        self.by_position.get_or_init(|| {
+            if self.ascending {
+                self.nodes
+                    .iter()
+                    .map(|(_, rule)| (rule, crate::rule::unifiability_key(rule)))
+                    .collect()
+            } else {
+                let rules = self.by_id();
+                self.nodes
+                    .iter()
+                    .map(|(id, _)| rules[&NodeKey(*id)])
+                    .collect()
+            }
+        })[at]
+    }
+
+    /// The first rule of `id`, if a node has it.
+    fn of(&self, id: &crate::constraint::constraints::NodeId) -> Option<KeyedRule<'a>> {
+        if self.ascending {
+            self.nodes
+                .binary_search_by(|(other, _)| other.cmp(id))
+                .ok()
+                .map(|at| self.at(at))
+        } else {
+            self.by_id().get(&NodeKey(*id)).copied()
+        }
+    }
+}
+
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
 /// actions contain `~x` (directly or through positive subterms) outside a
@@ -1781,7 +1857,9 @@ pub(crate) fn enforce_fresh_ordering_pass(
 
     // `getFreshVars`: `(i, ~x)` for every premise `Fr(~x)` of node `i`.
     let mut suppliers: Vec<(crate::constraint::constraints::NodeId, LVar)> = Vec::new();
-    for (id, rule) in red.sys.nodes.iter() {
+    // The node position of each supplier.
+    let mut supplier_at: Vec<usize> = Vec::new();
+    for (at, (id, rule)) in red.sys.nodes.iter().enumerate() {
         for prem in &rule.premises {
             if !matches!(prem.tag, FactTag::Fresh) {
                 continue;
@@ -1790,6 +1868,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
                 && v.sort == tamarin_term::lterm::LSort::Fresh
             {
                 suppliers.push((*id, *v));
+                supplier_at.push(at);
             }
         }
     }
@@ -1801,19 +1880,9 @@ pub(crate) fn enforce_fresh_ordering_pass(
     // below cannot disturb it.
     let nodes_snapshot = red.sys.nodes.clone();
     // Built on the first unifiability query: most runs find no candidate.
-    let node_rules = std::cell::OnceCell::new();
-    let rules = || {
-        node_rules.get_or_init(|| {
-            let mut rules = NodeIdRules::default();
-            rules.reserve(nodes_snapshot.len());
-            for (id, rule) in nodes_snapshot.iter() {
-                rules
-                    .entry(NodeKey(*id))
-                    .or_insert_with(|| (rule, crate::rule::unifiability_key(rule)));
-            }
-            rules
-        })
-    };
+    let node_rules = NodeRules::new(&nodes_snapshot);
+    let rule_at = |at: usize| node_rules.at(at);
+    let rule_of = |id: &crate::constraint::constraints::NodeId| node_rules.of(id);
     let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
     // pass rather than reading as "unifiable". Rules whose unifiability keys
@@ -1825,9 +1894,13 @@ pub(crate) fn enforce_fresh_ordering_pass(
             .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error)),
     };
 
+    // `(i, j)` with the index of `i` among the suppliers and the node
+    // position of `j`.
     let mut new_lesses: Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
+        usize,
+        usize,
     )> = Vec::new();
 
     // Containment is `elemNotBelowReducible`, through the `floodFill` of the
@@ -1873,7 +1946,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
 
     // Candidate node positions of the current supplier, ascending.
     let mut candidates: Vec<usize> = Vec::new();
-    for (sup_id, fresh_var) in &suppliers {
+    for (supplier, (sup_id, fresh_var)) in suppliers.iter().enumerate() {
         let direct = &direct_occurrences[fresh_var];
         candidates.clear();
         match containing_by_fresh
@@ -1909,16 +1982,15 @@ pub(crate) fn enforce_fresh_ordering_pass(
             // Otherwise exactly the nodes containing it directly.
             None => candidates.extend_from_slice(direct),
         }
+        // Looked up on the first candidate that is another node.
+        let mut sup_rule = None;
         for idx in &candidates {
             let other_id = &nodes_snapshot[*idx].0;
             if other_id == sup_id {
                 continue;
             }
-            let rules = rules();
-            if !non_unifiable(
-                rules.get(&NodeKey(*sup_id)).copied(),
-                rules.get(&NodeKey(*other_id)).copied(),
-            )? {
+            let sup_rule = *sup_rule.get_or_insert_with(|| rule_at(supplier_at[supplier]));
+            if !non_unifiable(Some(sup_rule), Some(rule_at(*idx)))? {
                 continue;
             }
             if less_idx.is_none() {
@@ -1930,7 +2002,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
             ) {
                 red.changed = ChangeIndicator::Changed;
             }
-            new_lesses.push((*sup_id, *other_id));
+            new_lesses.push((*sup_id, *other_id, supplier, *idx));
         }
     }
     if new_lesses.is_empty() {
@@ -1952,29 +2024,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
         crate::constraint::constraints::NodeId,
     > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
     // A route, and the rules of its tail nodes, depend on the supplier only.
-    let mut routes: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeId,
-        (
-            Vec<crate::constraint::constraints::NodeId>,
-            Vec<Option<KeyedRule<'_>>>,
-        ),
-    > = std::collections::BTreeMap::new();
-    let rules = rules();
-    for (i, j) in &new_lesses {
-        let (rs, tail_rules) = routes.entry(*i).or_insert_with(|| {
+    type Route<'r> = (
+        Vec<crate::constraint::constraints::NodeId>,
+        Vec<Option<KeyedRule<'r>>>,
+    );
+    let mut routes: Vec<Option<Route<'_>>> = vec![None; suppliers.len()];
+    for (i, j, supplier, j_at) in &new_lesses {
+        let (rs, tail_rules) = routes[*supplier].get_or_insert_with(|| {
             let rs = plain_route(*i, &single_linear_conc, &edge_map);
-            let tail_rules = rs
-                .iter()
-                .skip(1)
-                .map(|t_id| rules.get(&NodeKey(*t_id)).copied())
-                .collect();
+            let tail_rules = rs.iter().skip(1).map(rule_of).collect();
             (rs, tail_rules)
         });
         if rs.len() <= 1 {
             continue;
         }
         // Side condition: `all (nonUnifiableNodes j) (tail rs)`.
-        let rule_j = rules.get(&NodeKey(*j)).copied();
+        let rule_j = Some(rule_at(*j_at));
         let mut all_non_unifiable = true;
         for rule_t in tail_rules.iter() {
             if !non_unifiable(rule_j, *rule_t)? {
