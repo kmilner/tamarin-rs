@@ -1036,6 +1036,28 @@ impl EqsKey {
         }
     }
 
+    /// [`Self::hash_of`] of the equations `lhs[i] =? rhs[i]` with every
+    /// variable index of `rhs` moved by `shift`, unswapped.
+    fn hash_of_shifted(lhs: &[LNTerm], rhs: &[&LNTerm], shift: i128) -> u64 {
+        let mut hash = TermHash::default();
+        hash.add(lhs.len() as u64);
+        for (l, r) in lhs.iter().zip(rhs) {
+            hash.term(l);
+            hash.term_shifted(r, shift);
+        }
+        hash.0
+    }
+
+    /// [`Self::is`] of the equations of [`Self::hash_of_shifted`], unswapped.
+    fn is_shifted(&self, lhs: &[LNTerm], rhs: &[&LNTerm], shift: i128) -> bool {
+        self.eqs.len() == lhs.len()
+            && self
+                .eqs
+                .iter()
+                .zip(lhs.iter().zip(rhs))
+                .all(|((kl, kr), (l, r))| kl == l && eq_shifted(kr, r, shift))
+    }
+
     /// Whether this is the key of `eqs` (sides swapped where `swapped`).
     fn is(&self, eqs: &[Equal<LNTerm>], swapped: bool) -> bool {
         self.eqs.len() == eqs.len()
@@ -1158,12 +1180,18 @@ impl TermHash {
     }
 
     fn term(&mut self, t: &LNTerm) {
+        self.term_shifted(t, 0);
+    }
+
+    /// [`Self::term`] of `t` with every variable index moved by `shift`
+    /// (which keeps every index within `u64`), without building that term.
+    fn term_shifted(&mut self, t: &LNTerm, shift: i128) {
         use crate::function_symbols::{AcSym, FunSym};
         use crate::term::Term;
         use crate::vterm::Lit;
         match t {
             Term::Lit(Lit::Var(v)) => {
-                self.add(v.idx);
+                self.add(shifted_index(v.idx, shift));
                 self.add(v.sort as u64);
                 self.bytes(v.name.as_bytes());
             }
@@ -1203,10 +1231,40 @@ impl TermHash {
                 }
                 self.add(args.len() as u64);
                 for a in args.iter() {
-                    self.term(a);
+                    self.term_shifted(a, shift);
                 }
             }
         }
+    }
+}
+
+/// `index` moved by `shift`, which the caller keeps within `u64`.
+#[inline]
+fn shifted_index(index: u64, shift: i128) -> u64 {
+    (i128::from(index) + shift) as u64
+}
+
+/// Whether `t` is `u` with every variable index moved by `shift`.
+fn eq_shifted(t: &LNTerm, u: &LNTerm, shift: i128) -> bool {
+    use crate::term::Term;
+    use crate::vterm::Lit;
+    match (t, u) {
+        (Term::Lit(Lit::Var(x)), Term::Lit(Lit::Var(y))) => {
+            x.idx == shifted_index(y.idx, shift)
+                && x.sort == y.sort
+                && (std::ptr::eq(x.name, y.name) || x.name == y.name)
+        }
+        (Term::Lit(Lit::Con(x)), Term::Lit(Lit::Con(y))) => x == y,
+        (Term::App(f, xs), Term::App(g, ys)) => {
+            f == g
+                && xs.len() == ys.len()
+                && ((shift == 0 && Arc::ptr_eq(xs, ys))
+                    || xs
+                        .iter()
+                        .zip(ys.iter())
+                        .all(|(x, y)| eq_shifted(x, y, shift)))
+        }
+        _ => false,
     }
 }
 
@@ -2967,19 +3025,11 @@ impl AlgebraSession {
         let hash = (self.backend == AlgebraBackend::Native)
             .then(|| hash.unwrap_or_else(|| EqsKey::hash_of(eqs, false)));
         #[cfg(feature = "lean-unification")]
-        if let Some(hash) = hash {
-            cancellation::check()?;
-            let memo = self.caches.proved_unify.lock().unwrap();
-            if let Some((answers, origin)) = memo.answers.get(hash, |k| k.is(eqs, false)).cloned() {
-                drop(memo);
-                self.caches.provenance.record_cached(Asked::Unify, origin);
-                LAST_UNIFY_ORIGIN.set(match origin {
-                    Origin::NativeRust => TRACE_NATIVE_CACHED,
-                    _ => 0,
-                });
-                trace_unifiers(eqs, &answers);
-                return Ok(answers);
-            }
+        if let Some(hash) = hash
+            && let Some(answers) = self.native_unify_memo(hash, |k| k.is(eqs, false))?
+        {
+            trace_unifiers(eqs, &answers);
+            return Ok(answers);
         }
         UNIFY_TRACE.set(0);
         let answers = self.unify_with_maude(eqs)?;
@@ -3011,6 +3061,87 @@ impl AlgebraSession {
             memo.insert(EqsKey::with_hash(hash, eqs, false), &answers, origin);
         }
         Ok(answers)
+    }
+
+    /// Native's answer to a unification request from its memo of answers,
+    /// whose key has hash `hash` and is accepted by `is`, as the request is
+    /// answered there: cancelled first, and a hit counted as cached.
+    #[cfg(feature = "lean-unification")]
+    fn native_unify_memo(
+        &self,
+        hash: u64,
+        is: impl Fn(&EqsKey) -> bool,
+    ) -> Result<Option<crate::lean_unification::Substitutions>, AlgebraError> {
+        cancellation::check()?;
+        let memo = self.caches.proved_unify.lock().unwrap();
+        let Some((answers, origin)) = memo.answers.get(hash, is).cloned() else {
+            return Ok(None);
+        };
+        drop(memo);
+        self.caches.provenance.record_cached(Asked::Unify, origin);
+        LAST_UNIFY_ORIGIN.set(match origin {
+            Origin::NativeRust => TRACE_NATIVE_CACHED,
+            _ => 0,
+        });
+        Ok(Some(answers))
+    }
+
+    /// [`Self::unify`] of the equations `lhs[i] =? rhs[i]` with every
+    /// variable index of `rhs` moved by `shift`, which `build` builds (and
+    /// which keeps every index within `u64`): the equation store renames a
+    /// disjunct's range by such a shift before it unifies it again
+    /// (`apply_eq_store`). Native and proved-only look their memo of
+    /// answers up by the equations as they stand here, hashing and comparing
+    /// the moved indices in place, so a request they answered before is
+    /// answered without building it, with the same checks and the same
+    /// count. Otherwise the request is built and sent as [`Self::unify`]
+    /// sends it.
+    pub fn unify_shifted(
+        &self,
+        lhs: &[LNTerm],
+        rhs: &[&LNTerm],
+        shift: i128,
+        build: impl FnOnce() -> Vec<Equal<LNTerm>>,
+    ) -> Result<Vec<Vec<(crate::lterm::LVar, LNTerm)>>, AlgebraError> {
+        #[cfg(feature = "lean-unification")]
+        if matches!(
+            self.backend,
+            AlgebraBackend::Native | AlgebraBackend::ProvedOnly
+        ) {
+            let hash = EqsKey::hash_of_shifted(lhs, rhs, shift);
+            let is = |k: &EqsKey| k.is_shifted(lhs, rhs, shift);
+            let hit = if self.backend == AlgebraBackend::ProvedOnly {
+                self.proved_unify_memo(hash, is)?
+            } else {
+                self.native_unify_memo(hash, is)?
+            };
+            if let Some(answers) = hit {
+                // The shifted key's claim, checked where assertions run: the
+                // built request has this hash and this answer in the memo.
+                #[cfg(debug_assertions)]
+                {
+                    let eqs = build();
+                    assert_eq!(hash, EqsKey::hash_of(&eqs, false));
+                    let kept = (self.caches.proved_unify.lock().unwrap())
+                        .answers
+                        .get(hash, |k| k.is(&eqs, false))
+                        .map(|(answers, _)| answers.clone());
+                    assert_eq!(kept.as_ref(), Some(&answers));
+                    trace_unifiers(&eqs, &answers);
+                }
+                #[cfg(not(debug_assertions))]
+                if tamarin_utils::env_gate!("TAM_DBG_UNIFY") {
+                    trace_unifiers(&build(), &answers);
+                }
+                return Ok(answers);
+            }
+            let eqs = build();
+            debug_assert_eq!(hash, EqsKey::hash_of(&eqs, false));
+            return self.unify_hashed(&eqs, Some(hash));
+        }
+        #[cfg(not(feature = "lean-unification"))]
+        let _ = (lhs, rhs, shift);
+        self.unify_hashed(&build(), None)
     }
 
     /// Proved-only's answer to the equation store's unification request
@@ -3359,16 +3490,8 @@ impl AlgebraSession {
         eqs: &[Equal<LNTerm>],
         hash: Option<u64>,
     ) -> Result<crate::lean_unification::Substitutions, AlgebraError> {
-        self.check_backend_status()?;
-        cancellation::check()?;
         let hash = hash.unwrap_or_else(|| EqsKey::hash_of(eqs, false));
-        let hit = (self.caches.proved_unify.lock().unwrap())
-            .answers
-            .get(hash, |k| k.is(eqs, false))
-            .cloned();
-        let provenance = &self.caches.provenance;
-        if let Some((answers, origin)) = hit {
-            provenance.record_cached(Asked::Unify, origin);
+        if let Some(answers) = self.proved_unify_memo(hash, |k| k.is(eqs, false))? {
             return Ok(answers);
         }
         let (answers, origin) = self.proved_family(eqs, !self.reference.unify)?;
@@ -3380,6 +3503,29 @@ impl AlgebraSession {
             );
         }
         Ok(answers)
+    }
+
+    /// Proved-only's answer to a unification request from its memo of
+    /// answers, whose key has hash `hash` and is accepted by `is`, as
+    /// [`Self::proved_unify`] answers it there: after the backend status and
+    /// cancellation checks, a hit counted as cached.
+    #[cfg(feature = "lean-unification")]
+    fn proved_unify_memo(
+        &self,
+        hash: u64,
+        is: impl Fn(&EqsKey) -> bool,
+    ) -> Result<Option<crate::lean_unification::Substitutions>, AlgebraError> {
+        self.check_backend_status()?;
+        cancellation::check()?;
+        let hit = (self.caches.proved_unify.lock().unwrap())
+            .answers
+            .get(hash, is)
+            .cloned();
+        let Some((answers, origin)) = hit else {
+            return Ok(None);
+        };
+        self.caches.provenance.record_cached(Asked::Unify, origin);
+        Ok(Some(answers))
     }
 
     /// The answer of [`Self::proved_unify`] on a miss of its memo of

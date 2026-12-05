@@ -824,19 +824,44 @@ impl EquationStore {
                 // `renameAvoiding (map snd slist) (domVFresh s ++ varsRange
                 // newsubst)`: one uniform shift of the whole range list.
                 let avoid_max = s.dom().map(|v| v.idx).fold(*range_max, u64::max);
-                let mut fresh =
-                    tamarin_utils::fresh::FastFreshState::seeded(after_index(avoid_max));
-                let ran =
-                    tamarin_term::lterm::rename(s.range().cloned().collect::<Vec<_>>(), &mut fresh);
-                let eqs: Vec<Equal<LNTerm>> = s
+                let start = after_index(avoid_max);
+                let lhs: Vec<LNTerm> = s
                     .dom()
-                    .zip(ran)
-                    .map(|(lv, t)| Equal {
-                        lhs: apply_vterm(&new_subst, var_term(*lv)),
-                        rhs: t,
-                    })
+                    .map(|lv| apply_vterm(&new_subst, var_term(*lv)))
                     .collect();
-                let unifiers = algebra.unify(&eqs).map_err(AddEqsError::from)?;
+                let build = || -> Vec<Equal<LNTerm>> {
+                    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(start);
+                    let ran = tamarin_term::lterm::rename(
+                        s.range().cloned().collect::<Vec<_>>(),
+                        &mut fresh,
+                    );
+                    lhs.iter()
+                        .cloned()
+                        .zip(ran)
+                        .map(|(lhs, rhs)| Equal { lhs, rhs })
+                        .collect()
+                };
+                // `rename` moves every variable index of the range by the one
+                // shift that takes the least of them to `start`, so the
+                // session can look the request up without it being built.
+                let rhs: Vec<&LNTerm> = s.range().collect();
+                let mut bounds: Option<(u64, u64)> = None;
+                for t in &rhs {
+                    t.for_each_free(&mut |v| {
+                        bounds = Some(
+                            bounds
+                                .map_or((v.idx, v.idx), |(lo, hi)| (lo.min(v.idx), hi.max(v.idx))),
+                        );
+                    });
+                }
+                let unifiers = match bounds {
+                    None => algebra.unify_shifted(&lhs, &rhs, 0, build),
+                    Some((min, max)) if start.checked_add(max - min).is_some() => algebra
+                        .unify_shifted(&lhs, &rhs, i128::from(start) - i128::from(min), build),
+                    // A shift beyond the index range: `rename` reports it.
+                    Some(_) => algebra.unify(&build()),
+                }
+                .map_err(AddEqsError::from)?;
                 // `restrictVFresh (varsRange newsubst ++ domVFresh s)`, with
                 // `domVFresh s` looked up in `s` itself. The range terms are
                 // kept as Maude returns them, unnormalised.
