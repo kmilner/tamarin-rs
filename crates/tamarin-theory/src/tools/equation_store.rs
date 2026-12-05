@@ -68,7 +68,76 @@ fn without_key(s: &LNSubstVFresh, v: &LVar) -> Vec<(LVar, LNTerm)> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EqDisj {
     pub split_id: SplitId,
-    pub substs: Vec<LNSubstVFresh>,
+    pub substs: DisjSubsts,
+}
+
+/// The substitutions of one disjunction, shared by the copies of a store
+/// until one of them changes them. Reading derefs to the `Vec`; writing
+/// through `DerefMut` first copies a shared one (`Arc::make_mut`), so a copy
+/// of a store costs a reference count per disjunction rather than a copy of
+/// every substitution, and a changed disjunction is copied only once.
+/// Equality, order and `Debug` are the `Vec`'s.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DisjSubsts(std::sync::Arc<Vec<LNSubstVFresh>>);
+
+impl DisjSubsts {
+    /// The substitutions, copied only if shared.
+    pub fn into_vec(self) -> Vec<LNSubstVFresh> {
+        std::sync::Arc::unwrap_or_clone(self.0)
+    }
+
+    /// Whether the substitutions are strictly ascending: sorted and without
+    /// repeats, as HS's `Set` keeps them.
+    pub fn is_set_ordered(&self) -> bool {
+        self.0.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+impl From<Vec<LNSubstVFresh>> for DisjSubsts {
+    fn from(substs: Vec<LNSubstVFresh>) -> Self {
+        DisjSubsts(std::sync::Arc::new(substs))
+    }
+}
+
+impl std::ops::Deref for DisjSubsts {
+    type Target = Vec<LNSubstVFresh>;
+    fn deref(&self) -> &Vec<LNSubstVFresh> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for DisjSubsts {
+    fn deref_mut(&mut self) -> &mut Vec<LNSubstVFresh> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a DisjSubsts {
+    type Item = &'a LNSubstVFresh;
+    type IntoIter = std::slice::Iter<'a, LNSubstVFresh>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut DisjSubsts {
+    type Item = &'a mut LNSubstVFresh;
+    type IntoIter = std::slice::IterMut<'a, LNSubstVFresh>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl std::fmt::Debug for DisjSubsts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq<Vec<LNSubstVFresh>> for DisjSubsts {
+    fn eq(&self, other: &Vec<LNSubstVFresh>) -> bool {
+        *self.0 == *other
+    }
 }
 
 /// One element of HS's `_eqsConj :: Conj (SplitId, S.Set LNSubstVFresh)`
@@ -94,14 +163,14 @@ impl HasFrees for EqDisj {
     }
 
     fn map_free_with(self, f: &mut dyn FnMut(LVar) -> LVar, monotone: bool) -> Self {
-        let mut substs = self.substs.map_free_with(f, monotone);
+        let mut substs = self.substs.into_vec().map_free_with(f, monotone);
         if !monotone {
             substs.sort();
             substs.dedup();
         }
         EqDisj {
             split_id: self.split_id,
-            substs,
+            substs: substs.into(),
         }
     }
 }
@@ -175,7 +244,7 @@ impl EquationStore {
     pub fn false_conj() -> Vec<EqDisj> {
         vec![EqDisj {
             split_id: SplitId(-1),
-            substs: Vec::new(),
+            substs: DisjSubsts::default(),
         }]
     }
 
@@ -187,12 +256,15 @@ impl EquationStore {
 
     /// Add a new disjunction to the front of the conjunction. Returns
     /// the resulting store and the new split id.
-    pub fn add_disj(&mut self, substs: Vec<LNSubstVFresh>) -> SplitId {
+    pub fn add_disj(&mut self, substs: impl Into<DisjSubsts>) -> SplitId {
         let id = self.next_split;
-        // HS stores the disjunction as a `Set`: sort and deduplicate.
-        let mut substs = substs;
-        substs.sort();
-        substs.dedup();
+        // HS stores the disjunction as a `Set`: sort and deduplicate (a
+        // no-op on a strictly ascending one, which stays shared).
+        let mut substs = substs.into();
+        if !substs.is_set_ordered() {
+            substs.sort();
+            substs.dedup();
+        }
         self.conj.insert(
             0,
             EqDisj {
@@ -258,7 +330,7 @@ impl EquationStore {
         for disj in self.conj.iter_mut().filter(|d| d.split_id == split_id) {
             // HS walks `S.toList substs` (sorted) and rebuilds via
             // `S.fromList`; mirror with an explicit sort on both ends.
-            let mut substs: Vec<LNSubstVFresh> = std::mem::take(&mut disj.substs);
+            let mut substs: Vec<LNSubstVFresh> = std::mem::take(&mut disj.substs).into_vec();
             substs.sort();
             substs.dedup();
             // The result is a function of `v1`, `v2`, the sorted substitutions
@@ -269,7 +341,7 @@ impl EquationStore {
                 algebra
                     .check_backend_status()
                     .map_err(remove_permutations_error)?;
-                disj.substs = kept;
+                disj.substs = kept.into();
                 continue;
             }
             // Everything `isPerm` derives from one substitution alone is
@@ -291,7 +363,7 @@ impl EquationStore {
             kept.sort();
             kept.dedup();
             algebra.remember_permutations(key, kept.clone());
-            disj.substs = kept;
+            disj.substs = kept.into();
         }
         Ok(self)
     }
@@ -392,7 +464,8 @@ impl EquationStore {
             }
             _ => {
                 self.apply_eq_store(algebra, &subst)?;
-                let substs = unifiers.into_iter().map(LNSubstVFresh::from_list).collect();
+                let substs: Vec<LNSubstVFresh> =
+                    unifiers.into_iter().map(LNSubstVFresh::from_list).collect();
                 Ok(Some(self.add_disj(substs)))
             }
         }
@@ -485,8 +558,11 @@ impl EquationStore {
     /// duplicates.
     pub fn sort_disj_substs(&mut self) {
         for d in self.conj.iter_mut() {
-            d.substs.sort();
-            d.substs.dedup();
+            // A strictly ascending disjunction is left alone (and unshared).
+            if !d.substs.is_set_ordered() {
+                d.substs.sort();
+                d.substs.dedup();
+            }
         }
     }
 
@@ -512,6 +588,14 @@ impl EquationStore {
     pub fn simp_remove_renamings(&mut self) -> bool {
         let mut changed = false;
         for d in self.conj.iter_mut() {
+            // A disjunction without a renaming is left alone (and unshared).
+            if !d
+                .substs
+                .iter()
+                .any(|s| s.dom().any(|v| s.is_renamed_var(v)))
+            {
+                continue;
+            }
             for s in d.substs.iter_mut() {
                 // `remove_renamings` drops exactly the entries `v` for which
                 // `is_renamed_var(v)` holds, so the domain count changes iff at
@@ -579,7 +663,7 @@ impl EquationStore {
             // 1 only if `d.substs` was already `[empty]`), so an unchanged
             // length means an unchanged disj.
             if seen.len() != d.substs.len() {
-                d.substs = seen.into_iter().cloned().collect();
+                d.substs = seen.into_iter().cloned().collect::<Vec<_>>().into();
                 changed = true;
             }
         }
@@ -650,7 +734,7 @@ impl EquationStore {
                 continue;
             };
             match replacement {
-                Some(substs) => self.conj[idx].substs = substs,
+                Some(substs) => self.conj[idx].substs = substs.into(),
                 None => {
                     self.conj.remove(idx);
                 }
@@ -675,7 +759,7 @@ impl EquationStore {
         let store = store.simp(algebra, fresh, is_contr)?;
         let EquationStore { subst, conj, .. } = store;
         Ok(match <[EqDisj; 1]>::try_from(conj) {
-            Ok([d]) => (subst, Some(d.substs)),
+            Ok([d]) => (subst, Some(d.substs.into_vec())),
             Err(conj) if conj.is_empty() => (subst, None),
             Err(conj) => panic!(
                 "simplifyDisjunction: imposible, unexpected conjunction `{:?}'",
@@ -769,7 +853,7 @@ impl EquationStore {
             new_substs.dedup();
             new_conj.push(EqDisj {
                 split_id: d.split_id,
-                substs: new_substs,
+                substs: new_substs.into(),
             });
         }
         self.conj = new_conj;

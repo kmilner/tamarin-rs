@@ -1108,6 +1108,42 @@ pub fn unifiable_ln_facts(
     unifiable_fact_eqs(algebra, fact_term_eqs([(f1, f2)]))
 }
 
+/// A summary of the fields [`unifiable_rule_ac_insts`] compares before it
+/// asks the algebra: the kind and name of the rule info and the numbers of
+/// premises and conclusions. It reads nothing else and is the same for equal
+/// fields, so two rules with different keys differ in their infos or fact
+/// counts, and [`unifiable_rule_ac_insts`] answers `false` for them without a
+/// unification problem. Equal keys say nothing.
+pub fn unifiability_key(rule: &RuleACInst) -> u64 {
+    /// The length of a name and its last seven bytes.
+    fn name_bits(name: &[u8]) -> u64 {
+        let tail = name[name.len().saturating_sub(7)..]
+            .iter()
+            .fold(0, |bits, byte| (bits << 8) | u64::from(*byte));
+        ((name.len() as u64) << 56) ^ tail
+    }
+    let (kind, name) = match &rule.info {
+        RuleInfo::Proto(info) => match info.name {
+            ProtoRuleName::Fresh => (0, 0),
+            ProtoRuleName::Stand(name) => (1, name_bits(name.as_bytes())),
+        },
+        RuleInfo::Intr(info) => match info {
+            IntrRuleACInfo::ConstrRule { name, .. } => (2, name_bits(name)),
+            IntrRuleACInfo::DestrRule { name, .. } => (3, name_bits(name)),
+            IntrRuleACInfo::Coerce => (4, 0),
+            IntrRuleACInfo::IRecv => (5, 0),
+            IntrRuleACInfo::ISend => (6, 0),
+            IntrRuleACInfo::PubConstr => (7, 0),
+            IntrRuleACInfo::NatConstr => (8, 0),
+            IntrRuleACInfo::FreshConstr => (9, 0),
+            IntrRuleACInfo::IEquality => (10, 0),
+        },
+    };
+    const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
+    let counts = ((rule.premises.len() as u64) << 32) ^ rule.conclusions.len() as u64;
+    ((kind as u64).wrapping_mul(MIX) ^ name).wrapping_mul(MIX) ^ counts
+}
+
 /// HS `unifiableRuleACInsts` / `unifyRuleACInstEqs` (Theory/Model/Rule.hs),
 /// through the memoised `maude.unifiable`.
 pub fn unifiable_rule_ac_insts(

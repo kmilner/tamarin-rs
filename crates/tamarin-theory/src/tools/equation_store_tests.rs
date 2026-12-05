@@ -201,7 +201,7 @@ fn perform_split_cases_follow_ordered_substs() {
     // Pushed verbatim: `add_disj` would apply the raw `Ord` sort itself.
     store.conj.push(EqDisj {
         split_id: SplitId(0),
-        substs: substs.clone(),
+        substs: substs.clone().into(),
     });
     store.next_split = SplitId(1);
     let cases: Vec<LNSubstVFresh> = store
@@ -986,7 +986,7 @@ fn hf_shifted<T: HasFrees>(t: T) -> T {
 fn hf_disj() -> EqDisj {
     EqDisj {
         split_id: SplitId(5),
-        substs: vec![hf_subst(2, 8), hf_subst(1, 7)],
+        substs: vec![hf_subst(2, 8), hf_subst(1, 7)].into(),
     }
 }
 
@@ -1025,7 +1025,7 @@ fn eq_disj_map_rebuilds_set_order_and_keeps_ranges_and_split_id() {
 fn eq_disj_arbitrary_map_deduplicates_collapsed_substitutions() {
     let mapped = EqDisj {
         split_id: SplitId(5),
-        substs: vec![hf_subst(1, 7), hf_subst(2, 7)],
+        substs: vec![hf_subst(1, 7), hf_subst(2, 7)].into(),
     }
     .map_free(&mut |_| hf_var("x", 0));
     assert_eq!(mapped.substs, vec![hf_subst(0, 7)]);
@@ -1040,7 +1040,7 @@ fn eq_store_walks_the_substitution_then_the_conjunction() {
         subst: LNSubst::from_list(vec![(hf_var("a", 1), hf_term("b", 2))]),
         conj: vec![EqDisj {
             split_id: SplitId(9),
-            substs: vec![hf_subst(3, 4)],
+            substs: vec![hf_subst(3, 4)].into(),
         }],
         next_split: SplitId(11),
     };
@@ -1097,8 +1097,8 @@ fn simp_minimize_pairwise<F: Fn(&LNSubstVFresh) -> bool>(
                 seen.retain(|s| !is_contr(s));
             }
         }
-        if seen.len() != original_len || seen != d.substs {
-            d.substs = seen;
+        if seen.len() != original_len || d.substs != seen {
+            d.substs = seen.into();
             changed = true;
         }
     }
@@ -1113,7 +1113,7 @@ fn assert_simp_minimize_matches_pairwise(substs_per_disj: Vec<Vec<LNSubstVFresh>
     for (i, substs) in substs_per_disj.into_iter().enumerate() {
         store.conj.push(EqDisj {
             split_id: SplitId(i as i64),
-            substs,
+            substs: substs.into(),
         });
     }
     let mut expected = store.clone();
@@ -1197,4 +1197,31 @@ fn abstract_fun_rejects_a_list_arity_mismatch() {
         LNSubstVFresh::from_list(vec![(x, list(3))]),
     ];
     let _ = simp_abstract_fun(&mut Default::default(), &LNSubst::empty(), &substs);
+}
+
+/// A store's copies share each disjunction's substitutions until one copy
+/// writes to them; the shared form compares, orders and prints as the `Vec`
+/// it holds, so stores and disjunctions compare as before.
+#[test]
+fn disjunction_substitutions_are_copied_on_write_and_compare_as_vecs() {
+    let a = vec![fresh_subst_n(0), fresh_subst_n(1)];
+    let b = vec![fresh_subst_n(0), fresh_subst_n(2)];
+    let shared = DisjSubsts::from(a.clone());
+    let mut copy = shared.clone();
+    assert!(std::ptr::eq(shared.as_ptr(), copy.as_ptr()));
+    copy.push(fresh_subst_n(3));
+    assert!(!std::ptr::eq(shared.as_ptr(), copy.as_ptr()));
+    assert_eq!(shared, a);
+    assert_eq!(copy.len(), 3);
+    for (x, y) in [(&a, &b), (&b, &a), (&a, &a)] {
+        let (dx, dy) = (DisjSubsts::from(x.clone()), DisjSubsts::from(y.clone()));
+        assert_eq!(dx == dy, x == y);
+        assert_eq!(dx.cmp(&dy), x.cmp(y));
+        assert_eq!(format!("{dx:?}"), format!("{x:?}"));
+        assert_eq!(dx.is_set_ordered(), x.windows(2).all(|w| w[0] < w[1]));
+    }
+    let unsorted = DisjSubsts::from(vec![fresh_subst_n(1), fresh_subst_n(0)]);
+    assert!(!unsorted.is_set_ordered());
+    let repeated = DisjSubsts::from(vec![fresh_subst_n(0), fresh_subst_n(0)]);
+    assert!(!repeated.is_set_ordered());
 }
