@@ -680,3 +680,90 @@ fn equal_restriction_keys_build_order_isomorphic_t_primes() {
         assert_eq!(s1, s2, "round {round}");
     }
 }
+
+/// The walk by fact gives the full walk of every snapshot of a random run of
+/// edits that add, drop, duplicate and rebuild nodes, sharing fact term
+/// lists between snapshots and nodes, with and without `new_vars`.
+#[test]
+fn walk_by_fact_equals_the_full_walk() {
+    use crate::fact::{Fact, FactTag, Multiplicity};
+    use crate::rule::{
+        IntrRuleACInfo, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use tamarin_term::builtin::{fst, msg_var, pair, snd};
+    let sig = std::sync::Arc::new(tamarin_term::maude_sig::pair_maude_sig());
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    fn term(next: &mut dyn FnMut(u64) -> u64, depth: u32) -> tamarin_term::lterm::LNTerm {
+        let leaf =
+            |next: &mut dyn FnMut(u64) -> u64| msg_var(["x", "y"][next(2) as usize], next(3));
+        if depth == 0 {
+            return leaf(next);
+        }
+        match next(4) {
+            0 => leaf(next),
+            1 => fst(term(next, depth - 1)),
+            2 => snd(term(next, depth - 1)),
+            _ => pair(term(next, depth - 1), term(next, depth - 1)),
+        }
+    }
+    let fact = |next: &mut dyn FnMut(u64) -> u64| {
+        let terms = (0..1 + next(2)).map(|_| term(next, 3)).collect();
+        Fact::new(FactTag::Proto(Multiplicity::Linear, "F", 1), terms)
+    };
+    // Facts are drawn from a pool, so that lists are shared.
+    let mut pool: Vec<Fact<tamarin_term::lterm::LNTerm>> =
+        (0..12).map(|_| fact(&mut next)).collect();
+    let rule = |next: &mut dyn FnMut(u64) -> u64, pool: &[Fact<tamarin_term::lterm::LNTerm>]| {
+        let info = RuleInfo::<ProtoRuleACInstInfo, IntrRuleACInfo>::Proto(ProtoRuleACInstInfo {
+            name: ProtoRuleName::Stand("R"),
+            attributes: RuleAttributes::empty(),
+            loop_breakers: vec![],
+        });
+        let mut draw = |n: u64| -> Vec<_> {
+            (0..next(n))
+                .map(|_| pool[next(pool.len() as u64) as usize].clone())
+                .collect()
+        };
+        let (prems, concs, acts) = (draw(3), draw(3), draw(2));
+        let mut rule = Rule::new(info, prems, concs, acts);
+        if next(4) == 0 {
+            rule.new_vars = vec![term(next, 2)];
+        }
+        rule
+    };
+    let mut nodes: Vec<(NodeId, crate::rule::RuleACInst)> = Vec::new();
+    let mut ids = 0;
+    for step in 0..400 {
+        match next(6) {
+            0 | 1 => {
+                ids += 1;
+                nodes.push((n(&format!("n{ids}")), rule(&mut next, &pool)));
+            }
+            2 if !nodes.is_empty() => {
+                nodes.remove(next(nodes.len() as u64) as usize);
+            }
+            3 if !nodes.is_empty() => {
+                let copy = nodes[next(nodes.len() as u64) as usize].1.clone();
+                ids += 1;
+                nodes.push((n(&format!("n{ids}")), copy));
+            }
+            4 => {
+                // A new list in the pool, as substitution makes one.
+                let i = next(pool.len() as u64) as usize;
+                pool[i] = fact(&mut next);
+            }
+            _ => {}
+        }
+        assert_eq!(
+            maybe_non_normal_terms_by_fact(&nodes, &sig),
+            maybe_non_normal_terms_nodes(&nodes, &sig.irreducible_fun_syms_fast),
+            "step {step}"
+        );
+    }
+}
