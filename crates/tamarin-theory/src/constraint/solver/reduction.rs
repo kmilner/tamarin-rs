@@ -38,13 +38,117 @@ fn node_ids_settled(
         && nodes.iter().all(|(id, _)| subst.image_of(id).is_none())
 }
 
-/// Whether `subst` binds a variable of sort node. A node id is a variable of
-/// that sort (`NodeId`), so a substitution that binds none rewrites no less
-/// atom endpoint.
-fn binds_node_var(subst: &crate::tools::equation_store::LNSubst) -> bool {
-    subst
-        .dom()
-        .any(|v| v.sort == tamarin_term::lterm::LSort::Node)
+/// `substLessAtoms` (Reduction.hs) on `atoms`, no two of which have equal
+/// pairs, under the pass `pass` of `subst`: rewrite every atom, then keep the
+/// first atom of each pair, in order. Answers whether an atom was rewritten.
+///
+/// Only the atoms the rewrite can touch are visited past a scan. An endpoint
+/// changes only if `subst` binds it to another variable (a node id is a bare
+/// variable, whose image must be one), so a rewritten atom has an endpoint
+/// in that domain, and its new pair holds that binding's image. Two atoms
+/// can only end with equal pairs if one was rewritten (the others were
+/// distinct), so the pair of the other also holds such an image. The atoms
+/// with no endpoint among the images that were not rewritten are therefore
+/// kept as they are; among the rest, an atom is dropped exactly when an
+/// earlier one ends with its pair.
+fn rewrite_distinct_less_atoms(
+    atoms: &mut Vec<LessAtom>,
+    pass: &crate::apply::SystemSubst<'_>,
+    subst: &crate::tools::equation_store::LNSubst,
+) -> bool {
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    // `subst` iterates in ascending variable order, so `bound` is sorted.
+    let (bound, mut images): (Vec<NodeId>, Vec<NodeId>) = subst
+        .iter()
+        .filter_map(|(v, t)| match t {
+            Term::Lit(Lit::Var(w)) => Some((*v, *w)),
+            _ => None,
+        })
+        .unzip();
+    if bound.is_empty() {
+        return false;
+    }
+    images.sort();
+    let bound = VarProbe::new(bound);
+    let images = VarProbe::new(images);
+    // The rewritten atoms and the untouched atoms that hold an image, by
+    // position.
+    let mut rewritten: Vec<(usize, LessAtom)> = Vec::new();
+    let mut at_image: Vec<usize> = Vec::new();
+    for (at, la) in atoms.iter().enumerate() {
+        if (bound.holds(&la.smaller) || bound.holds(&la.larger))
+            && let Some(new) = la.apply_changed(pass)
+        {
+            rewritten.push((at, new));
+        } else if images.holds(&la.smaller) || images.holds(&la.larger) {
+            at_image.push(at);
+        }
+    }
+    if rewritten.is_empty() {
+        return false;
+    }
+    // The first position of each pair a rewritten atom ends with, first
+    // among the rewritten atoms, then among all: an untouched atom holding
+    // such a pair (at most one, as they are distinct) comes first if it is
+    // earlier, and is dropped otherwise.
+    let mut first: tamarin_utils::FastMap<(NodeId, NodeId), usize> = Default::default();
+    for (at, la) in &rewritten {
+        first.entry((la.smaller, la.larger)).or_insert(*at);
+    }
+    let mut dropped: Vec<usize> = Vec::new();
+    for at in at_image {
+        let la = &atoms[at];
+        if let Some(earliest) = first.get_mut(&(la.smaller, la.larger)) {
+            if at < *earliest {
+                *earliest = at;
+            } else {
+                dropped.push(at);
+            }
+        }
+    }
+    for (at, la) in &rewritten {
+        if first[&(la.smaller, la.larger)] != *at {
+            dropped.push(*at);
+        }
+    }
+    for (at, la) in rewritten {
+        atoms[at] = la;
+    }
+    if !dropped.is_empty() {
+        dropped.sort_unstable();
+        let mut dropped = dropped.into_iter().peekable();
+        let mut at = 0;
+        atoms.retain(|_| {
+            let keep = dropped.next_if_eq(&at).is_none();
+            at += 1;
+            keep
+        });
+    }
+    true
+}
+
+/// Membership of a variable in a sorted list, with a 256-bit filter on the
+/// low bits of the index in front of the binary search, so that most
+/// variables not in the list are turned away with one test.
+struct VarProbe {
+    vars: Vec<NodeId>,
+    filter: [u64; 4],
+}
+
+impl VarProbe {
+    fn new(vars: Vec<NodeId>) -> Self {
+        let mut filter = [0u64; 4];
+        for v in &vars {
+            filter[(v.idx >> 6 & 3) as usize] |= 1 << (v.idx & 63);
+        }
+        VarProbe { vars, filter }
+    }
+
+    fn holds(&self, v: &NodeId) -> bool {
+        self.filter[(v.idx >> 6 & 3) as usize] & (1 << (v.idx & 63)) != 0
+            && self.vars.binary_search(v).is_ok()
+    }
 }
 
 /// The rewrite of each goal of `goals` under `pass`, in stored order, or
@@ -561,24 +665,20 @@ impl<'ctx> Reduction<'ctx> {
         }
         // 4. Substitute and deduplicate less atoms, matching `substLessAtoms`
         // and `S.map (apply subst)` (Reduction.hs, SubstVFree.hs).
-        //
-        // A delta that binds no node variable leaves every atom as it is, and
-        // the atoms then hold no two equal pairs: the last full pass
-        // deduplicated them, and since then (the record of that pass survives
-        // only while nothing renames the system) atoms were only added
-        // through `System::add_less`, which keeps one atom per pair. So the
-        // pass would keep every atom in place; it is skipped.
-        let less_unchanged = delta && !binds_node_var(subst);
-        debug_assert!(
-            !less_unchanged
-                || self.sys.less_atoms.iter().all(|la| {
-                    la.smaller.sort == tamarin_term::lterm::LSort::Node
-                        && la.larger.sort == tamarin_term::lterm::LSort::Node
-                }),
-            "a less atom endpoint that is not a node variable"
-        );
         let mut less_value_changed = false;
-        if !less_unchanged {
+        if delta {
+            // A delta pass finds the atoms with no two equal pairs: the last
+            // full pass deduplicated them, every delta pass since kept them
+            // so, and atoms were otherwise added only through
+            // `System::add_less` (or its indexed twin), which keeps one atom
+            // per pair; the record that enables a delta is dropped by every
+            // write that renames the system's variables.
+            less_value_changed = rewrite_distinct_less_atoms(
+                &mut self.sys.content_mut_untracked().less_atoms,
+                &pass,
+                subst,
+            );
+        } else {
             let mut new_less: Vec<crate::constraint::constraints::LessAtom> =
                 Vec::with_capacity(self.sys.less_atoms.len());
             // `LessAtom::Eq` ignores the reason. Keep the first occurrence of
@@ -591,9 +691,6 @@ impl<'ctx> Reduction<'ctx> {
                 self.sys.less_atoms.len(),
                 Default::default(),
             );
-            // Change bit for the conditional cache invalidation — the dedup
-            // drops only atoms whose image EQUALS a kept one, so an
-            // all-identity rewrite cannot change the max free-var idx.
             for la in std::mem::take(&mut self.sys.content_mut_untracked().less_atoms) {
                 let la = match la.apply_changed(&pass) {
                     Some(n) => {
@@ -606,10 +703,13 @@ impl<'ctx> Reduction<'ctx> {
                     new_less.push(la);
                 }
             }
-            if less_value_changed {
-                self.sys.invalidate_max_var_idx_cache();
-            }
             self.sys.content_mut_untracked().less_atoms = new_less;
+        }
+        // Change bit for the conditional cache invalidation — the dedup
+        // drops only atoms whose image EQUALS a kept one, so an
+        // all-identity rewrite cannot change the max free-var idx.
+        if less_value_changed {
+            self.sys.invalidate_max_var_idx_cache();
         }
         // 5. Rewrite goal free variables. Equal goals retain their first
         // position and combine solved/looping flags and the minimum age.
