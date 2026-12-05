@@ -270,7 +270,9 @@ fn native_oracle_constructor_results_rebuild_the_open_capture() {
         }
         assert!(open && specialized);
     };
-    let admitted = |sig: &MaudeSig| session_table(sig).certifies(0).unwrap();
+    // Unifying a left side with itself is charged to the counter, so the
+    // constructor-result row needs a budget of at least 1.
+    let admitted = |sig: &MaudeSig| session_table(sig).certifies(1).unwrap();
     for mut sig in [
         theory.clone().refresh(),
         theory.merge(xor_maude_sig()).refresh(),
