@@ -1038,6 +1038,7 @@ impl EqsKey {
 
     /// [`Self::hash_of`] of the equations `lhs[i] =? rhs[i]` with every
     /// variable index of `rhs` moved by `shift`, unswapped.
+    #[cfg(feature = "lean-unification")]
     fn hash_of_shifted(lhs: &[LNTerm], rhs: &[&LNTerm], shift: i128) -> u64 {
         let mut hash = TermHash::default();
         hash.add(lhs.len() as u64);
@@ -1049,6 +1050,7 @@ impl EqsKey {
     }
 
     /// [`Self::is`] of the equations of [`Self::hash_of_shifted`], unswapped.
+    #[cfg(feature = "lean-unification")]
     fn is_shifted(&self, lhs: &[LNTerm], rhs: &[&LNTerm], shift: i128) -> bool {
         self.eqs.len() == lhs.len()
             && self
@@ -1245,6 +1247,7 @@ fn shifted_index(index: u64, shift: i128) -> u64 {
 }
 
 /// Whether `t` is `u` with every variable index moved by `shift`.
+#[cfg(feature = "lean-unification")]
 fn eq_shifted(t: &LNTerm, u: &LNTerm, shift: i128) -> bool {
     use crate::term::Term;
     use crate::vterm::Lit;
