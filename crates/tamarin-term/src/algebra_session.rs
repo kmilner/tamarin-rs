@@ -1281,8 +1281,16 @@ impl Bindable<'_> {
     fn is_key(&self, key: &MatchKey, eqs: &[Equal<LNTerm>], swapped: bool) -> bool {
         let same_scope = match (self, &key.bindable) {
             (Self::All, None) => true,
+            // Indices first, and names by address before contents: the
+            // names are interned, so equal ones mostly share one copy.
             (Self::Pattern(vars), Some(kept)) => {
-                vars.len() == kept.len() && vars.iter().zip(kept.iter()).all(|(a, b)| a == b)
+                vars.len() == kept.len()
+                    && vars
+                        .iter()
+                        .zip(kept.iter())
+                        .all(|((a_name, a_idx), (b_name, b_idx))| {
+                            a_idx == b_idx && (std::ptr::eq(*a_name, *b_name) || a_name == b_name)
+                        })
             }
             _ => false,
         };
