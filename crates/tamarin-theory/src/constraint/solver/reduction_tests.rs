@@ -1552,3 +1552,185 @@ fn subst_system_delta_pass_equals_full_pass() {
     }
     assert!(deltas > 0, "no pass took the delta path");
 }
+
+/// `node_ids_settled` holds only where a node-id round of `subst_system`
+/// (rename every id, then group by id) gives back the nodes as they are, with
+/// no collision: pseudo-random node lists (any order, repeated ids) under
+/// substitutions binding node and message variables.
+#[test]
+fn node_ids_settled_only_where_the_round_changes_nothing() {
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::Lit;
+    let names = ["r0", "r1", "r2", "r3", "r4", "r5"];
+    let rule = |k: usize| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(names[k]),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: vec![],
+            }),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let node = |k: u64| LVar::new("i", LSort::Node, k);
+    let mut r = DeltaLcg(0xD17A_0003);
+    let (mut settled, mut unsettled) = (0, 0);
+    for _ in 0..4000 {
+        let mut nodes: Vec<(NodeId, RuleACInst)> = (0..r.range(6) as usize)
+            .map(|k| (node(r.range(6)), rule(k)))
+            .collect();
+        if r.range(2) == 0 {
+            nodes.sort_by_key(|(id, _)| *id);
+        }
+        let mut pairs = Vec::new();
+        for _ in 0..r.range(3) {
+            let v = node(r.range(8));
+            let w = node(r.range(8));
+            if v != w {
+                pairs.push((v, tamarin_term::term::Term::Lit(Lit::Var(w))));
+            }
+        }
+        for _ in 0..r.range(3) {
+            pairs.push((r.var(), r.term(1)));
+        }
+        let subst = tamarin_term::subst::Subst::from_list(pairs);
+        let no_disj = |_: &[Guarded]| None;
+        let pass = crate::apply::SystemSubst::new(&subst, false, &no_disj);
+        let renamed: Vec<_> = nodes
+            .iter()
+            .map(|(id, ru)| (id.apply(&pass), ru.clone()))
+            .collect();
+        let grouped = group_node_rules(renamed);
+        let unchanged = grouped.nodes == nodes && grouped.equalities.is_empty();
+        if node_ids_settled(&nodes, &subst) {
+            settled += 1;
+            assert!(unchanged, "settled but changed: {nodes:?} under {subst:?}");
+        } else {
+            unsettled += 1;
+        }
+    }
+    assert!(settled > 0 && unsettled > 0, "{settled} {unsettled}");
+}
+
+/// `goal_rewrites` is the rewrite of every goal in stored order when one
+/// goal changes, and `None` exactly when none does.
+#[test]
+fn goal_rewrites_is_each_goals_rewrite() {
+    use crate::constraint::constraints::Goal;
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut r = DeltaLcg(0xD17A_0004);
+    let (mut some, mut none) = (0, 0);
+    for _ in 0..3000 {
+        let goals: Vec<(Goal, crate::constraint::system::GoalStatus)> = (0..r.range(6))
+            .map(|_| {
+                let node = LVar::new("i", LSort::Node, r.range(3));
+                let goal = if r.range(2) == 0 {
+                    Goal::Action(node, crate::fact::ku_fact(r.term(2)))
+                } else {
+                    Goal::Premise(
+                        (node, crate::rule::PremIdx(0)),
+                        crate::fact::ku_fact(r.term(1)),
+                    )
+                };
+                (goal, Default::default())
+            })
+            .collect();
+        let subst = r.subst();
+        let no_disj = |_: &[Guarded]| None;
+        let pass = crate::apply::SystemSubst::new(&subst, true, &no_disj);
+        let each: Vec<Option<Goal>> = goals.iter().map(|(g, _)| g.apply_changed(&pass)).collect();
+        match goal_rewrites(&goals, &pass) {
+            Some(rewrites) => {
+                some += 1;
+                assert_eq!(rewrites, each);
+                assert!(each.iter().any(Option::is_some));
+            }
+            None => {
+                none += 1;
+                assert!(each.iter().all(Option::is_none));
+            }
+        }
+    }
+    assert!(some > 0 && none > 0, "{some} {none}");
+}
+
+/// `rewrite_distinct_less_atoms` leaves the atoms (order and reasons) the
+/// full rewrite-then-keep-first pass leaves, and reports a rewrite exactly
+/// when that pass rewrites an atom: pseudo-random lists of atoms with
+/// distinct pairs over six nodes, under substitutions binding node variables
+/// to node variables (collapsing pairs onto each other and onto untouched
+/// atoms) and message variables to terms.
+#[test]
+fn rewrite_distinct_less_atoms_is_the_full_less_pass() {
+    use crate::constraint::constraints::{LessAtom, Reason};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::Lit;
+    let node = |k: u64| LVar::new("n", LSort::Node, k);
+    let reasons = [Reason::Formula, Reason::Fresh, Reason::Adversary];
+    let mut r = DeltaLcg(0xD17A_0005);
+    let (mut rewritten, mut dropped, mut untouched) = (0, 0, 0);
+    for _ in 0..4000 {
+        let mut atoms: Vec<LessAtom> = Vec::new();
+        for _ in 0..r.range(12) {
+            let la = LessAtom::new(
+                node(r.range(6)),
+                node(r.range(6)),
+                reasons[r.range(3) as usize],
+            );
+            if !atoms.contains(&la) {
+                atoms.push(la);
+            }
+        }
+        let mut pairs = Vec::new();
+        for _ in 0..r.range(3) {
+            let (v, w) = (node(r.range(7)), node(r.range(7)));
+            if v != w && !pairs.iter().any(|(x, _)| *x == v) {
+                pairs.push((v, tamarin_term::term::Term::Lit(Lit::Var(w))));
+            }
+        }
+        for _ in 0..r.range(2) {
+            pairs.push((r.var(), r.term(1)));
+        }
+        let subst = tamarin_term::subst::Subst::from_list(pairs);
+        let no_disj = |_: &[Guarded]| None;
+        let pass = crate::apply::SystemSubst::new(&subst, true, &no_disj);
+        // The full pass.
+        let mut full: Vec<LessAtom> = Vec::new();
+        let mut full_changed = false;
+        for la in &atoms {
+            let la = match la.apply_changed(&pass) {
+                Some(n) => {
+                    full_changed = true;
+                    n
+                }
+                None => la.clone(),
+            };
+            if !full.contains(&la) {
+                full.push(la);
+            }
+        }
+        let mut fast = atoms.clone();
+        let changed = rewrite_distinct_less_atoms(&mut fast, &pass, &subst);
+        assert_eq!(changed, full_changed);
+        let triples = |v: &[LessAtom]| -> Vec<_> {
+            v.iter()
+                .map(|la| (la.smaller, la.larger, la.reason))
+                .collect()
+        };
+        assert_eq!(triples(&fast), triples(&full), "{atoms:?} under {subst:?}");
+        if !changed {
+            untouched += 1;
+        } else if full.len() < atoms.len() {
+            dropped += 1;
+        } else {
+            rewritten += 1;
+        }
+    }
+    assert!(
+        rewritten > 0 && dropped > 0 && untouched > 0,
+        "{rewritten} {dropped} {untouched}"
+    );
+}
