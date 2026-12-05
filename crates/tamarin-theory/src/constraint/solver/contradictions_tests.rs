@@ -474,6 +474,78 @@ fn subst_nf_checker_walks_a_changed_snapshot_again() {
     assert!(after.base.get().unwrap().is_empty());
 }
 
+/// Answers are kept by their inputs, not by the node snapshot: a checker on
+/// another snapshot whose probes read the same terms takes them from the
+/// memo, and every answer, kept or computed, is the unshared definition's.
+#[test]
+fn subst_nf_checker_memo_answers_across_snapshots() {
+    use crate::fact::{Fact, FactTag, Multiplicity};
+    use crate::rule::{
+        IntrRuleACInfo, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use crate::tools::equation_store::{LNSubst, LNSubstVFresh};
+    use tamarin_term::algebra_session::AlgebraSession;
+    use tamarin_term::builtin::{fresh_var, fst, msg_var, pair};
+    let Some(mp) = tamarin_test_support::require_maude_path() else {
+        return;
+    };
+    let maude = AlgebraSession::start(&mp, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let x = LVar::new("x", LSort::Msg, 0);
+    let probes = [
+        LNSubstVFresh::from_list([(x, pair(msg_var("a", 5), msg_var("b", 6)))]),
+        LNSubstVFresh::from_list([(x, fresh_var("k", 3))]),
+        LNSubstVFresh::from_list([(x, msg_var("c", 4))]),
+    ];
+    let fsubst = LNSubst::empty();
+    let memo_len = || {
+        CHECK_MEMO.with(|memo| {
+            memo.borrow()
+                .as_ref()
+                .map_or(0, |m| m.current.len() + m.previous.len())
+        })
+    };
+    let mut sys = pair_destructor_system();
+    let first = SubstNfChecker::new(&maude, &sys);
+    let mut verdicts = std::collections::BTreeSet::new();
+    for probe in &probes {
+        let expected = subst_creates_non_normal_terms_unshared(&maude, &sys, &fsubst, probe);
+        assert_eq!(first.check(&fsubst, probe).unwrap(), expected, "{probe:?}");
+        verdicts.insert(expected);
+    }
+    assert_eq!(verdicts.len(), 2, "the probes must cover both verdicts");
+    drop(first);
+    let kept = memo_len();
+    assert!(kept >= probes.len());
+    // A new snapshot: one more node, whose terms hold `fst(u)` but not `x`.
+    let info = RuleInfo::<ProtoRuleACInstInfo, IntrRuleACInfo>::Proto(ProtoRuleACInstInfo {
+        name: ProtoRuleName::Stand("S"),
+        attributes: RuleAttributes::empty(),
+        loop_breakers: vec![],
+    });
+    let fact = |t| Fact::new(FactTag::Proto(Multiplicity::Linear, "G", 1), vec![t]);
+    sys.add_node(
+        n("2"),
+        Rule::new(info, vec![fact(fst(msg_var("u", 0)))], vec![], vec![]),
+    );
+    let second = SubstNfChecker::new(&maude, &sys);
+    for probe in &probes {
+        let expected = subst_creates_non_normal_terms_unshared(&maude, &sys, &fsubst, probe);
+        assert_eq!(second.check(&fsubst, probe).unwrap(), expected, "{probe:?}");
+    }
+    assert_eq!(
+        memo_len(),
+        kept,
+        "the probes of `x` are answered by the memo"
+    );
+    // A probe of `u` reads the new term and is computed.
+    let probe = LNSubstVFresh::from_list([(
+        LVar::new("u", LSort::Msg, 0),
+        pair(msg_var("a", 5), msg_var("b", 6)),
+    )]);
+    assert!(second.check(&fsubst, &probe).unwrap());
+    assert_eq!(memo_len(), kept + 1);
+}
+
 /// Restrictions whose images differ by an order-preserving renaming of their
 /// variable indices are one key; a uniform shift builds the very same `t'`.
 /// Any other difference keeps them apart.

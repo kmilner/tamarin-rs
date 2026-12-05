@@ -1683,11 +1683,17 @@ struct AppliedTerms {
     fsubst: crate::tools::equation_store::LNSubst,
     /// The `fsubst`-applied terms, in `base` order.
     terms: Vec<AppliedTerm>,
+    /// For each variable of the terms, the positions in `terms` of the terms
+    /// whose `tvars` hold it, ascending.  A probe reads exactly the terms
+    /// listed under the variables of its domain.
+    by_var: tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<u32>>,
 }
 
 /// One `fsubst`-applied term `t` of [`AppliedTerms`].
 struct AppliedTerm {
     term: tamarin_term::lterm::LNTerm,
+    /// `fx_hash_one(term)`, for [`CheckMemo`] keys.
+    hash: u64,
     /// `tvars = freesList t`: sorted and distinct.
     tvars: Vec<tamarin_term::lterm::LVar>,
     /// `nfApply` verdicts already obtained for `t`, keyed by the probe's
@@ -1955,7 +1961,7 @@ impl AppliedTerms {
         use tamarin_term::subst::apply_vterm;
         use tamarin_term::vterm::vars_vterm;
         let mut previous = previous.map(|p| p.terms.into_iter());
-        let terms = base
+        let terms: Vec<AppliedTerm> = base
             .iter()
             .map(|t| {
                 let term = apply_vterm(fsubst, t.clone());
@@ -1963,16 +1969,187 @@ impl AppliedTerms {
                     Some(old) if old.term == term => old,
                     _ => AppliedTerm {
                         tvars: vars_vterm(&term),
+                        hash: tamarin_utils::fx_hash_one(&term),
                         term,
                         verdicts: Default::default(),
                     },
                 }
             })
             .collect();
+        let mut by_var: tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<u32>> =
+            Default::default();
+        for (pos, term) in terms.iter().enumerate() {
+            for v in &term.tvars {
+                by_var.entry(*v).or_default().push(pos as u32);
+            }
+        }
         AppliedTerms {
             fsubst: fsubst.clone(),
             terms,
+            by_var,
         }
+    }
+
+    /// The positions of the terms that a probe of `vfresh_subst` reads,
+    /// ascending: those with a `tvar` in its domain.  For every other term
+    /// the restriction is empty and leaves the term unchanged.
+    fn probed(&self, vfresh_subst: &crate::tools::equation_store::LNSubstVFresh) -> Vec<u32> {
+        let mut positions: Vec<u32> = Vec::new();
+        for v in vfresh_subst.dom() {
+            if let Some(list) = self.by_var.get(v) {
+                positions.extend_from_slice(list);
+            }
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    }
+}
+
+thread_local! {
+    /// Answers of [`SubstNfChecker::check`] on this thread, by their inputs
+    /// (see [`CheckMemo`]).
+    static CHECK_MEMO: std::cell::RefCell<Option<CheckMemo>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Entries per generation of [`CheckMemo`].
+const CHECK_MEMO_GENERATION: usize = 1 << 14;
+
+/// Answers of [`SubstNfChecker::check`], keyed by everything an answer reads:
+/// the probe `vfresh_subst`, the `fsubst`-applied terms it reads (those of
+/// [`AppliedTerms::probed`], in base order), and the signature and backend
+/// of the session.
+///
+/// `check` answers whether some read term `t` has `t != t'` and `t'` not in
+/// normal form, where `t'` is a function of `t` and the probe alone, and the
+/// normal-form query is a pure function of `t'` on a backend for a
+/// signature. So equal inputs have equal answers, wherever in the proof
+/// they recur and whatever node snapshot the terms came from: different
+/// snapshots often share the terms a probe reads.  Answers are kept only
+/// while the session's backend status is good, and taken only then, so a
+/// failed backend is asked as before.
+///
+/// Two generations bound it: when the current one is full it becomes the
+/// previous one, whose entries are moved back on use.  A hash holds one
+/// entry; a later answer under the same hash replaces it.
+struct CheckMemo {
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    backend: tamarin_term::algebra_backend::AlgebraBackend,
+    current: tamarin_utils::FastMap<u64, CheckMemoEntry>,
+    previous: tamarin_utils::FastMap<u64, CheckMemoEntry>,
+}
+
+/// The inputs of one answer of [`CheckMemo`], and the answer.
+struct CheckMemoEntry {
+    /// The probe's pairs, in domain order.
+    vfresh_subst: Box<[(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)]>,
+    /// The terms it read, in base order.
+    terms: Box<[tamarin_term::lterm::LNTerm]>,
+    creates_non_normal: bool,
+}
+
+impl CheckMemoEntry {
+    fn new(
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+        creates_non_normal: bool,
+    ) -> Self {
+        CheckMemoEntry {
+            vfresh_subst: vfresh_subst.iter().map(|(v, t)| (*v, t.clone())).collect(),
+            terms: probed
+                .iter()
+                .map(|&p| applied.terms[p as usize].term.clone())
+                .collect(),
+            creates_non_normal,
+        }
+    }
+
+    /// Whether this entry holds the inputs of a probe.
+    fn is(
+        &self,
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> bool {
+        self.terms.len() == probed.len()
+            && self.vfresh_subst.len() == vfresh_subst.len()
+            && self
+                .terms
+                .iter()
+                .zip(probed)
+                .all(|(t, &p)| *t == applied.terms[p as usize].term)
+            && self
+                .vfresh_subst
+                .iter()
+                .zip(vfresh_subst.iter())
+                .all(|((v, t), (w, u))| v == w && t == u)
+    }
+}
+
+impl CheckMemo {
+    /// The memo of this signature and backend, emptied if it was another's.
+    fn of<'a>(
+        slot: &'a mut Option<CheckMemo>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        backend: tamarin_term::algebra_backend::AlgebraBackend,
+    ) -> &'a mut CheckMemo {
+        let same = slot.as_ref().is_some_and(|m| {
+            std::ptr::eq(m.sig.as_ptr(), std::sync::Arc::as_ptr(sig)) && m.backend == backend
+        });
+        if !same {
+            *slot = Some(CheckMemo {
+                sig: std::sync::Arc::downgrade(sig),
+                backend,
+                current: Default::default(),
+                previous: Default::default(),
+            });
+        }
+        slot.as_mut().unwrap()
+    }
+
+    /// The hash of a probe's inputs.
+    fn hash(
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> u64 {
+        let mut h = tamarin_utils::fx_hash_one(vfresh_subst);
+        for &p in probed {
+            h = (h.rotate_left(5) ^ applied.terms[p as usize].hash)
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        h
+    }
+
+    fn get(
+        &mut self,
+        hash: u64,
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> Option<bool> {
+        if let Some(entry) = self.current.get(&hash) {
+            return entry
+                .is(vfresh_subst, applied, probed)
+                .then_some(entry.creates_non_normal);
+        }
+        let entry = self.previous.remove(&hash)?;
+        let answer = entry
+            .is(vfresh_subst, applied, probed)
+            .then_some(entry.creates_non_normal);
+        if answer.is_some() {
+            self.insert(hash, entry);
+        }
+        answer
+    }
+
+    fn insert(&mut self, hash: u64, entry: CheckMemoEntry) {
+        if self.current.len() >= CHECK_MEMO_GENERATION {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(hash, entry);
     }
 }
 
@@ -2028,20 +2205,64 @@ impl SubstNfChecker {
             *applied = Some(AppliedTerms::new(base, fsubst, applied.take()));
         }
         let applied = applied.as_mut().unwrap();
+        let probed = applied.probed(vfresh_subst);
+        if probed.is_empty() {
+            return Ok(false);
+        }
         let sig = self.algebra.maude_sig();
-        for AppliedTerm {
-            term: t,
-            tvars,
-            verdicts,
-        } in applied.terms.iter_mut()
-        {
-            // `dom(restrictVFresh tvars subst) == ∅` ⟺ no `tvar` is in the
-            // subst's domain; test that directly (`image_of` = domain map
-            // lookup).  The restriction is then empty and leaves `t`
-            // unchanged, so `t == t'` holds.
-            if !tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()) {
-                continue;
+        let backend = self.algebra.backend();
+        let hash = CheckMemo::hash(vfresh_subst, applied, &probed);
+        if self.algebra.check_backend_status().is_ok() {
+            let hit = CHECK_MEMO.with(|memo| {
+                CheckMemo::of(&mut memo.borrow_mut(), &sig, backend).get(
+                    hash,
+                    vfresh_subst,
+                    applied,
+                    &probed,
+                )
+            });
+            if let Some(creates_non_normal) = hit {
+                // The memo's claim, checked where assertions run: the probe
+                // gives the same answer.
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    self.probe(applied, &probed, vfresh_subst, &sig)?,
+                    creates_non_normal,
+                    "check memo for {vfresh_subst:?}"
+                );
+                return Ok(creates_non_normal);
             }
+        }
+        let creates_non_normal = self.probe(applied, &probed, vfresh_subst, &sig)?;
+        if self.algebra.check_backend_status().is_ok() {
+            let entry = CheckMemoEntry::new(vfresh_subst, applied, &probed, creates_non_normal);
+            CHECK_MEMO.with(|memo| {
+                CheckMemo::of(&mut memo.borrow_mut(), &sig, backend).insert(hash, entry)
+            });
+        }
+        Ok(creates_non_normal)
+    }
+
+    /// `any (not . nfApply subst) terms` over the terms at `probed`, in
+    /// order: the terms a probe reads (see [`AppliedTerms::probed`]).
+    fn probe(
+        &self,
+        applied: &mut AppliedTerms,
+        probed: &[u32],
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        sig: &tamarin_term::maude_sig::MaudeSig,
+    ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+        for &p in probed {
+            let AppliedTerm {
+                term: t,
+                tvars,
+                verdicts,
+                ..
+            } = &mut applied.terms[p as usize];
+            // `dom(restrictVFresh tvars subst) == ∅` ⟺ no `tvar` is in the
+            // subst's domain; such a term is not probed: the restriction is
+            // empty and leaves `t` unchanged, so `t == t'` holds.
+            debug_assert!(tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()));
             let restriction = Restriction::new(vfresh_subst, tvars);
             let is_nf = match verdicts.get(&restriction) {
                 Some(verdict) => {
@@ -2053,7 +2274,7 @@ impl SubstNfChecker {
                         assert_eq!(
                             t_prime == *t
                                 || tamarin_term::norm::is_normal_on_backend(
-                                    &sig,
+                                    sig,
                                     &self.algebra,
                                     &t_prime
                                 )?,
@@ -2077,7 +2298,7 @@ impl SubstNfChecker {
                     // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
                     // representations but both in NF.
                     let is_nf = t_prime == *t
-                        || tamarin_term::norm::is_normal_on_backend(&sig, &self.algebra, &t_prime)?;
+                        || tamarin_term::norm::is_normal_on_backend(sig, &self.algebra, &t_prime)?;
                     verdicts.insert(restriction, Verdict { is_nf });
                     is_nf
                 }
