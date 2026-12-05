@@ -41,6 +41,12 @@ fn merge_last_injective_fact_nodes(
     let Some(last) = red.sys.last_atom else {
         return Ok(SystemOutcome::Linear);
     };
+    // Every candidate comes from an edge into `last` out of a conclusion
+    // with an injective fact tag; with no such edge there is none, and the
+    // before relation need not be built.
+    if !has_injective_edge_into(red.ctx, &red.sys, last) {
+        return Ok(SystemOutcome::Linear);
+    }
     let adj = red.sys.build_always_before_adj();
     let candidates = injective_interference_candidates(red.ctx, &red.sys, &adj, |k| k == last);
     if candidates.is_empty() {
@@ -61,6 +67,28 @@ fn merge_last_injective_fact_nodes(
     }
     let result = red.solve_node_id_eqs(&equations);
     complete_solve(red, result)
+}
+
+/// Whether an edge into `k` leaves a conclusion whose fact tag is
+/// injective, on some node with the edge's source id: the edges
+/// `injective_interference_candidates` can draw a candidate into `k` from,
+/// whichever of a repeated id's rules it reads.
+fn has_injective_edge_into(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    sys: &crate::constraint::system::System,
+    k: crate::constraint::constraints::NodeId,
+) -> bool {
+    !ctx.injective_fact_insts.is_empty()
+        && sys.edges.iter().any(|e| {
+            e.tgt.0 == k
+                && sys.nodes.iter().any(|(id, rule)| {
+                    *id == e.src.0
+                        && rule
+                            .conclusions
+                            .get(e.src.1 .0)
+                            .is_some_and(|fa| ctx.is_injective_tag(&fa.tag))
+                })
+        })
 }
 
 /// The non-diff tail of HS `simplifySystem` (Simplify.hs), run once after
