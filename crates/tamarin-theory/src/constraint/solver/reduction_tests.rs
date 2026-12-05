@@ -1359,3 +1359,196 @@ fn node_collision_groups_follow_final_ids_and_keep_first_instances() {
         ]
     );
 }
+
+/// Tiny deterministic PRNG for the delta-substitution property tests.
+struct DeltaLcg(u64);
+impl DeltaLcg {
+    fn range(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+    fn var(&mut self) -> tamarin_term::lterm::LVar {
+        tamarin_term::lterm::LVar::new("x", tamarin_term::lterm::LSort::Msg, self.range(8))
+    }
+    fn term(&mut self, depth: u32) -> tamarin_term::lterm::LNTerm {
+        use tamarin_term::vterm::Lit;
+        if depth == 0 || self.range(3) == 0 {
+            tamarin_term::term::Term::Lit(Lit::Var(self.var()))
+        } else {
+            tamarin_term::builtin::pair(self.term(depth - 1), self.term(depth - 1))
+        }
+    }
+    fn subst(&mut self) -> crate::tools::equation_store::LNSubst {
+        let n = self.range(6);
+        let pairs: Vec<_> = (0..n).map(|_| (self.var(), self.term(2))).collect();
+        tamarin_term::subst::Subst::from_list(pairs)
+    }
+}
+
+/// `subst_delta` keeps exactly the bindings of the new substitution that the
+/// applied one lacks or binds differently, refuses when the applied one binds
+/// a variable the new one does not, and on every term holding no variable
+/// both bind to the same image rewrites exactly as the new substitution.
+#[test]
+fn subst_delta_rewrites_unshared_terms_as_the_whole_substitution() {
+    use tamarin_term::apply::Apply;
+    use tamarin_term::lterm::HasFrees;
+    let mut r = DeltaLcg(0xD17A_0001);
+    let (mut some, mut none, mut terms) = (0u64, 0u64, 0u64);
+    for _ in 0..5000 {
+        let applied = r.subst();
+        let new = if r.range(2) == 0 {
+            r.subst()
+        } else {
+            // Mostly an extension of `applied`, as between two passes.
+            let mut pairs = applied.to_list();
+            for _ in 0..r.range(3) {
+                let v = r.var();
+                if applied.image_of(&v).is_none() {
+                    pairs.push((v, r.term(2)));
+                }
+            }
+            tamarin_term::subst::Subst::from_list(pairs)
+        };
+        let Some(delta) = subst_delta(&applied, &new) else {
+            none += 1;
+            assert!(
+                applied.dom().any(|v| new.image_of(v).is_none()),
+                "refused although `new` binds every variable of `applied`"
+            );
+            continue;
+        };
+        some += 1;
+        assert!(applied.dom().all(|v| new.image_of(v).is_some()));
+        for (v, t) in new.iter() {
+            let kept = applied.image_of(v) == Some(t);
+            assert_eq!(delta.image_of(v), (!kept).then_some(t));
+        }
+        assert!(delta.dom().all(|v| new.image_of(v).is_some()));
+        for _ in 0..8 {
+            let t = r.term(3);
+            let mut shared = false;
+            t.for_each_free(&mut |v| {
+                shared |= applied.image_of(v).is_some() && applied.image_of(v) == new.image_of(v)
+            });
+            if shared {
+                continue;
+            }
+            terms += 1;
+            assert_eq!(
+                t.apply_changed(&delta),
+                t.apply_changed(&new),
+                "term {t:?}: applied {applied:?}, new {new:?}, delta {delta:?}"
+            );
+        }
+    }
+    assert!(some > 0 && none > 0 && terms > 0, "{some} {none} {terms}");
+}
+
+/// A pass that applies only the delta from the previous pass leaves exactly
+/// the state the full pass leaves, across goal, node, edge, less-atom and
+/// formula rewrites, `KU` re-insertions, and writes made between the passes.
+#[test]
+fn subst_system_delta_pass_equals_full_pass() {
+    use crate::constraint::constraints::{Edge, Goal, LessAtom, Reason};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::Lit;
+    let Some(ctx) = ctx() else { return };
+    let mut r = DeltaLcg(0xD17A_0002);
+    let node = |k: u64| LVar::new("n", LSort::Node, 100 + k);
+    let fact = |r: &mut DeltaLcg| {
+        crate::fact::LNFact::new(
+            crate::fact::FactTag::Proto(crate::fact::Multiplicity::Linear, "P", 2),
+            vec![r.term(2), r.term(2)],
+        )
+    };
+    let rule = |r: &mut DeltaLcg| crate::rule::Rule {
+        info: crate::rule::RuleInfo::Proto(crate::rule::ProtoRuleACInstInfo {
+            name: crate::rule::ProtoRuleName::Stand("R"),
+            attributes: crate::rule::RuleAttributes::empty(),
+            loop_breakers: Vec::new(),
+        }),
+        premises: vec![fact(r)],
+        conclusions: vec![fact(r)],
+        actions: vec![fact(r)],
+        new_vars: vec![],
+    };
+    let eq = |r: &mut DeltaLcg| {
+        let v = r.var();
+        let mut t = r.term(2);
+        // No occurs-check failure: the image avoids its variable.
+        t = tamarin_term::subst::apply_vterm(
+            &tamarin_term::subst::Subst::from_list([(v, r.term(0))]),
+            t,
+        );
+        tamarin_term::rewriting::Equal {
+            lhs: tamarin_term::term::Term::Lit(Lit::Var(v)),
+            rhs: t,
+        }
+    };
+    let mut deltas = 0;
+    for _ in 0..60 {
+        let mut red = Reduction::new(&ctx, System::empty());
+        for k in 0..3 {
+            red.sys.add_node(node(k), rule(&mut r));
+            red.insert_goal(Goal::Action(node(k), crate::fact::ku_fact(r.term(2))));
+            red.insert_goal(Goal::Action(node(k), fact(&mut r)));
+            red.insert_less(LessAtom::new(node(k), node(k + 1), Reason::Formula));
+            red.sys.add_edge(Edge {
+                src: (node(k), crate::rule::ConcIdx(0)),
+                tgt: (node(k + 1), crate::rule::PremIdx(0)),
+            });
+        }
+        for _round in 0..3 {
+            let e = eq(&mut r);
+            if !matches!(
+                red.solve_term_eqs(SplitStrategy::SplitNow, &[e])
+                    .expect("solve"),
+                SystemOutcome::Linear
+            ) {
+                break;
+            }
+            // Writes between passes: a goal over the system's own
+            // (substituted) terms and one over a fresh variable.
+            if let Some((Goal::Action(i, fa), _)) = red.sys.goals.first().cloned() {
+                red.insert_goal(Goal::Action(i, crate::fact::ku_fact(fa.terms()[0].clone())));
+            }
+            let y = red.fresh_lvar("y", LSort::Msg);
+            red.insert_goal(Goal::Action(
+                node(0),
+                crate::fact::ku_fact(tamarin_term::term::Term::Lit(Lit::Var(y))),
+            ));
+            let mut full = Reduction {
+                ctx: red.ctx,
+                sys: red.sys.clone(),
+                fresh: red.fresh.clone(),
+                changed: red.changed,
+            };
+            full.sys.subst_applied = None;
+            deltas += usize::from(red.sys.subst_applied.is_some());
+            red.subst_system().expect("delta pass");
+            full.subst_system().expect("full pass");
+            assert!(
+                red.sys == full.sys,
+                "delta {:?}\nfull {:?}",
+                red.sys,
+                full.sys
+            );
+            assert_eq!(red.fresh, full.fresh);
+            assert_eq!(red.changed, full.changed);
+            assert_eq!(
+                red.sys.max_var_idx_cache.get(),
+                full.sys.max_var_idx_cache.get()
+            );
+            assert_eq!(red.sys.node_max_cache.get(), full.sys.node_max_cache.get());
+            assert_eq!(
+                red.sys.subst_applied.is_some(),
+                full.sys.subst_applied.is_some()
+            );
+        }
+    }
+    assert!(deltas > 0, "no pass took the delta path");
+}
