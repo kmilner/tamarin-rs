@@ -1758,8 +1758,12 @@ impl std::hash::Hash for NodeKey {
 }
 
 /// HS's `M.lookup v sNodes` for the fresh-ordering pass: each node id's
-/// first rule, like [`crate::constraint::system::NodeRuleMap`].
-type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, &'a crate::rule::RuleACInst>;
+/// first rule, like [`crate::constraint::system::NodeRuleMap`], with its
+/// [`crate::rule::unifiability_key`].
+type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, KeyedRule<'a>>;
+
+/// A rule with its [`crate::rule::unifiability_key`].
+type KeyedRule<'a> = (&'a crate::rule::RuleACInst, u64);
 
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
@@ -1802,18 +1806,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
             let mut rules = NodeIdRules::default();
             rules.reserve(nodes_snapshot.len());
             for (id, rule) in nodes_snapshot.iter() {
-                rules.entry(NodeKey(*id)).or_insert(rule);
+                rules
+                    .entry(NodeKey(*id))
+                    .or_insert_with(|| (rule, crate::rule::unifiability_key(rule)));
             }
             rules
         })
     };
     let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
-    // pass rather than reading as "unifiable".
-    let non_unifiable = |i: Option<&crate::rule::RuleACInst>,
-                         j: Option<&crate::rule::RuleACInst>| {
-        non_unifiable_rules(&algebra, i, j)
-            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
+    // pass rather than reading as "unifiable". Rules whose unifiability keys
+    // differ are not unifiable, as `unifiable_rule_ac_insts` would answer
+    // without asking the algebra.
+    let non_unifiable = |i: Option<KeyedRule<'_>>, j: Option<KeyedRule<'_>>| match (i, j) {
+        (Some((_, i_key)), Some((_, j_key))) if i_key != j_key => Ok(true),
+        _ => non_unifiable_rules(&algebra, i.map(|(r, _)| r), j.map(|(r, _)| r))
+            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error)),
     };
 
     let mut new_lesses: Vec<(
@@ -1947,7 +1955,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
         crate::constraint::constraints::NodeId,
         (
             Vec<crate::constraint::constraints::NodeId>,
-            Vec<Option<&crate::rule::RuleACInst>>,
+            Vec<Option<KeyedRule<'_>>>,
         ),
     > = std::collections::BTreeMap::new();
     let rules = rules();

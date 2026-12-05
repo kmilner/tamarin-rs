@@ -830,3 +830,104 @@ fn rule_attributes_ord_is_total_for_publicly_constructible_colours() {
     assert_eq!(nan.partial_cmp(&finite), Some(nan.cmp(&finite)));
     assert_eq!(nan == finite, nan.cmp(&finite) == Ordering::Equal);
 }
+
+/// Rules whose `unifiability_key`s differ have different infos or fact
+/// counts, which `unifiable_rule_ac_insts` rejects before it asks the
+/// algebra; rules with equal infos and counts have equal keys. Checked on all
+/// pairs of rules over names that share lengths or suffixes, every intruder
+/// info, and infos that differ only past the name.
+#[test]
+fn unifiability_keys_differ_only_where_infos_or_counts_do() {
+    let proto = |name: Option<&str>, loop_breakers: Vec<PremIdx>, role: Option<&str>| {
+        RuleInfo::Proto(ProtoRuleACInstInfo {
+            name: match name {
+                None => ProtoRuleName::Fresh,
+                Some(n) => ProtoRuleName::Stand(tamarin_term::intern::intern_str(n)),
+            },
+            attributes: RuleAttributes {
+                role: role.map(str::to_string),
+                ..Default::default()
+            },
+            loop_breakers,
+        })
+    };
+    let fun = tamarin_term::function_symbols::FunSym::List;
+    let mut infos: Vec<RuleInfo<ProtoRuleACInstInfo, IntrRuleACInfo>> = vec![
+        proto(None, vec![], None),
+        proto(Some("a"), vec![], None),
+        proto(Some("b"), vec![], None),
+        proto(Some("ab"), vec![], None),
+        proto(Some("ba"), vec![], None),
+        proto(Some("rule_1"), vec![], None),
+        proto(Some("rule_11"), vec![], None),
+        proto(Some("xrule_11"), vec![], None),
+        proto(Some("a_long_rule_name_11"), vec![], None),
+        proto(Some("b_long_rule_name_11"), vec![], None),
+        proto(Some("rule_1"), vec![PremIdx(0)], None),
+        proto(Some("rule_1"), vec![], Some("R")),
+        RuleInfo::Intr(IntrRuleACInfo::ConstrRule {
+            name: b"pair".to_vec(),
+            fun,
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::ConstrRule {
+            name: b"sdec".to_vec(),
+            fun,
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::DestrRule {
+            name: b"pair".to_vec(),
+            remaining_applications: 0,
+            rhs_is_proper_subterm: true,
+            rhs_is_constant: false,
+            funs: vec![],
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::DestrRule {
+            name: b"pair".to_vec(),
+            remaining_applications: 1,
+            rhs_is_proper_subterm: true,
+            rhs_is_constant: false,
+            funs: vec![],
+        }),
+    ];
+    infos.extend(
+        [
+            IntrRuleACInfo::Coerce,
+            IntrRuleACInfo::IRecv,
+            IntrRuleACInfo::ISend,
+            IntrRuleACInfo::PubConstr,
+            IntrRuleACInfo::NatConstr,
+            IntrRuleACInfo::FreshConstr,
+            IntrRuleACInfo::IEquality,
+        ]
+        .map(RuleInfo::Intr),
+    );
+    let mut rules: Vec<RuleACInst> = Vec::new();
+    for info in &infos {
+        for premises in 0..3 {
+            for conclusions in 0..3 {
+                rules.push(Rule::new(
+                    info.clone(),
+                    (0..premises).map(|i| in_fact(msg_var("p", i))).collect(),
+                    (0..conclusions)
+                        .map(|i| out_fact(msg_var("c", i)))
+                        .collect(),
+                    vec![],
+                ));
+            }
+        }
+    }
+    let (mut told_apart, mut differ) = (0, 0);
+    for r1 in &rules {
+        for r2 in &rules {
+            let same_shape = r1.info == r2.info
+                && r1.premises.len() == r2.premises.len()
+                && r1.conclusions.len() == r2.conclusions.len();
+            let keys_differ = unifiability_key(r1) != unifiability_key(r2);
+            assert!(!(same_shape && keys_differ), "{r1:?} vs {r2:?}");
+            differ += usize::from(!same_shape);
+            told_apart += usize::from(keys_differ);
+        }
+    }
+    // The key tells apart every pair but those whose infos differ only past
+    // the name (loop breakers, attributes, destructor fields).
+    assert!(told_apart * 10 >= differ * 9, "{told_apart} of {differ}");
+}
