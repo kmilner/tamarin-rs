@@ -384,7 +384,7 @@ fn system_with_a_variable_per_field(t: LNTerm) -> System {
         es.subst = Subst::from_list(vec![(mvar(100), mterm(101))]);
         es.conj = vec![EqDisj {
             split_id: SplitId(0),
-            substs: vec![SubstVFresh::from_list(vec![(mvar(110), mterm(111))])],
+            substs: vec![SubstVFresh::from_list(vec![(mvar(110), mterm(111))])].into(),
         }];
     }
     s.content_mut().formulas = vec![Arc::new(last_formula(120))];
@@ -798,7 +798,7 @@ fn source_application_uses_complete_conjoin_state() {
         SortedPairSet::rebuild_from(vec![(mterm(23), mterm(24))]);
     case.eq_store_mut().conj.push(EqDisj {
         split_id: SplitId(0),
-        substs: vec![SubstVFresh::from_list(vec![(mvar(25), mterm(26))])],
+        substs: vec![SubstVFresh::from_list(vec![(mvar(25), mterm(26))])].into(),
     });
     let expected_substs = case.eq_store().conj[0].substs.clone();
     let output =

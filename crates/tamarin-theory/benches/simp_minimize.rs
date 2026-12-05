@@ -50,7 +50,7 @@ fn subst(i: usize) -> LNSubstVFresh {
 
 fn store(n: usize) -> EquationStore {
     let mut store = EquationStore::empty();
-    store.add_disj((0..n).map(subst).collect());
+    store.add_disj((0..n).map(subst).collect::<Vec<_>>());
     assert_eq!(store.conj[0].substs.len(), n);
     store
 }

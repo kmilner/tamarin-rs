@@ -521,7 +521,7 @@ mod tests {
         // An empty disjunction makes the store contradictory.
         eq.conj.push(EqDisj {
             split_id: SplitId(0),
-            substs: vec![],
+            substs: Default::default(),
         });
         let mut sys = System::empty();
         sys.set_eq_store(std::sync::Arc::new(eq));
@@ -559,7 +559,7 @@ mod tests {
         let mut eq = EquationStore::empty();
         eq.conj.push(EqDisj {
             split_id: SplitId(0),
-            substs: stored.clone(),
+            substs: stored.clone().into(),
         });
         eq.next_split = SplitId(1);
 
