@@ -2394,3 +2394,114 @@ mod certified_unifiers {
         h.check_backend_status().unwrap();
     }
 }
+
+/// [`AlgebraSession::unify_shifted`] answers as [`AlgebraSession::unify`] of
+/// the request it stands for, from the memo of answers or not, and counts
+/// every answer as `unify` counts it.
+#[cfg(feature = "lean-unification")]
+mod unify_shifted {
+    use super::*;
+    use crate::algebra_provenance::{Command, Origin};
+    use crate::builtin::pair;
+    use crate::function_symbols::AcSym;
+    use crate::lterm::HasFrees;
+    use crate::vterm::var_term;
+
+    #[test]
+    fn unify_shifted_answers_as_unify_of_the_built_request() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        // A random term at indices from `base`: sums of the variables `x` (a
+        // message) and `y` (fresh), and pairs of such terms where `pairs`
+        // (the proved unifier of this signature takes no pairs).
+        fn term(next: &mut dyn FnMut(u64) -> u64, base: u64, depth: u32, pairs: bool) -> LNTerm {
+            let leaf = |next: &mut dyn FnMut(u64) -> u64| {
+                let (name, sort) = [("x", LSort::Msg), ("y", LSort::Fresh)][next(2) as usize];
+                var_term(LVar::new(name, sort, base + next(4)))
+            };
+            match (depth, next(3)) {
+                (0, _) | (_, 0) => leaf(next),
+                (_, 1) => crate::term::f_app_ac(AcSym::Xor, vec![leaf(next), leaf(next)]),
+                _ if pairs => pair(
+                    term(next, base, depth - 1, pairs),
+                    term(next, base, depth - 1, pairs),
+                ),
+                _ => crate::term::f_app_ac(AcSym::Xor, vec![leaf(next), leaf(next), leaf(next)]),
+            }
+        }
+        for backend in [AlgebraBackend::Native, AlgebraBackend::ProvedOnly] {
+            let start = || {
+                AlgebraSession::start_with_backend(
+                    "/nonexistent/maude",
+                    crate::maude_sig::xor_maude_sig(),
+                    backend,
+                )
+                .unwrap()
+            };
+            let (shifted, plain) = (start(), start());
+            let mut requests = Vec::new();
+            for _ in 0..60 {
+                let n = 1 + next(2) as usize;
+                let pairs = backend == AlgebraBackend::Native;
+                let lhs: Vec<LNTerm> = (0..n).map(|_| term(&mut next, 0, 2, pairs)).collect();
+                let rhs: Vec<LNTerm> = (0..n).map(|_| term(&mut next, 3, 2, pairs)).collect();
+                let shift = i128::from(next(12) as u8) - 3;
+                requests.push((lhs, rhs, shift));
+            }
+            // Every request twice, the second time from the memo.
+            for (lhs, rhs, shift) in requests.iter().chain(&requests) {
+                let refs: Vec<&LNTerm> = rhs.iter().collect();
+                let built: Vec<Equal<LNTerm>> = lhs
+                    .iter()
+                    .zip(rhs)
+                    .map(|(l, r)| {
+                        let r = r.clone().map_free_monotone(&mut |v: LVar| LVar {
+                            idx: tamarin_utils::fresh::shift_index(v.idx, *shift),
+                            ..v
+                        });
+                        Equal::new(l.clone(), r)
+                    })
+                    .collect();
+                assert_eq!(
+                    EqsKey::hash_of_shifted(lhs, &refs, *shift),
+                    EqsKey::hash_of(&built, false)
+                );
+                let expected = plain
+                    .unify(&built)
+                    .unwrap_or_else(|e| panic!("{backend:?} {e:?}: {built:?}"));
+                let answer = shifted
+                    .unify_shifted(lhs, &refs, *shift, || built.clone())
+                    .unwrap();
+                assert_eq!(answer, expected, "{backend:?}: {built:?}");
+            }
+            let (a, b) = (shifted.provenance(), plain.provenance());
+            for origin in [
+                Origin::Proved,
+                Origin::Assumed,
+                Origin::NativeRust,
+                Origin::SharedRust,
+                Origin::Maude,
+            ] {
+                assert_eq!(
+                    a.fresh(Command::Unify, origin),
+                    b.fresh(Command::Unify, origin)
+                );
+                assert_eq!(
+                    a.cached(Command::Unify, origin),
+                    b.cached(Command::Unify, origin)
+                );
+            }
+            assert!(
+                [Origin::Proved, Origin::NativeRust, Origin::SharedRust]
+                    .iter()
+                    .any(|o| a.cached(Command::Unify, *o) > 0),
+                "{backend:?}: the repeats are answered from the memo"
+            );
+        }
+    }
+}
