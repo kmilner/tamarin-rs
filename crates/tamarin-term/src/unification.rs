@@ -308,6 +308,25 @@ where
         Some(p) => p,
         None => return MatchOutcome::NoMatcher,
     };
+    solve_match_pairs(
+        sort_of_const,
+        bindable,
+        pairs.iter().map(|(term, pattern)| (term, pattern)),
+    )
+}
+
+/// [`solve_match_lterm`] of `DelayedMatches` over borrowed `(term, pattern)`
+/// pairs: the same matcher, which copies a subterm only to bind it.
+pub fn solve_match_pairs<'t, C, F, B>(
+    sort_of_const: &F,
+    bindable: &B,
+    pairs: impl IntoIterator<Item = (&'t LTerm<C>, &'t LTerm<C>)>,
+) -> MatchOutcome<C>
+where
+    C: Ord + Clone + 't,
+    F: Fn(&C) -> LSort,
+    B: Fn(&LVar) -> bool,
+{
     let mut mapping: BTreeMap<LVar, LTerm<C>> = BTreeMap::new();
     for (term, pattern) in pairs {
         match match_raw(sort_of_const, bindable, &mut mapping, term, pattern) {
@@ -323,8 +342,8 @@ fn match_raw<C, F, B>(
     sort_of_const: &F,
     bindable: &B,
     mapping: &mut BTreeMap<LVar, LTerm<C>>,
-    t: LTerm<C>,
-    p: LTerm<C>,
+    t: &LTerm<C>,
+    p: &LTerm<C>,
 ) -> Result<(), UnifyError>
 where
     C: Ord + Clone,
@@ -333,21 +352,21 @@ where
 {
     match p {
         // A skolemised variable is a constant: HS `(Lit (Con ct), Lit (Con cp))`.
-        Term::Lit(Lit::Var(vp)) if !bindable(&vp) => match t {
+        Term::Lit(Lit::Var(vp)) if !bindable(vp) => match t {
             Term::Lit(Lit::Var(vt)) if vt == vp => Ok(()),
             _ => Err(UnifyError::NoUnifier),
         },
         Term::Lit(Lit::Var(vp)) => {
-            if let Some(existing) = mapping.get(&vp) {
-                if existing == &t {
+            if let Some(existing) = mapping.get(vp) {
+                if existing == t {
                     return Ok(());
                 }
                 return Err(UnifyError::NoUnifier);
             }
-            if !sort_geq_lterm(sort_of_const, &vp, &t) {
+            if !sort_geq_lterm(sort_of_const, vp, t) {
                 return Err(UnifyError::NoUnifier);
             }
-            mapping.insert(vp, t);
+            mapping.insert(*vp, t.clone());
             Ok(())
         }
         Term::Lit(Lit::Con(cp)) => match t {
@@ -356,7 +375,7 @@ where
         },
         Term::App(FunSym::NoEq(pf), pargs) => match t {
             Term::App(FunSym::NoEq(tf), targs) if tf == pf && targs.len() == pargs.len() => {
-                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                for (a, b) in targs.iter().zip(pargs.iter()) {
                     match_raw(sort_of_const, bindable, mapping, a, b)?;
                 }
                 Ok(())
@@ -365,7 +384,7 @@ where
         },
         Term::App(FunSym::List, pargs) => match t {
             Term::App(FunSym::List, targs) if targs.len() == pargs.len() => {
-                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                for (a, b) in targs.iter().zip(pargs.iter()) {
                     match_raw(sort_of_const, bindable, mapping, a, b)?;
                 }
                 Ok(())

@@ -2159,3 +2159,66 @@ fn edge_uniqueness_eqs_matches_the_map_grouping() {
     }
     assert!(equations > 100 && clashes > 100);
 }
+
+/// `combine_substs` as it was: insert `b` into a copy of `a`.
+fn combine_substs_by_insertion(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
+    let mut out: std::collections::BTreeMap<
+        tamarin_term::lterm::LVar,
+        tamarin_term::lterm::LNTerm,
+    > = a.iter().map(|(v, t)| (*v, t.clone())).collect();
+    for (k, v) in b.iter() {
+        match out.get(k) {
+            Some(existing) if existing != v => return None,
+            _ => {
+                out.insert(*k, v.clone());
+            }
+        }
+    }
+    Some(LNSubst::from_map(out))
+}
+
+/// The merged union equals the inserted one, conflicts included, on random
+/// pairs of substitutions over shared variables.
+#[test]
+fn combine_substs_equals_combining_by_insertion() {
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let random_subst = |next: &mut dyn FnMut(u64) -> u64| {
+        let len = next(6);
+        LNSubst::from_list((0..len).map(|_| {
+            let v = LVar::new(["x", "y"][next(2) as usize], LSort::Msg, next(5));
+            let t = match next(3) {
+                0 => mk_var_l("a", next(3), LSort::Msg),
+                1 => tamarin_term::builtin::pair(
+                    mk_var_l("a", next(2), LSort::Msg),
+                    mk_var_l("b", next(2), LSort::Msg),
+                ),
+                // Sometimes the variable itself, which `from_list` drops.
+                _ => tamarin_term::vterm::var_term(v),
+            };
+            (v, t)
+        }))
+    };
+    let (mut conflicts, mut unions) = (0, 0);
+    for _ in 0..20_000 {
+        let a = random_subst(&mut next);
+        let b = random_subst(&mut next);
+        let want = combine_substs_by_insertion(&a, &b);
+        let got = combine_substs(&a, &b);
+        match (&got, &want) {
+            (None, None) => conflicts += 1,
+            (Some(g), Some(w)) => {
+                unions += 1;
+                assert_eq!(g.to_list(), w.to_list());
+            }
+            _ => panic!("{a:?} {b:?}: {got:?} vs {want:?}"),
+        }
+    }
+    assert!(conflicts > 1000 && unions > 1000, "{conflicts} {unions}");
+}
