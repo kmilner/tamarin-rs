@@ -1552,3 +1552,107 @@ fn subst_system_delta_pass_equals_full_pass() {
     }
     assert!(deltas > 0, "no pass took the delta path");
 }
+
+/// `node_ids_settled` holds only where a node-id round of `subst_system`
+/// (rename every id, then group by id) gives back the nodes as they are, with
+/// no collision: pseudo-random node lists (any order, repeated ids) under
+/// substitutions binding node and message variables.
+#[test]
+fn node_ids_settled_only_where_the_round_changes_nothing() {
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::Lit;
+    let names = ["r0", "r1", "r2", "r3", "r4", "r5"];
+    let rule = |k: usize| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(names[k]),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: vec![],
+            }),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let node = |k: u64| LVar::new("i", LSort::Node, k);
+    let mut r = DeltaLcg(0xD17A_0003);
+    let (mut settled, mut unsettled) = (0, 0);
+    for _ in 0..4000 {
+        let mut nodes: Vec<(NodeId, RuleACInst)> = (0..r.range(6) as usize)
+            .map(|k| (node(r.range(6)), rule(k)))
+            .collect();
+        if r.range(2) == 0 {
+            nodes.sort_by_key(|(id, _)| *id);
+        }
+        let mut pairs = Vec::new();
+        for _ in 0..r.range(3) {
+            let v = node(r.range(8));
+            let w = node(r.range(8));
+            if v != w {
+                pairs.push((v, tamarin_term::term::Term::Lit(Lit::Var(w))));
+            }
+        }
+        for _ in 0..r.range(3) {
+            pairs.push((r.var(), r.term(1)));
+        }
+        let subst = tamarin_term::subst::Subst::from_list(pairs);
+        let no_disj = |_: &[Guarded]| None;
+        let pass = crate::apply::SystemSubst::new(&subst, false, &no_disj);
+        let renamed: Vec<_> = nodes
+            .iter()
+            .map(|(id, ru)| (id.apply(&pass), ru.clone()))
+            .collect();
+        let grouped = group_node_rules(renamed);
+        let unchanged = grouped.nodes == nodes && grouped.equalities.is_empty();
+        if node_ids_settled(&nodes, &subst) {
+            settled += 1;
+            assert!(unchanged, "settled but changed: {nodes:?} under {subst:?}");
+        } else {
+            unsettled += 1;
+        }
+    }
+    assert!(settled > 0 && unsettled > 0, "{settled} {unsettled}");
+}
+
+/// `goal_rewrites` is the rewrite of every goal in stored order when one
+/// goal changes, and `None` exactly when none does.
+#[test]
+fn goal_rewrites_is_each_goals_rewrite() {
+    use crate::constraint::constraints::Goal;
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut r = DeltaLcg(0xD17A_0004);
+    let (mut some, mut none) = (0, 0);
+    for _ in 0..3000 {
+        let goals: Vec<(Goal, crate::constraint::system::GoalStatus)> = (0..r.range(6))
+            .map(|_| {
+                let node = LVar::new("i", LSort::Node, r.range(3));
+                let goal = if r.range(2) == 0 {
+                    Goal::Action(node, crate::fact::ku_fact(r.term(2)))
+                } else {
+                    Goal::Premise(
+                        (node, crate::rule::PremIdx(0)),
+                        crate::fact::ku_fact(r.term(1)),
+                    )
+                };
+                (goal, Default::default())
+            })
+            .collect();
+        let subst = r.subst();
+        let no_disj = |_: &[Guarded]| None;
+        let pass = crate::apply::SystemSubst::new(&subst, true, &no_disj);
+        let each: Vec<Option<Goal>> = goals.iter().map(|(g, _)| g.apply_changed(&pass)).collect();
+        match goal_rewrites(&goals, &pass) {
+            Some(rewrites) => {
+                some += 1;
+                assert_eq!(rewrites, each);
+                assert!(each.iter().any(Option::is_some));
+            }
+            None => {
+                none += 1;
+                assert!(each.iter().all(Option::is_none));
+            }
+        }
+    }
+    assert!(some > 0 && none > 0, "{some} {none}");
+}
