@@ -296,6 +296,61 @@ fn bloom_miss_implies_no_change() {
     );
 }
 
+/// The whole-system pass's fact skip ([`crate::apply::SystemSubst::skips_fact`])
+/// fires only on facts the substitution leaves unchanged: neither its bloom
+/// test nor its maximum-index test skips a fact that holds a domain variable.
+/// Indices range wider than in [`rand_term`] so both tests fire.
+#[test]
+fn system_subst_skip_implies_no_change() {
+    fn wide_term(r: &mut Lcg, depth: u32) -> LNTerm {
+        if depth == 0 || r.range(3) == 0 {
+            let i = r.range(6);
+            let idx = r.range(12);
+            match r.range(3) {
+                0 => mv(&format!("x{i}"), idx),
+                1 => fresh_var(&format!("n{i}"), idx),
+                _ => pub_var(&format!("p{i}"), idx),
+            }
+        } else {
+            pair(wide_term(r, depth - 1), wide_term(r, depth - 1))
+        }
+    }
+    let no_disj = |_: &[crate::guarded::Guarded]| None;
+    let mut r = Lcg(0x5EED_0001);
+    let (mut by_bloom, mut by_max) = (0u64, 0u64);
+    for _ in 0..20000 {
+        let arity = 1 + r.range(3) as usize;
+        let terms: Vec<LNTerm> = (0..arity).map(|_| wide_term(&mut r, 3)).collect();
+        let fa = Fact::fresh(FactTag::Proto(Multiplicity::Linear, "P", arity), terms);
+        let ndom = r.range(4);
+        let pairs: Vec<(LVar, LNTerm)> = (0..ndom)
+            .map(|_| {
+                let i = r.range(6);
+                let v = LVar::new(format!("x{i}"), LSort::Msg, r.range(12));
+                (v, wide_term(&mut r, 1))
+            })
+            .collect();
+        let subst: Subst<_, _> = Subst::from_list(pairs);
+        let pass = crate::apply::SystemSubst::new(&subst, true, &no_disj);
+        if pass.skips_fact(&fa) {
+            let dom_bloom = subst.dom().fold(0u64, |b, v| b | var_bit(v));
+            if fa.bloom() & dom_bloom == 0 {
+                by_bloom += 1;
+            } else {
+                by_max += 1;
+            }
+            assert!(
+                fa.apply_changed(&subst).is_none(),
+                "the pass skipped a fact the substitution changes: fact={fa:?} subst={subst:?}"
+            );
+        }
+    }
+    assert!(
+        by_bloom > 0 && by_max > 0,
+        "both skip tests must fire: bloom {by_bloom}, maximum index {by_max}"
+    );
+}
+
 /// Trait contract: two facts equal-but-for-fingerprints compare `==`,
 /// `Ord`-equal and hash equal.  Pins that the manual `Eq`/`Ord`/`Hash` stay
 /// blind to BOTH out-of-band caches (`bloom` and `max_var`).

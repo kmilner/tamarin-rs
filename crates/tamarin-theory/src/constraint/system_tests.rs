@@ -156,7 +156,9 @@ fn stamps_and_marker_excluded_from_partial_eq() {
 #[test]
 fn content_untracked_callers_are_enumerated() {
     const ALLOWED: &[&str] = &[
-        "subst_system_once",
+        // `subst_system_once`'s rewrite of the fields after the node ids;
+        // the pass folds its change flags into the stamp and marker.
+        "subst_fields",
         // Extracted node-ID phase: lowering mutations invalidate both max
         // caches (which bumps content_stamp); subst_system_once folds its
         // change flag into the final verified-identity marker decision.
