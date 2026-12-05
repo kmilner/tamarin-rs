@@ -959,14 +959,14 @@ impl GuardWalk<'_, '_> {
         // Without a semi-naive restriction every assignment counts as using
         // a new action.
         let uses_new = self.seminaive.is_none();
-        self.rec(0, &LNSubst::empty(), uses_new)?;
+        self.rec(0, &Bindings::default(), uses_new)?;
         Ok(self.attempts)
     }
 
     fn rec(
         &mut self,
         guard_idx: usize,
-        acc: &LNSubst,
+        acc: &Bindings,
         uses_new: bool,
     ) -> Result<(), crate::prove::ProveError> {
         use crate::atom::ProtoAtom;
@@ -988,11 +988,11 @@ impl GuardWalk<'_, '_> {
                 .iter()
                 .map(|g| {
                     crate::guarded::lift_free_atom(&crate::atom::map_atom(g, &mut |t| {
-                        tamarin_term::subst::apply_vterm(acc, t.clone())
+                        tamarin_term::apply::Apply::apply(t.clone(), acc)
                     }))
                 })
                 .collect();
-            let body_subst = subst_guarded(self.body, acc);
+            let body_subst = subst_guarded(self.body, &acc.to_subst());
             // HS `insertImpliedFormulas` normalises each instance before its
             // membership test against both stores (150f5eba).
             let implied = crate::guarded::normalise_stored_formula_owned(crate::guarded::gall(
@@ -1021,7 +1021,7 @@ impl GuardWalk<'_, '_> {
             ProtoAtom::Action(g_time, g_fact) => {
                 // `applySkAction subst (a, fa)` (System.hs).
                 let g_fact_subst = tamarin_term::apply::Apply::apply(g_fact.clone(), acc);
-                let g_time_subst = tamarin_term::subst::apply_vterm(acc, g_time.clone());
+                let g_time_subst = tamarin_term::apply::Apply::apply(g_time.clone(), acc);
                 let tag_group = self
                     .actions_by_tag
                     .get(&g_fact_subst.tag)
@@ -1049,7 +1049,7 @@ impl GuardWalk<'_, '_> {
                     }
                     // Each AC matcher is its own candidate (`candidateSubsts`).
                     self.attempts += 1;
-                    let substs_here = match_atom_via_session(
+                    let substs_here = match_atom_bindings(
                         self.algebra,
                         self.vars,
                         &self.pattern_vars,
@@ -1076,8 +1076,8 @@ impl GuardWalk<'_, '_> {
             ProtoAtom::EqE(s, t) => {
                 // `candidateSubsts subst ((GEqE s' t'):as)` (System.hs): the
                 // side without unbound pattern variables is the subject.
-                let s_subst = tamarin_term::subst::apply_vterm(acc, s.clone());
-                let t_subst = tamarin_term::subst::apply_vterm(acc, t.clone());
+                let s_subst = tamarin_term::apply::Apply::apply(s.clone(), acc);
+                let t_subst = tamarin_term::apply::Apply::apply(t.clone(), acc);
                 let s_has_pat = atom_has_unbound_pattern_var(&s_subst, self.vars);
                 let t_has_pat = atom_has_unbound_pattern_var(&t_subst, self.vars);
                 let (subj_term, pat_term) = match (s_has_pat, t_has_pat) {
@@ -1091,7 +1091,7 @@ impl GuardWalk<'_, '_> {
                 for m in
                     match_skolemized(self.algebra, &self.pattern_vars, &[(&subj_term, &pat_term)])?
                 {
-                    let subst_here = LNSubst::from_list(m);
+                    let subst_here = Bindings::from_list(m);
                     let Some(combined) = combine_substs(acc, &subst_here) else {
                         continue;
                     };
@@ -1104,16 +1104,97 @@ impl GuardWalk<'_, '_> {
     }
 }
 
+/// A substitution as its bindings in ascending variable order, none binding
+/// a variable to itself: the contents of an `LNSubst`, kept in a vector for
+/// the guard walk, which builds one per matcher and per step. It answers
+/// every lookup as the `LNSubst` with these bindings does, so a term or fact
+/// rewritten with it is the one the `LNSubst` gives.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Bindings(Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>);
+
+impl Bindings {
+    /// `LNSubst::from_list`: trivial bindings are dropped, then a later
+    /// binding of a variable replaces an earlier one.
+    fn from_list(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        Self::last_wins(pairs.into_iter().filter(|(v, t)| !binds_to_itself(v, t)))
+    }
+
+    /// `LNSubst::from_map` of a map built by inserting `pairs` in order: a
+    /// later binding of a variable replaces an earlier one, then trivial
+    /// bindings are dropped.
+    fn from_inserts(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        let mut bindings = Self::last_wins(pairs);
+        bindings.0.retain(|(v, t)| !binds_to_itself(v, t));
+        bindings
+    }
+
+    /// The bindings sorted by variable, keeping the last of each variable.
+    fn last_wins(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        let mut pairs: Vec<_> = pairs.into_iter().collect();
+        // Stable, so the bindings of one variable keep their order.
+        pairs.sort_by_key(|a| a.0);
+        let mut out: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> =
+            Vec::with_capacity(pairs.len());
+        for (v, t) in pairs {
+            match out.last_mut() {
+                Some(last) if last.0 == v => last.1 = t,
+                _ => out.push((v, t)),
+            }
+        }
+        Bindings(out)
+    }
+
+    /// The `LNSubst` with these bindings.
+    fn to_subst(&self) -> LNSubst {
+        LNSubst::from_map(self.0.iter().cloned().collect())
+    }
+
+    /// The binding of `v`, if any.
+    fn image_of(&self, v: &tamarin_term::lterm::LVar) -> Option<&tamarin_term::lterm::LNTerm> {
+        self.0
+            .binary_search_by(|(k, _)| k.cmp(v))
+            .ok()
+            .map(|at| &self.0[at].1)
+    }
+}
+
+impl tamarin_term::apply::LeafSubst for Bindings {
+    type Const = tamarin_term::lterm::Name;
+    type Var = tamarin_term::lterm::LVar;
+
+    fn image_of(&self, v: &tamarin_term::lterm::LVar) -> Option<&tamarin_term::lterm::LNTerm> {
+        Bindings::image_of(self, v)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl crate::fact::FactSubst for Bindings {}
+
+/// Whether `t` is the variable `v` itself, a binding `LNSubst` drops.
+fn binds_to_itself(v: &tamarin_term::lterm::LVar, t: &tamarin_term::lterm::LNTerm) -> bool {
+    matches!(t, tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(w)) if w == v)
+}
+
 /// Combine two substitutions. If they map the same key to different
 /// terms, return None. Otherwise return the union.
 ///
-/// Both maps iterate in key order, so the union is merged in one pass and
-/// built in bulk rather than by inserting into a copy of `a`.
-fn combine_substs(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
+/// Both iterate in key order, so the union is merged in one pass. Neither
+/// binds a variable to itself, so neither does the union.
+fn combine_substs(a: &Bindings, b: &Bindings) -> Option<Bindings> {
     use std::cmp::Ordering;
-    let mut merged: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> = Vec::new();
-    let mut a_items = a.iter().peekable();
-    let mut b_items = b.iter().peekable();
+    let mut merged: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> =
+        Vec::with_capacity(a.0.len() + b.0.len());
+    let mut a_items = a.0.iter().peekable();
+    let mut b_items = b.0.iter().peekable();
     loop {
         let next = match (a_items.peek(), b_items.peek()) {
             (Some((ka, _)), Some((kb, _))) => ka.cmp(kb),
@@ -1125,17 +1206,17 @@ fn combine_substs(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
             Ordering::Less => a_items.next()?,
             Ordering::Greater => b_items.next()?,
             Ordering::Equal => {
-                let (k, va) = a_items.next()?;
-                let (_, vb) = b_items.next()?;
-                if va != vb {
+                let (_, va) = a_items.next()?;
+                let binding = b_items.next()?;
+                if *va != binding.1 {
                     return None;
                 }
-                (k, vb)
+                binding
             }
         };
         merged.push((*k, v.clone()));
     }
-    Some(LNSubst::from_map(merged.into_iter().collect()))
+    Some(Bindings(merged))
 }
 
 /// True iff a term mentions any `LVar` whose `(name, idx)` is in `vars` —
@@ -1155,8 +1236,8 @@ fn atom_has_unbound_pattern_var(
     }
 }
 
-/// HS `matchAction` (Guarded.hs) for one guard against one system action:
-/// the matchers binding the universal's variables (`pattern_vars`).
+/// [`match_atom_bindings`] as `LNSubst`s.
+#[cfg(test)]
 fn match_atom_via_session(
     algebra: &tamarin_term::algebra_session::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
@@ -1166,12 +1247,29 @@ fn match_atom_via_session(
     i: &crate::constraint::constraints::NodeId,
     sys_args: &[tamarin_term::lterm::LNTerm],
 ) -> Result<Vec<LNSubst>, crate::prove::ProveError> {
+    Ok(
+        match_atom_bindings(algebra, vars, pattern_vars, g_fact, g_time, i, sys_args)?
+            .iter()
+            .map(Bindings::to_subst)
+            .collect(),
+    )
+}
+
+/// HS `matchAction` (Guarded.hs) for one guard against one system action:
+/// the matchers binding the universal's variables (`pattern_vars`).
+fn match_atom_bindings(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    vars: &[tamarin_term::lterm::LVar],
+    pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
+    g_fact: &crate::fact::LNFact,
+    g_time: &tamarin_term::lterm::LNTerm,
+    i: &crate::constraint::constraints::NodeId,
+    sys_args: &[tamarin_term::lterm::LNTerm],
+) -> Result<Vec<Bindings>, crate::prove::ProveError> {
     use tamarin_term::term::Term as LTerm;
     use tamarin_term::vterm::Lit as LLit;
-    let mut base_subst: std::collections::BTreeMap<
-        tamarin_term::lterm::LVar,
-        tamarin_term::lterm::LNTerm,
-    > = std::collections::BTreeMap::new();
+    // The time's binding, if the time is a universal's variable.
+    let mut base_subst: Option<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> = None;
 
     // The time is matched with the fact: an unbound universal binds to `i`;
     // a time already bound by an earlier guard (a skolem constant in
@@ -1182,14 +1280,14 @@ fn match_atom_via_session(
     if vars.iter().any(|v| v.name == g_t.name && v.idx == g_t.idx) {
         // `i.name` is interned already, so the variable is built in place
         // rather than through `LVar::new`, which would intern it again.
-        base_subst.insert(
+        base_subst = Some((
             *g_t,
             tamarin_term::vterm::var_term(tamarin_term::lterm::LVar {
                 name: i.name,
                 sort: tamarin_term::lterm::LSort::Node,
                 idx: i.idx,
             }),
-        );
+        ));
     } else if !(g_t.name == i.name && g_t.idx == i.idx) {
         // Bound (ground) time that is not this system node — no match.
         return Ok(Vec::new());
@@ -1200,11 +1298,7 @@ fn match_atom_via_session(
         sys_args.iter().zip(g_fact.terms().iter()).collect();
     Ok(match_skolemized(algebra, pattern_vars, &pairs)?
         .into_iter()
-        .map(|m| {
-            let mut subst = base_subst.clone();
-            subst.extend(m);
-            LNSubst::from_map(subst)
-        })
+        .map(|m| Bindings::from_inserts(base_subst.iter().cloned().chain(m)))
         .collect())
 }
 

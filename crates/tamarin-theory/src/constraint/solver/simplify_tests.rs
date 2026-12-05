@@ -2210,7 +2210,11 @@ fn combine_substs_equals_combining_by_insertion() {
         let a = random_subst(&mut next);
         let b = random_subst(&mut next);
         let want = combine_substs_by_insertion(&a, &b);
-        let got = combine_substs(&a, &b);
+        let got = combine_substs(
+            &Bindings::from_list(a.to_list()),
+            &Bindings::from_list(b.to_list()),
+        )
+        .map(|union| union.to_subst());
         match (&got, &want) {
             (None, None) => conflicts += 1,
             (Some(g), Some(w)) => {
@@ -2407,4 +2411,59 @@ fn node_rules_are_each_ids_first_rule() {
         }
     }
     assert!(ascending > 0 && other > 0, "{ascending} {other}");
+}
+
+/// `Bindings` holds what `LNSubst` holds when built the same way — from a
+/// list (`from_list`) or by inserting into a map (`from_map` after
+/// `extend`) — with repeated variables and trivial bindings in the input,
+/// answers the same lookups, and rewrites terms and facts as the `LNSubst`
+/// does.
+#[test]
+fn bindings_are_the_lnsubst_they_stand_for() {
+    use tamarin_term::apply::Apply;
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut state: u64 = 0x510e_527f_ade6_82d1;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let var = |next: &mut dyn FnMut(u64) -> u64| {
+        LVar::new(["x", "y"][next(2) as usize], LSort::Msg, next(4))
+    };
+    let term = |next: &mut dyn FnMut(u64) -> u64, v: LVar| match next(4) {
+        0 => mk_var_l("a", next(3), LSort::Msg),
+        1 => tamarin_term::builtin::pair(
+            mk_var_l("x", next(4), LSort::Msg),
+            mk_var_l("b", next(2), LSort::Msg),
+        ),
+        2 => mk_var_l("y", next(4), LSort::Msg),
+        _ => tamarin_term::vterm::var_term(v),
+    };
+    for _ in 0..5000 {
+        let pairs: Vec<(LVar, tamarin_term::lterm::LNTerm)> = (0..next(7))
+            .map(|_| {
+                let v = var(&mut next);
+                (v, term(&mut next, v))
+            })
+            .collect();
+        let listed = Bindings::from_list(pairs.clone());
+        let want = LNSubst::from_list(pairs.clone());
+        assert_eq!(listed.to_subst(), want);
+        assert_eq!(listed.0, want.to_list());
+        let mut map = std::collections::BTreeMap::new();
+        map.extend(pairs.clone());
+        let inserted = Bindings::from_inserts(pairs.clone());
+        let want_map = LNSubst::from_map(map);
+        assert_eq!(inserted.0, want_map.to_list());
+        for _ in 0..6 {
+            let v = var(&mut next);
+            assert_eq!(listed.image_of(&v), want.image_of(&v));
+            let t = tamarin_term::builtin::pair(term(&mut next, v), term(&mut next, v));
+            assert_eq!(t.apply_changed(&listed), t.apply_changed(&want));
+            let fa = crate::fact::ku_fact(t);
+            assert_eq!(fa.apply_changed(&listed), fa.apply_changed(&want));
+        }
+    }
 }
