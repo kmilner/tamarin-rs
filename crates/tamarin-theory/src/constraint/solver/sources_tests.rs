@@ -557,6 +557,35 @@ fn some_inst_system_keeps_the_seeded_vars_and_draws_in_hs_field_order() {
     );
 }
 
+/// Instantiating a refined case from its listed free variables gives the
+/// system and the fresh supply that `some_inst_system` gives, whichever
+/// variables are kept and wherever the supply starts, also for a system
+/// whose variables repeat across fields.
+#[test]
+fn some_inst_listed_equals_some_inst_system() {
+    use tamarin_term::builtin::pair;
+    let mut repeated = system_with_a_variable_per_field(pair(mterm(11), mterm(40)));
+    Arc::make_mut(&mut repeated.content_mut().nodes).push((nvar(31), rule_holding(mterm(40))));
+    for sys in [
+        system_with_a_variable_per_field(mterm(11)),
+        repeated,
+        System::empty(),
+    ] {
+        let refined = RefinedCase::new((vec!["case".to_string()], sys.clone()));
+        for keep in [vec![], vec![nvar(10), mvar(11)], vec![mvar(40), nvar(31)]] {
+            for seed in [0, 7, 500] {
+                let mut want_fresh = FastFreshState::seeded(seed);
+                let want = some_inst_system(sys.clone(), &keep, &mut want_fresh);
+                let mut got_fresh = FastFreshState::seeded(seed);
+                let got = some_inst_listed(sys.clone(), &refined.frees, &keep, &mut got_fresh);
+                assert_eq!(got, want);
+                assert_eq!(frees_list(&got), frees_list(&want));
+                assert_eq!(got_fresh.next_index(), want_fresh.next_index());
+            }
+        }
+    }
+}
+
 // =========================================================================
 // compute_rename_map
 // =========================================================================
