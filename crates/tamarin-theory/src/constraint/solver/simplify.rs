@@ -1088,11 +1088,9 @@ impl GuardWalk<'_, '_> {
                     (true, true) => return Ok(()),
                 };
                 // `matchTerm term pat` (Guarded.hs).
-                for m in match_skolemized(
-                    self.algebra,
-                    &self.pattern_vars,
-                    vec![(subj_term, pat_term)],
-                )? {
+                for m in
+                    match_skolemized(self.algebra, &self.pattern_vars, &[(&subj_term, &pat_term)])?
+                {
                     let subst_here = LNSubst::from_list(m);
                     let Some(combined) = combine_substs(acc, &subst_here) else {
                         continue;
@@ -1108,20 +1106,36 @@ impl GuardWalk<'_, '_> {
 
 /// Combine two substitutions. If they map the same key to different
 /// terms, return None. Otherwise return the union.
+///
+/// Both maps iterate in key order, so the union is merged in one pass and
+/// built in bulk rather than by inserting into a copy of `a`.
 fn combine_substs(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
-    let mut out: std::collections::BTreeMap<
-        tamarin_term::lterm::LVar,
-        tamarin_term::lterm::LNTerm,
-    > = a.iter().map(|(v, t)| (*v, t.clone())).collect();
-    for (k, v) in b.iter() {
-        match out.get(k) {
-            Some(existing) if existing != v => return None,
-            _ => {
-                out.insert(*k, v.clone());
+    use std::cmp::Ordering;
+    let mut merged: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> = Vec::new();
+    let mut a_items = a.iter().peekable();
+    let mut b_items = b.iter().peekable();
+    loop {
+        let next = match (a_items.peek(), b_items.peek()) {
+            (Some((ka, _)), Some((kb, _))) => ka.cmp(kb),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        let (k, v) = match next {
+            Ordering::Less => a_items.next()?,
+            Ordering::Greater => b_items.next()?,
+            Ordering::Equal => {
+                let (k, va) = a_items.next()?;
+                let (_, vb) = b_items.next()?;
+                if va != vb {
+                    return None;
+                }
+                (k, vb)
             }
-        }
+        };
+        merged.push((*k, v.clone()));
     }
-    Some(LNSubst::from_map(out))
+    Some(LNSubst::from_map(merged.into_iter().collect()))
 }
 
 /// True iff a term mentions any `LVar` whose `(name, idx)` is in `vars` —
@@ -1166,13 +1180,15 @@ fn match_atom_via_session(
         return Ok(Vec::new());
     };
     if vars.iter().any(|v| v.name == g_t.name && v.idx == g_t.idx) {
+        // `i.name` is interned already, so the variable is built in place
+        // rather than through `LVar::new`, which would intern it again.
         base_subst.insert(
             *g_t,
-            tamarin_term::vterm::var_term(tamarin_term::lterm::LVar::new(
-                i.name,
-                tamarin_term::lterm::LSort::Node,
-                i.idx,
-            )),
+            tamarin_term::vterm::var_term(tamarin_term::lterm::LVar {
+                name: i.name,
+                sort: tamarin_term::lterm::LSort::Node,
+                idx: i.idx,
+            }),
         );
     } else if !(g_t.name == i.name && g_t.idx == i.idx) {
         // Bound (ground) time that is not this system node — no match.
@@ -1180,12 +1196,9 @@ fn match_atom_via_session(
     }
 
     // HS `matchFact` (Guarded.hs): one problem over all argument pairs.
-    let pairs = sys_args
-        .iter()
-        .cloned()
-        .zip(g_fact.terms().iter().cloned())
-        .collect();
-    Ok(match_skolemized(algebra, pattern_vars, pairs)?
+    let pairs: Vec<(&tamarin_term::lterm::LNTerm, &tamarin_term::lterm::LNTerm)> =
+        sys_args.iter().zip(g_fact.terms().iter()).collect();
+    Ok(match_skolemized(algebra, pattern_vars, &pairs)?
         .into_iter()
         .map(|m| {
             let mut subst = base_subst.clone();
@@ -1202,13 +1215,13 @@ fn match_atom_via_session(
 fn match_skolemized(
     algebra: &tamarin_term::algebra_session::AlgebraSession,
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-    pairs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)>,
+    pairs: &[(&tamarin_term::lterm::LNTerm, &tamarin_term::lterm::LNTerm)],
 ) -> Result<
     Vec<Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>>,
     crate::prove::ProveError,
 > {
     use tamarin_term::algebra_provenance::SolverAnswer;
-    use tamarin_term::unification::{solve_match_lterm, MatchOutcome};
+    use tamarin_term::unification::{solve_match_pairs, MatchOutcome};
     // An empty problem has the empty matcher on every backend.
     if pairs.is_empty() {
         return Ok(vec![Vec::new()]);
@@ -1217,8 +1230,11 @@ fn match_skolemized(
     // Proved-only asks the matcher every time
     // (`AlgebraBackend::may_settle_matches_in_rust`).
     let local = if algebra.backend().may_settle_matches_in_rust() {
-        let problem = tamarin_term::rewriting::Match::DelayedMatches(pairs.clone());
-        solve_match_lterm(&tamarin_term::lterm::sort_of_name, &bindable, problem)
+        solve_match_pairs(
+            &tamarin_term::lterm::sort_of_name,
+            &bindable,
+            pairs.iter().copied(),
+        )
     } else {
         MatchOutcome::NeedsAc
     };
@@ -1231,10 +1247,10 @@ fn match_skolemized(
         MatchOutcome::NoMatcher => Ok(Vec::new()),
         MatchOutcome::NeedsAc => {
             let eqs: Vec<_> = pairs
-                .into_iter()
+                .iter()
                 .map(|(subject, pattern)| tamarin_term::rewriting::Equal {
-                    lhs: pattern,
-                    rhs: subject,
+                    lhs: (*pattern).clone(),
+                    rhs: (*subject).clone(),
                 })
                 .collect();
             // A Maude failure is an error, never an absent match.
@@ -1706,6 +1722,7 @@ fn fresh_var_occurrences(
     )],
     reducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
 ) -> tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<usize>> {
+    let reducible = crate::tools::subterm_store::ReducibleSyms::new(reducible);
     let mut occurrences: tamarin_utils::FastMap<_, Vec<usize>> = suppliers
         .iter()
         .map(|(_, fresh_var)| (*fresh_var, Vec::new()))
@@ -1714,7 +1731,7 @@ fn fresh_var_occurrences(
         for fact in rule.premises.iter().chain(rule.actions.iter()) {
             for term in fact.terms().iter() {
                 crate::tools::subterm_store::for_each_fresh_var_not_below_reducible(
-                    reducible,
+                    &reducible,
                     term,
                     &mut |fresh_var| {
                         if let Some(positions) = occurrences.get_mut(&fresh_var)
@@ -1742,8 +1759,12 @@ impl std::hash::Hash for NodeKey {
 }
 
 /// HS's `M.lookup v sNodes` for the fresh-ordering pass: each node id's
-/// first rule, like [`crate::constraint::system::NodeRuleMap`].
-type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, &'a crate::rule::RuleACInst>;
+/// first rule, like [`crate::constraint::system::NodeRuleMap`], with its
+/// [`crate::rule::unifiability_key`].
+type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, KeyedRule<'a>>;
+
+/// A rule with its [`crate::rule::unifiability_key`].
+type KeyedRule<'a> = (&'a crate::rule::RuleACInst, u64);
 
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
@@ -1786,18 +1807,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
             let mut rules = NodeIdRules::default();
             rules.reserve(nodes_snapshot.len());
             for (id, rule) in nodes_snapshot.iter() {
-                rules.entry(NodeKey(*id)).or_insert(rule);
+                rules
+                    .entry(NodeKey(*id))
+                    .or_insert_with(|| (rule, crate::rule::unifiability_key(rule)));
             }
             rules
         })
     };
     let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
-    // pass rather than reading as "unifiable".
-    let non_unifiable = |i: Option<&crate::rule::RuleACInst>,
-                         j: Option<&crate::rule::RuleACInst>| {
-        non_unifiable_rules(&algebra, i, j)
-            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
+    // pass rather than reading as "unifiable". Rules whose unifiability keys
+    // differ are not unifiable, as `unifiable_rule_ac_insts` would answer
+    // without asking the algebra.
+    let non_unifiable = |i: Option<KeyedRule<'_>>, j: Option<KeyedRule<'_>>| match (i, j) {
+        (Some((_, i_key)), Some((_, j_key))) if i_key != j_key => Ok(true),
+        _ => non_unifiable_rules(&algebra, i.map(|(r, _)| r), j.map(|(r, _)| r))
+            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error)),
     };
 
     let mut new_lesses: Vec<(
@@ -1931,7 +1956,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
         crate::constraint::constraints::NodeId,
         (
             Vec<crate::constraint::constraints::NodeId>,
-            Vec<Option<&crate::rule::RuleACInst>>,
+            Vec<Option<KeyedRule<'_>>>,
         ),
     > = std::collections::BTreeMap::new();
     let rules = rules();

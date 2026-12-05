@@ -21,6 +21,7 @@
 
 use crate::constraint::solver::reduction::{GoalBranch, Reduction, SystemBranch};
 use crate::constraint::system::System;
+use std::sync::Arc;
 use tamarin_term::bind::Bindings;
 use tamarin_term::lterm::frees;
 use tamarin_utils::fresh::{after_index, shift_index, FastFreshState};
@@ -103,7 +104,7 @@ struct SourceCases {
     var_bounds: std::sync::OnceLock<Option<(u64, u64)>>,
     /// The refined and deduplicated cases [`apply_source`] computed for the
     /// prepared matches of this source that it applied most recently (see
-    /// [`refined_source_cases`]).
+    /// [`refined_source_cases_listed`]).
     refined: std::sync::Mutex<RefinedMemo>,
 }
 
@@ -112,8 +113,35 @@ struct SourceCases {
 #[derive(Default)]
 struct RefinedMemo {
     /// Each match's cases and the tick of its last use.
-    entries: tamarin_utils::FastMap<PreparedSourceMatch, (Vec<SourceCase>, u64)>,
+    entries: tamarin_utils::FastMap<PreparedSourceMatch, (Vec<RefinedCase>, u64)>,
     tick: u64,
+}
+
+/// A refined case of a source and the free variables of its system, each
+/// once, in the order `HasFrees::for_each_free` first reaches them: the
+/// order in which `someInst` draws their new indices (see
+/// [`some_inst_listed`]).
+#[derive(Clone)]
+struct RefinedCase {
+    case: SourceCase,
+    frees: Arc<[tamarin_term::lterm::LVar]>,
+}
+
+impl RefinedCase {
+    fn new(case: SourceCase) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        let mut seen = tamarin_utils::FastSet::default();
+        let mut frees = Vec::new();
+        case.1.for_each_free(&mut |v| {
+            if seen.insert(*v) {
+                frees.push(*v);
+            }
+        });
+        RefinedCase {
+            case,
+            frees: frees.into(),
+        }
+    }
 }
 
 /// Prepared matches whose refined cases one source keeps; a new match evicts
@@ -1013,17 +1041,31 @@ fn apply_source(
     prepared: &PreparedSourceMatch,
     live_goal: &crate::constraint::constraints::Goal,
 ) -> Result<Vec<SourceBranch>, crate::prove::ProveError> {
-    let refined = refined_source_cases(red.ctx, source, prepared)?;
+    let refined = refined_source_cases_listed(red.ctx, source, prepared)?;
     let keep_vars: Vec<_> = prepared.stable_vars.iter().copied().collect();
     let mut out = Vec::new();
-    for (name, case) in refined {
+    for refined_case in refined {
+        let (name, case) = refined_case.case;
         let mut r = red.fork();
-        let case = some_inst_system(case, &keep_vars, &mut r.fresh);
+        let case = some_inst_listed(case, &refined_case.frees, &keep_vars, &mut r.fresh);
         for branch in conjoin_source_case(r, live_goal, &case)? {
             out.push((name.clone(), branch));
         }
     }
     Ok(out)
+}
+
+/// [`refined_source_cases_listed`] without the free variables.
+#[cfg(test)]
+fn refined_source_cases(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    source: &Source,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+    Ok(refined_source_cases_listed(ctx, source, prepared)?
+        .into_iter()
+        .map(|refined| refined.case)
+        .collect())
 }
 
 /// `refineSource` (Sources.hs) of every case of `source` under `prepared`,
@@ -1038,11 +1080,14 @@ fn apply_source(
 /// result per prepared match and later applications with an equal match
 /// reuse it. Proof search meets the same goal of the same source very often,
 /// because `cleanup` renumbers the variables of every system it stores.
-fn refined_source_cases(
+///
+/// Each case comes with its free variables (see [`RefinedCase`]), which the
+/// memo keeps beside it.
+fn refined_source_cases_listed(
     ctx: &crate::constraint::solver::context::ProofContext,
     source: &Source,
     prepared: &PreparedSourceMatch,
-) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+) -> Result<Vec<RefinedCase>, crate::prove::ProveError> {
     let Some(cases) = source.cases.get() else {
         return Ok(Vec::new());
     };
@@ -1056,7 +1101,10 @@ fn refined_source_cases(
         }
     }
     let input = cases.systems.lock().unwrap().clone();
-    let refined = refine_source_cases(ctx, input, prepared)?;
+    let refined: Vec<RefinedCase> = refine_source_cases(ctx, input, prepared)?
+        .into_iter()
+        .map(RefinedCase::new)
+        .collect();
     let mut memo = cases.refined.lock().unwrap();
     if !memo.entries.contains_key(prepared) {
         if memo.entries.len() >= REFINED_MEMO_LIMIT {
@@ -1076,7 +1124,7 @@ fn refined_source_cases(
     Ok(refined)
 }
 
-/// [`refined_source_cases`] without the memo: refine each case in order and
+/// [`refined_source_cases_listed`] without the memo: refine each case in order and
 /// remove the redundant ones.
 fn refine_source_cases(
     ctx: &crate::constraint::solver::context::ProofContext,
@@ -1186,6 +1234,7 @@ fn rename_system_by(sys: System, shift_amount: i128) -> System {
 /// step's own fresh supply.  `keep` is HS's `frees goal`, seeded into the store as
 /// identity bindings that `importBinding` finds and reuses instead of drawing
 /// (Control/Monad/Bind.hs).
+#[cfg(test)]
 fn some_inst_system(
     sys: System,
     keep: &[tamarin_term::lterm::LVar],
@@ -1196,6 +1245,28 @@ fn some_inst_system(
         bindings.insert(*v, *v);
     }
     tamarin_term::bind::some_inst(sys, &mut bindings, fresh)
+}
+
+/// [`some_inst_system`] of `sys` given `frees`, its free variables each once
+/// in the order `for_each_free` first reaches them. `some_inst` imports a
+/// binding at every occurrence its walk reaches, and only the first import of
+/// a variable draws an index; importing each variable once in first-reach
+/// order makes the same draws in the same order, without walking `sys`.
+fn some_inst_listed(
+    sys: System,
+    frees: &[tamarin_term::lterm::LVar],
+    keep: &[tamarin_term::lterm::LVar],
+    fresh: &mut FastFreshState,
+) -> System {
+    use tamarin_term::lterm::HasFrees;
+    let mut bindings = Bindings::new();
+    for v in keep {
+        bindings.insert(*v, *v);
+    }
+    for v in frees {
+        bindings.import(v, fresh);
+    }
+    sys.map_free(&mut |v| bindings.get(&v).unwrap_or(v))
 }
 
 /// Cheap half of Haskell's `maybeMatcher`.  In particular, reject action
@@ -1256,7 +1327,7 @@ pub(super) fn source_goal_may_match(
 /// failed source match.
 ///
 /// Equal prepared matches of one source refine its cases to equal results,
-/// which [`refined_source_cases`] keeps under this key.
+/// which [`refined_source_cases_listed`] keeps under this key.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PreparedSourceMatch {
     renamed_abstract_node: tamarin_term::lterm::LVar,

@@ -639,7 +639,8 @@ fn one_variable_per_field_system() -> System {
             substs: vec![
                 SubstVFresh::from_list(vec![(mvar(112), mterm(113))]),
                 SubstVFresh::from_list(vec![(mvar(110), mterm(111))]),
-            ],
+            ]
+            .into(),
         }];
     }
     s.content_mut().formulas = vec![Arc::new(last_formula(121)), Arc::new(last_formula(120))];
