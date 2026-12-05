@@ -164,6 +164,11 @@ impl<T> Fact<T> {
     pub fn terms(&self) -> &[T] {
         &self.terms
     }
+    /// The shared list of the terms. A fact's terms change only by
+    /// replacing the list or through `Arc::make_mut`.
+    pub fn terms_arc(&self) -> &Arc<[T]> {
+        &self.terms
+    }
     pub fn arity(&self) -> usize {
         self.terms.len()
     }

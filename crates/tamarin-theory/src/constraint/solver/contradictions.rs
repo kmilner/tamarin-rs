@@ -1674,6 +1674,169 @@ impl LastWalk {
     }
 }
 
+thread_local! {
+    /// The `maybeNonNormalTerms` walk of each fact the last walked snapshots
+    /// on this thread held (see [`FactWalks`]).
+    static FACT_WALKS: std::cell::RefCell<Option<FactWalks>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Facts kept walked beyond those of the last snapshot.
+const FACT_WALKS_SPARE: usize = 1 << 12;
+
+/// [`maybe_non_normal_terms_nodes`], rebuilt from the walk of the last
+/// snapshot on this thread: only the facts that snapshot did not hold are
+/// walked, and only the candidates of the facts that came or went are
+/// counted in or out. With debug assertions the full walk is compared.
+fn maybe_non_normal_terms_by_fact(
+    nodes: &[(NodeId, crate::rule::RuleACInst)],
+    sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+) -> Vec<tamarin_term::lterm::LNTerm> {
+    let base =
+        FACT_WALKS.with(|walks| FactWalks::of(&mut walks.borrow_mut(), sig).walk(nodes, sig));
+    debug_assert_eq!(
+        base,
+        maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast)
+    );
+    base
+}
+
+/// The `maybeNonNormalTerms` walk by fact. The walk of a snapshot is the set
+/// union of the candidates of each fact's terms and of each rule's
+/// `new_vars`, and a fact's terms are immutable while a `Weak` holds their
+/// list: a list changes only through `Arc::make_mut` or by replacement, and
+/// `make_mut` moves the value to a new allocation while a `Weak` points at
+/// it, so a list at a held address is the one walked, and no other list can
+/// take that address. So the candidates are kept per list, with how often
+/// the last snapshot held it (`held`), and `counts` holds every candidate of
+/// the held lists with the number of fact occurrences that contribute it:
+/// its keys are the union over the facts.
+struct FactWalks {
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    facts: tamarin_utils::FastMap<usize, FactWalk>,
+    /// How often the last snapshot held each list, by address.
+    held: tamarin_utils::FastMap<usize, usize>,
+    counts: std::collections::BTreeMap<tamarin_term::lterm::LNTerm, usize>,
+}
+
+/// One fact's terms, walked.
+struct FactWalk {
+    /// Holds the address of the list (see [`FactWalks`]).
+    _terms: std::sync::Weak<[tamarin_term::lterm::LNTerm]>,
+    /// `maybeNotNfSubterms` of the terms, ascending and distinct.
+    candidates: Box<[tamarin_term::lterm::LNTerm]>,
+}
+
+impl FactWalks {
+    /// The walks of this signature, emptied if they were another's.
+    fn of<'a>(
+        slot: &'a mut Option<FactWalks>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+    ) -> &'a mut FactWalks {
+        if !slot
+            .as_ref()
+            .is_some_and(|w| std::ptr::eq(w.sig.as_ptr(), std::sync::Arc::as_ptr(sig)))
+        {
+            *slot = Some(FactWalks {
+                sig: std::sync::Arc::downgrade(sig),
+                facts: Default::default(),
+                held: Default::default(),
+                counts: Default::default(),
+            });
+        }
+        slot.as_mut().unwrap()
+    }
+
+    /// `maybeNonNormalTerms` of `nodes`, ascending and distinct.
+    fn walk(
+        &mut self,
+        nodes: &[(NodeId, crate::rule::RuleACInst)],
+        sig: &tamarin_term::maude_sig::MaudeSig,
+    ) -> Vec<tamarin_term::lterm::LNTerm> {
+        use std::collections::BTreeSet;
+        type Terms = std::sync::Arc<[tamarin_term::lterm::LNTerm]>;
+        let irreducible = &sig.irreducible_fun_syms_fast;
+        let mut held: tamarin_utils::FastMap<usize, (&Terms, usize)> = Default::default();
+        let mut new_vars: BTreeSet<tamarin_term::lterm::LNTerm> = BTreeSet::new();
+        for (_, rule) in nodes {
+            for f in rule
+                .premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+            {
+                let terms = f.terms_arc();
+                let address = std::sync::Arc::as_ptr(terms) as *const () as usize;
+                held.entry(address).or_insert((terms, 0)).1 += 1;
+            }
+            for t in &rule.new_vars {
+                maybe_not_nf_subterms(irreducible, t, &mut new_vars);
+            }
+        }
+        let FactWalks {
+            facts,
+            held: last,
+            counts,
+            ..
+        } = self;
+        // Count out the lists held fewer times than before.
+        for (address, before) in last.iter() {
+            let now = held.get(address).map_or(0, |(_, n)| *n);
+            if now < *before {
+                let gone = before - now;
+                for c in facts[address].candidates.iter() {
+                    let count = counts.get_mut(c).expect("a counted candidate");
+                    *count -= gone;
+                    if *count == 0 {
+                        counts.remove(c);
+                    }
+                }
+            }
+        }
+        // Count in the lists held more times than before, walking new ones.
+        let mut now_held: tamarin_utils::FastMap<usize, usize> =
+            tamarin_utils::FastMap::with_capacity_and_hasher(held.len(), Default::default());
+        for (address, (terms, now)) in held {
+            let before = last.get(&address).copied().unwrap_or(0);
+            if now > before {
+                let fact = facts.entry(address).or_insert_with(|| {
+                    let mut candidates = BTreeSet::new();
+                    for t in terms.iter() {
+                        maybe_not_nf_subterms(irreducible, t, &mut candidates);
+                    }
+                    FactWalk {
+                        _terms: std::sync::Arc::downgrade(terms),
+                        candidates: candidates.into_iter().collect(),
+                    }
+                });
+                for c in fact.candidates.iter() {
+                    *counts.entry(c.clone()).or_insert(0) += now - before;
+                }
+            }
+            now_held.insert(address, now);
+        }
+        *last = now_held;
+        // Forget the walks of lists no longer held, beyond a spare number.
+        if facts.len() > last.len() + FACT_WALKS_SPARE {
+            facts.retain(|address, _| last.contains_key(address));
+        }
+        // The union with the candidates of `new_vars`, ascending.
+        let mut out = Vec::with_capacity(counts.len() + new_vars.len());
+        let mut extra = new_vars.into_iter().peekable();
+        for c in counts.keys() {
+            while extra.peek().is_some_and(|e| e < c) {
+                out.push(extra.next().unwrap());
+            }
+            if extra.peek() == Some(c) {
+                extra.next();
+            }
+            out.push(c.clone());
+        }
+        out.extend(extra);
+        out
+    }
+}
+
 /// What [`SubstNfChecker::check`] derives from one free substitution: HS's
 /// `terms = apply fsubst $ maybeNonNormalTerms hnd sys`, with the pure data
 /// every probe against those terms consumes.  All of it is fixed until the
@@ -2186,7 +2349,7 @@ impl SubstNfChecker {
                         return walk.base.clone();
                     }
                     let base: std::sync::Arc<[tamarin_term::lterm::LNTerm]> =
-                        maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast).into();
+                        maybe_non_normal_terms_by_fact(nodes, &sig).into();
                     *last = Some(LastWalk {
                         nodes: std::sync::Arc::downgrade(nodes),
                         sig: std::sync::Arc::downgrade(&sig),
