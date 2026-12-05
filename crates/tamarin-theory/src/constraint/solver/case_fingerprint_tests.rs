@@ -129,7 +129,10 @@ fn system(g: &mut Gen) -> System {
         es.conj = (0..g.below(3))
             .map(|split| crate::tools::equation_store::EqDisj {
                 split_id: crate::tools::equation_store::SplitId(split as i64),
-                substs: (0..1 + g.below(3)).map(|_| fresh_subst(g)).collect(),
+                substs: (0..1 + g.below(3))
+                    .map(|_| fresh_subst(g))
+                    .collect::<Vec<_>>()
+                    .into(),
             })
             .collect();
     }
