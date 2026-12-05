@@ -2467,3 +2467,78 @@ fn bindings_are_the_lnsubst_they_stand_for() {
         }
     }
 }
+
+/// Whenever `has_injective_edge_into` finds no edge into the last node out
+/// of an injective conclusion, `injective_interference_candidates` has no
+/// candidate into it, so `merge_last_injective_fact_nodes` may stop before
+/// building the before relation: pseudo-random systems of nodes with
+/// injective and other conclusions (some ids repeated), edges and less
+/// atoms.
+#[test]
+fn no_injective_edge_into_last_means_no_candidate() {
+    use crate::constraint::constraints::{Edge, LessAtom, Reason};
+    use crate::constraint::solver::contradictions::injective_interference_candidates;
+    use crate::fact::{Fact, FactTag, Multiplicity};
+    use crate::rule::{
+        ConcIdx, PremIdx, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use tamarin_term::lterm::{LSort, LVar};
+    let Some(mut ctx) = ctx() else { return };
+    let inj = FactTag::Proto(Multiplicity::Linear, "S", 1);
+    let other = FactTag::Proto(Multiplicity::Linear, "T", 1);
+    std::sync::Arc::get_mut(&mut ctx.shared)
+        .unwrap()
+        .injective_fact_insts
+        .insert((inj, Vec::new()));
+    let fact = |tag| Fact::new(tag, vec![tamarin_term::lterm::pub_term("id")]);
+    let rule = |concs: Vec<_>| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand("R"),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            vec![fact(inj)],
+            concs,
+            Vec::new(),
+        )
+    };
+    let node = |k: u64| LVar::new("n", LSort::Node, k);
+    let mut state: u64 = 0x9b05_688c_2b3e_6c1f;
+    let mut rand = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let (mut found, mut none) = (0, 0);
+    for _ in 0..600 {
+        let mut sys = System::empty();
+        for k in 0..5 {
+            let concs = (0..rand(3))
+                .map(|_| fact(if rand(3) == 0 { inj } else { other }))
+                .collect();
+            sys.nodes_mut()
+                .push((node(if rand(6) == 0 { 0 } else { k }), rule(concs)));
+        }
+        for _ in 0..rand(6) {
+            sys.add_edge(Edge {
+                src: (node(rand(5)), ConcIdx(rand(2) as usize)),
+                tgt: (node(rand(5)), PremIdx(0)),
+            });
+        }
+        for _ in 0..rand(4) {
+            sys.add_less(LessAtom::new(node(rand(5)), node(rand(5)), Reason::Formula));
+        }
+        let last = node(rand(5));
+        let adj = sys.build_always_before_adj();
+        let candidates = injective_interference_candidates(&ctx, &sys, &adj, |k| k == last);
+        if has_injective_edge_into(&ctx, &sys, last) {
+            found += 1;
+        } else {
+            none += 1;
+            assert!(candidates.is_empty(), "{candidates:?} in {sys:?}");
+        }
+    }
+    assert!(found > 0 && none > 0, "{found} {none}");
+}
