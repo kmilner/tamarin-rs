@@ -1140,3 +1140,53 @@ fn reaching_sets_answer_always_before_with() {
         }
     }
 }
+
+/// A run of `add_less_indexed` through one `build_less_index` leaves the
+/// atoms (order and reasons) a run of `add_less` leaves, and appends exactly
+/// where `add_less` grows the list: pseudo-random atoms over five nodes,
+/// repeated pairs with other reasons (which overwrite in place) included.
+#[test]
+fn add_less_indexed_is_add_less_in_turn() {
+    use crate::constraint::constraints::{LessAtom, Reason};
+    let nodes: Vec<NodeId> = (0..5).map(|i| node_id("n", i)).collect();
+    let reasons = [
+        Reason::Formula,
+        Reason::InjectiveFacts,
+        Reason::Fresh,
+        Reason::Adversary,
+        Reason::NormalForm,
+    ];
+    let mut state: u64 = 0x6a09_e667_f3bc_c908;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..300 {
+        let mut atoms: Vec<LessAtom> = (0..rand(32))
+            .map(|_| LessAtom::new(nodes[rand(5)], nodes[rand(5)], reasons[rand(5)]))
+            .collect();
+        let added = atoms.split_off(rand(atoms.len() + 1));
+        let mut base = System::empty();
+        for l in atoms {
+            base.add_less(l);
+        }
+        let mut linear = base.clone();
+        let mut indexed = base.clone();
+        let mut index = indexed.build_less_index();
+        for l in &added {
+            let before = linear.less_atoms.len();
+            linear.add_less(l.clone());
+            let appended = indexed.add_less_indexed(l.clone(), &mut index);
+            assert_eq!(appended, linear.less_atoms.len() != before);
+        }
+        let reasons_of = |s: &System| -> Vec<(NodeId, NodeId, Reason)> {
+            s.less_atoms
+                .iter()
+                .map(|la| (la.smaller, la.larger, la.reason))
+                .collect()
+        };
+        assert_eq!(reasons_of(&indexed), reasons_of(&linear));
+    }
+}
