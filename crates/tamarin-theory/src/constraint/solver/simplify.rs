@@ -1722,6 +1722,7 @@ fn fresh_var_occurrences(
     )],
     reducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
 ) -> tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<usize>> {
+    let reducible = crate::tools::subterm_store::ReducibleSyms::new(reducible);
     let mut occurrences: tamarin_utils::FastMap<_, Vec<usize>> = suppliers
         .iter()
         .map(|(_, fresh_var)| (*fresh_var, Vec::new()))
@@ -1730,7 +1731,7 @@ fn fresh_var_occurrences(
         for fact in rule.premises.iter().chain(rule.actions.iter()) {
             for term in fact.terms().iter() {
                 crate::tools::subterm_store::for_each_fresh_var_not_below_reducible(
-                    reducible,
+                    &reducible,
                     term,
                     &mut |fresh_var| {
                         if let Some(positions) = occurrences.get_mut(&fresh_var)

@@ -2222,3 +2222,122 @@ fn combine_substs_equals_combining_by_insertion() {
     }
     assert!(conflicts > 1000 && unions > 1000, "{conflicts} {unions}");
 }
+
+/// `fresh_var_occurrences` lists, for each supplied variable, the positions
+/// a walk that asks the reducible set itself lists, on random nodes with
+/// fresh variables inside and below reducible symbols (and below a symbol of
+/// the same length and first byte), and random supplier lists with repeats.
+#[test]
+fn fresh_var_occurrences_equal_the_walk_over_the_set() {
+    use tamarin_term::function_symbols::{Constructability, FunSym, NoEqSym, Privacy};
+    use tamarin_term::lterm::{LNTerm, LSort, LVar};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    fn reference(
+        nodes: &[(LVar, crate::rule::RuleACInst)],
+        suppliers: &[(LVar, LVar)],
+        reducible: &tamarin_utils::FastSet<FunSym>,
+    ) -> tamarin_utils::FastMap<LVar, Vec<usize>> {
+        fn walk(
+            reducible: &tamarin_utils::FastSet<FunSym>,
+            t: &LNTerm,
+            visit: &mut dyn FnMut(LVar),
+        ) {
+            match t {
+                Term::App(sym, args) => {
+                    if reducible.contains(sym) {
+                        return;
+                    }
+                    for a in args.iter() {
+                        walk(reducible, a, visit);
+                    }
+                }
+                Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => visit(*v),
+                _ => {}
+            }
+        }
+        let mut occurrences: tamarin_utils::FastMap<LVar, Vec<usize>> =
+            suppliers.iter().map(|(_, v)| (*v, Vec::new())).collect();
+        for (idx, (_, rule)) in nodes.iter().enumerate() {
+            for fact in rule.premises.iter().chain(rule.actions.iter()) {
+                for term in fact.terms().iter() {
+                    walk(reducible, term, &mut |v| {
+                        if let Some(positions) = occurrences.get_mut(&v)
+                            && positions.last() != Some(&idx)
+                        {
+                            positions.push(idx);
+                        }
+                    });
+                }
+            }
+        }
+        occurrences
+    }
+    let sym = |name: &str, c| FunSym::NoEq(NoEqSym::new(name, 1, Privacy::Public, c));
+    let sdec = sym("sdec", Constructability::Destructor);
+    let senc = sym("senc", Constructability::Constructor);
+    let h = sym("h", Constructability::Constructor);
+    let reducible: tamarin_utils::FastSet<FunSym> = [sdec].into_iter().collect();
+    let mut state: u64 = 0xda94_2042_e4dd_58b5;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    fn term(next: &mut dyn FnMut(u64) -> u64, syms: &[FunSym], depth: u32) -> LNTerm {
+        if depth == 0 || next(3) == 0 {
+            let sort = if next(4) == 0 {
+                LSort::Msg
+            } else {
+                LSort::Fresh
+            };
+            return Term::Lit(Lit::Var(LVar::new(
+                ["n", "k"][next(2) as usize],
+                sort,
+                next(24),
+            )));
+        }
+        match next(4) {
+            0 => tamarin_term::builtin::pair(
+                term(next, syms, depth - 1),
+                term(next, syms, depth - 1),
+            ),
+            k => Term::App(
+                syms[k as usize - 1],
+                vec![term(next, syms, depth - 1)].into(),
+            ),
+        }
+    }
+    let syms = [sdec, senc, h];
+    let fact = |next: &mut dyn FnMut(u64) -> u64| crate::fact::in_fact(term(next, &syms, 3));
+    for _ in 0..2000 {
+        let nodes: Vec<(LVar, crate::rule::RuleACInst)> = (0..next(8))
+            .map(|i| {
+                let premises = (0..next(3)).map(|_| fact(&mut next)).collect();
+                let actions = (0..next(3)).map(|_| fact(&mut next)).collect();
+                (
+                    LVar::new("i", LSort::Node, i),
+                    crate::rule::Rule::new(
+                        crate::rule::RuleInfo::Intr(crate::rule::IntrRuleACInfo::Coerce),
+                        premises,
+                        vec![],
+                        actions,
+                    ),
+                )
+            })
+            .collect();
+        let bound = if next(2) == 0 { 6 } else { 30 };
+        let suppliers: Vec<(LVar, LVar)> = (0..1 + next(bound))
+            .map(|i| {
+                (
+                    LVar::new("i", LSort::Node, i),
+                    LVar::new(["n", "k"][next(2) as usize], LSort::Fresh, next(24)),
+                )
+            })
+            .collect();
+        let got = fresh_var_occurrences(&nodes, &suppliers, &reducible);
+        let want = reference(&nodes, &suppliers, &reducible);
+        assert_eq!(got, want);
+    }
+}
