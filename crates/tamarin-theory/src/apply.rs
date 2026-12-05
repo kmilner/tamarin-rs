@@ -38,6 +38,9 @@ pub struct SystemSubst<'a> {
     /// OR of [`crate::fact::var_bit`] over the domain variables — the same
     /// bit assignment the cached fact bloom carries.
     dom_bloom: u64,
+    /// The smallest index of a domain variable (`u64::MAX` for an empty
+    /// domain), compared with the cached exact maximum index of a fact.
+    dom_min_idx: u64,
     /// Whether a fact whose bloom shares no bit with `dom_bloom` may be
     /// returned unchanged without descending into its terms.
     fact_skip: bool,
@@ -57,6 +60,7 @@ impl<'a> SystemSubst<'a> {
         SystemSubst {
             images: subst.iter().collect(),
             dom_bloom: subst.dom().fold(0u64, |b, v| b | crate::fact::var_bit(v)),
+            dom_min_idx: subst.dom().map(|v| v.idx).min().unwrap_or(u64::MAX),
             fact_skip,
             disj,
         }
@@ -65,9 +69,13 @@ impl<'a> SystemSubst<'a> {
     /// Whether `fa` contains no domain variable, so the `Apply` instance may
     /// answer `None` without walking its terms.  The cached fact bloom is a
     /// superset of the fact's free variables' bits, so a bloom that shares no
-    /// bit with `dom_bloom` proves the substitution touches nothing in `fa`.
+    /// bit with `dom_bloom` proves the substitution touches nothing in `fa`;
+    /// so does a cached maximum free-variable index below every domain
+    /// variable's index (the cache is exact, and unknown is `None`).
     pub(crate) fn skips_fact(&self, fa: &LNFact) -> bool {
-        self.fact_skip && fa.bloom() & self.dom_bloom == 0
+        self.fact_skip
+            && (fa.bloom() & self.dom_bloom == 0
+                || fa.max_var_cached().is_some_and(|m| m < self.dom_min_idx))
     }
 
     /// The pass's rewrite of a `Disj` goal's alternatives.
