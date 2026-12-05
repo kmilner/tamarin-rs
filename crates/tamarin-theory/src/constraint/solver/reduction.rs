@@ -27,6 +27,10 @@ struct GroupedNodes {
     equalities: Vec<tamarin_term::rewriting::Equal<RuleACInst>>,
 }
 
+/// The number of a conjoined case's less atoms from which `conjoin_system`
+/// indexes the live system's atoms rather than searching them per atom.
+const CONJOIN_LESS_INDEX_MIN: usize = 8;
+
 fn group_node_rules(mut nodes: Vec<(NodeId, RuleACInst)>) -> GroupedNodes {
     nodes.sort_by_key(|(id, _)| *id);
     let mut grouped = GroupedNodes {
@@ -1599,9 +1603,20 @@ impl<'ctx> Reduction<'ctx> {
                 Ok(SystemOutcome::Linear | SystemOutcome::Cases(_)) => {}
             }
         }
-        // 5. insertLess.
-        for l in &sys.less_atoms {
-            self.insert_less(l.clone());
+        // 5. insertLess. A case with many atoms probes the live atoms
+        // through one index instead of a linear search per atom; both store
+        // each atom exactly as `insert_less` does.
+        if sys.less_atoms.len() >= CONJOIN_LESS_INDEX_MIN {
+            let mut index = self.sys.build_less_index();
+            for l in &sys.less_atoms {
+                if self.sys.add_less_indexed(l.clone(), &mut index) {
+                    self.changed = ChangeIndicator::Changed;
+                }
+            }
+        } else {
+            for l in &sys.less_atoms {
+                self.insert_less(l.clone());
+            }
         }
         // 6. insertGoalStatus for every non-split goal (split ids are not
         // valid here), in Goal order as HS's `M.toList`, so new goals are
