@@ -2210,7 +2210,11 @@ fn combine_substs_equals_combining_by_insertion() {
         let a = random_subst(&mut next);
         let b = random_subst(&mut next);
         let want = combine_substs_by_insertion(&a, &b);
-        let got = combine_substs(&a, &b);
+        let got = combine_substs(
+            &Bindings::from_list(a.to_list()),
+            &Bindings::from_list(b.to_list()),
+        )
+        .map(|union| union.to_subst());
         match (&got, &want) {
             (None, None) => conflicts += 1,
             (Some(g), Some(w)) => {
@@ -2340,4 +2344,201 @@ fn fresh_var_occurrences_equal_the_walk_over_the_set() {
         let want = reference(&nodes, &suppliers, &reducible);
         assert_eq!(got, want);
     }
+}
+
+/// `NodeRules` answers what a linear search for an id's first rule answers,
+/// by position and by id (including ids no node has), over pseudo-random
+/// node lists: strictly ascending ones, which take the positional path, and
+/// shuffled ones with repeated ids, which take the map.
+#[test]
+fn node_rules_are_each_ids_first_rule() {
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let rule = |k: usize| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(names[k % names.len()]),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: vec![],
+            }),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let mut state: u64 = 0x3c6e_f372_fe94_f82b;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut ascending, mut other) = (0, 0);
+    for _ in 0..500 {
+        let mut nodes: Vec<(
+            crate::constraint::constraints::NodeId,
+            crate::rule::RuleACInst,
+        )> = (0..rand(8))
+            .map(|k| (LVar::new("i", LSort::Node, rand(6) as u64), rule(k)))
+            .collect();
+        if rand(2) == 0 {
+            nodes.sort_by_key(|(id, _)| *id);
+            nodes.dedup_by_key(|(id, _)| *id);
+        }
+        let first = |id: &crate::constraint::constraints::NodeId| {
+            nodes
+                .iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, rule)| (rule, crate::rule::unifiability_key(rule)))
+        };
+        let rules = NodeRules::new(&nodes);
+        if rules.ascending {
+            ascending += 1;
+        } else {
+            other += 1;
+        }
+        for (at, (id, _)) in nodes.iter().enumerate() {
+            let (rule, key) = rules.at(at);
+            let (want, want_key) = first(id).unwrap();
+            assert!(std::ptr::eq(rule, want) && key == want_key);
+        }
+        for idx in 0..7 {
+            let id = LVar::new("i", LSort::Node, idx);
+            let got = rules.of(&id).map(|(rule, key)| (rule as *const _, key));
+            let want = first(&id).map(|(rule, key)| (rule as *const _, key));
+            assert_eq!(got, want);
+        }
+    }
+    assert!(ascending > 0 && other > 0, "{ascending} {other}");
+}
+
+/// `Bindings` holds what `LNSubst` holds when built the same way — from a
+/// list (`from_list`) or by inserting into a map (`from_map` after
+/// `extend`) — with repeated variables and trivial bindings in the input,
+/// answers the same lookups, and rewrites terms and facts as the `LNSubst`
+/// does.
+#[test]
+fn bindings_are_the_lnsubst_they_stand_for() {
+    use tamarin_term::apply::Apply;
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut state: u64 = 0x510e_527f_ade6_82d1;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let var = |next: &mut dyn FnMut(u64) -> u64| {
+        LVar::new(["x", "y"][next(2) as usize], LSort::Msg, next(4))
+    };
+    let term = |next: &mut dyn FnMut(u64) -> u64, v: LVar| match next(4) {
+        0 => mk_var_l("a", next(3), LSort::Msg),
+        1 => tamarin_term::builtin::pair(
+            mk_var_l("x", next(4), LSort::Msg),
+            mk_var_l("b", next(2), LSort::Msg),
+        ),
+        2 => mk_var_l("y", next(4), LSort::Msg),
+        _ => tamarin_term::vterm::var_term(v),
+    };
+    for _ in 0..5000 {
+        let pairs: Vec<(LVar, tamarin_term::lterm::LNTerm)> = (0..next(7))
+            .map(|_| {
+                let v = var(&mut next);
+                (v, term(&mut next, v))
+            })
+            .collect();
+        let listed = Bindings::from_list(pairs.clone());
+        let want = LNSubst::from_list(pairs.clone());
+        assert_eq!(listed.to_subst(), want);
+        assert_eq!(listed.0, want.to_list());
+        let mut map = std::collections::BTreeMap::new();
+        map.extend(pairs.clone());
+        let inserted = Bindings::from_inserts(pairs.clone());
+        let want_map = LNSubst::from_map(map);
+        assert_eq!(inserted.0, want_map.to_list());
+        for _ in 0..6 {
+            let v = var(&mut next);
+            assert_eq!(listed.image_of(&v), want.image_of(&v));
+            let t = tamarin_term::builtin::pair(term(&mut next, v), term(&mut next, v));
+            assert_eq!(t.apply_changed(&listed), t.apply_changed(&want));
+            let fa = crate::fact::ku_fact(t);
+            assert_eq!(fa.apply_changed(&listed), fa.apply_changed(&want));
+        }
+    }
+}
+
+/// Whenever `has_injective_edge_into` finds no edge into the last node out
+/// of an injective conclusion, `injective_interference_candidates` has no
+/// candidate into it, so `merge_last_injective_fact_nodes` may stop before
+/// building the before relation: pseudo-random systems of nodes with
+/// injective and other conclusions (some ids repeated), edges and less
+/// atoms.
+#[test]
+fn no_injective_edge_into_last_means_no_candidate() {
+    use crate::constraint::constraints::{Edge, LessAtom, Reason};
+    use crate::constraint::solver::contradictions::injective_interference_candidates;
+    use crate::fact::{Fact, FactTag, Multiplicity};
+    use crate::rule::{
+        ConcIdx, PremIdx, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use tamarin_term::lterm::{LSort, LVar};
+    let Some(mut ctx) = ctx() else { return };
+    let inj = FactTag::Proto(Multiplicity::Linear, "S", 1);
+    let other = FactTag::Proto(Multiplicity::Linear, "T", 1);
+    std::sync::Arc::get_mut(&mut ctx.shared)
+        .unwrap()
+        .injective_fact_insts
+        .insert((inj, Vec::new()));
+    let fact = |tag| Fact::new(tag, vec![tamarin_term::lterm::pub_term("id")]);
+    let rule = |concs: Vec<_>| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand("R"),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            vec![fact(inj)],
+            concs,
+            Vec::new(),
+        )
+    };
+    let node = |k: u64| LVar::new("n", LSort::Node, k);
+    let mut state: u64 = 0x9b05_688c_2b3e_6c1f;
+    let mut rand = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let (mut found, mut none) = (0, 0);
+    for _ in 0..600 {
+        let mut sys = System::empty();
+        for k in 0..5 {
+            let concs = (0..rand(3))
+                .map(|_| fact(if rand(3) == 0 { inj } else { other }))
+                .collect();
+            sys.nodes_mut()
+                .push((node(if rand(6) == 0 { 0 } else { k }), rule(concs)));
+        }
+        for _ in 0..rand(6) {
+            sys.add_edge(Edge {
+                src: (node(rand(5)), ConcIdx(rand(2) as usize)),
+                tgt: (node(rand(5)), PremIdx(0)),
+            });
+        }
+        for _ in 0..rand(4) {
+            sys.add_less(LessAtom::new(node(rand(5)), node(rand(5)), Reason::Formula));
+        }
+        let last = node(rand(5));
+        let adj = sys.build_always_before_adj();
+        let candidates = injective_interference_candidates(&ctx, &sys, &adj, |k| k == last);
+        if has_injective_edge_into(&ctx, &sys, last) {
+            found += 1;
+        } else {
+            none += 1;
+            assert!(candidates.is_empty(), "{candidates:?} in {sys:?}");
+        }
+    }
+    assert!(found > 0 && none > 0, "{found} {none}");
 }

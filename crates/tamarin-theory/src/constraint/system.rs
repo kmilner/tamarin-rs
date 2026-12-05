@@ -1457,6 +1457,18 @@ impl System {
         self.insert_goal_status_at(g, status, slot);
     }
 
+    /// Put the goals in `Goal` order, as a stable sort does, and answer
+    /// whether no two of them are equal. Goals already strictly ascending
+    /// are left as they are (and shared). Statuses travel with their goals.
+    pub(crate) fn sort_distinct_goals(&mut self) -> bool {
+        if self.goals.windows(2).all(|w| w[0].0 < w[1].0) {
+            return true;
+        }
+        let goals = Arc::make_mut(&mut self.content.goals);
+        goals.sort_by(|(g1, _), (g2, _)| g1.cmp(g2));
+        !goals.windows(2).any(|w| w[0].0 == w[1].0)
+    }
+
     /// The position of `g` in `goals`, if stored.
     pub(crate) fn goal_position(&self, g: &Goal) -> Option<usize> {
         self.goals.iter().position(|(existing, _)| existing == g)
