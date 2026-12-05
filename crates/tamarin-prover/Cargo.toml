@@ -17,6 +17,9 @@ lean-unification = ["tamarin-term/lean-unification"]
 # asserts that the case fingerprints agree with it (constraint/solver/
 # case_fingerprint.rs).  Off by default; never in a release binary.
 case-fingerprint-check = ["tamarin-theory/case-fingerprint-check"]
+# Audit build: every delta substitution pass is compared with the full pass
+# (constraint/solver/reduction.rs).  Off by default; never in a release binary.
+subst-delta-check = ["tamarin-theory/subst-delta-check"]
 
 [lib]
 name = "tamarin_prover"

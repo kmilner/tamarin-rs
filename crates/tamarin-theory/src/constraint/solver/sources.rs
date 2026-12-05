@@ -1146,6 +1146,8 @@ fn restrict_eq_store_to_stable_vars(
         .filter(|(v, _)| stable_vars.contains(v))
         .collect();
     sys.invalidate_max_var_idx_cache();
+    // Dropped bindings no longer reserve their variables.
+    sys.subst_applied = None;
     sys.eq_store_mut().subst = tamarin_term::subst::Subst::from_list(kept);
 }
 
