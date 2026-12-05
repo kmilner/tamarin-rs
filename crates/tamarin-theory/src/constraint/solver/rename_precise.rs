@@ -86,6 +86,7 @@ pub fn rename_precise_system(sys: &mut System) {
         // eq-store rewrite (via `eq_store_mut`) already bumps `subst_stamp`;
         // clear the marker explicitly too.
         sys.clear_subst_marker();
+        sys.subst_applied = None;
     }
 
     let term_subst: Subst<tamarin_term::lterm::Name, LVar> = Subst::from_list(

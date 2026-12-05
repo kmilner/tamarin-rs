@@ -234,6 +234,11 @@ impl<'ctx> Reduction<'ctx> {
 
     /// `substSystem` (Reduction.hs): apply the equation store's
     /// substitution to every part of the system.
+    ///
+    /// Every field but the node ids is rewritten with only the bindings that
+    /// differ from those the previous pass applied (`System::subst_applied`),
+    /// which gives the same result as the whole substitution: see
+    /// [`subst_delta`].
     pub fn subst_system(&mut self) -> Result<(), crate::prove::ProveError> {
         // Only the node-ID phase runs to a fixed point. Applying the rest
         // of the system between its rounds can merge goals prematurely,
@@ -322,13 +327,95 @@ impl<'ctx> Reduction<'ctx> {
     /// verified-identity skip marker only after a pass that returns `false`.
     fn subst_system_once(&mut self) -> Result<bool, crate::prove::ProveError> {
         if self.sys.eq_store().subst.is_empty() {
+            // Nothing is applied, so nothing is recorded either; the next
+            // pass applies its whole substitution, as it would after an
+            // empty record.
+            self.sys.subst_applied = None;
             return Ok(false);
         }
         let node_ids_changed = self.subst_node_ids()?;
         if self.sys.eq_store().is_false() {
+            self.sys.subst_applied = None;
             return Ok(true);
         }
         let subst = self.sys.eq_store().subst.clone();
+        let delta = self
+            .sys
+            .subst_applied
+            .as_deref()
+            .and_then(|applied| subst_delta(applied, &subst));
+        #[cfg(feature = "subst-delta-check")]
+        let full_result = delta
+            .as_ref()
+            .map(|_| self.subst_fields_on_clone(&subst, node_ids_changed));
+        let (raised, reinserted_at_bound_node) =
+            self.subst_fields(delta.as_ref().unwrap_or(&subst), &subst, node_ids_changed);
+        #[cfg(feature = "subst-delta-check")]
+        if let Some((full, full_raised)) = full_result {
+            self.check_against_full_pass(&full, full_raised, (raised, reinserted_at_bound_node));
+        }
+        // A re-inserted `KU` goal keeps its original, unsubstituted node id
+        // (see `subst_fields`), so the system is a fixed point of `subst`
+        // only when no re-insertion was at a node `subst` binds.
+        self.sys.subst_applied = (!reinserted_at_bound_node).then(|| std::sync::Arc::new(subst));
+        Ok(raised)
+    }
+
+    /// The full pass the `subst-delta-check` audit compares the delta pass
+    /// with: the remaining fields of a clone of this reduction, rewritten
+    /// with the whole substitution.
+    #[cfg(feature = "subst-delta-check")]
+    fn subst_fields_on_clone(
+        &self,
+        subst: &crate::tools::equation_store::LNSubst,
+        node_ids_changed: bool,
+    ) -> (Reduction<'ctx>, (bool, bool)) {
+        let mut full = Reduction {
+            ctx: self.ctx,
+            sys: self.sys.clone(),
+            fresh: self.fresh.clone(),
+            changed: self.changed,
+        };
+        let result = full.subst_fields(subst, subst, node_ids_changed);
+        (full, result)
+    }
+
+    /// The `subst-delta-check` audit: the delta pass left exactly the state
+    /// the full pass leaves — content in stored order, goal numbers, fresh
+    /// supply, change signals and both max-var caches.
+    #[cfg(feature = "subst-delta-check")]
+    fn check_against_full_pass(
+        &self,
+        full: &Reduction<'_>,
+        full_result: (bool, bool),
+        delta_result: (bool, bool),
+    ) {
+        let same = full.sys == self.sys
+            && full_result == delta_result
+            && full.fresh == self.fresh
+            && full.changed == self.changed
+            && full.sys.max_var_idx_cache.get() == self.sys.max_var_idx_cache.get()
+            && full.sys.node_max_cache.get() == self.sys.node_max_cache.get();
+        assert!(
+            same,
+            "subst-delta check: the delta pass differs from the full pass\n\
+             full result {full_result:?}, delta result {delta_result:?}\n\
+             full: {:?}\ndelta: {:?}",
+            full.sys, self.sys
+        );
+    }
+
+    /// Rewrite every field but the node ids with `subst`, after the node-ID
+    /// phase: the store's whole substitution `full`, or its delta from the
+    /// previous pass (see [`subst_delta`]). Returns whether the pass raised
+    /// any change signal, and whether it re-inserted a `KU` action goal at a
+    /// node id that `full` binds.
+    fn subst_fields(
+        &mut self,
+        subst: &crate::tools::equation_store::LNSubst,
+        full: &crate::tools::equation_store::LNSubst,
+        node_ids_changed: bool,
+    ) -> (bool, bool) {
         // A section invalidates the max-var caches only when it changed a
         // value: re-sorting or deduplicating equal values cannot change the
         // maximum.
@@ -336,7 +423,7 @@ impl<'ctx> Reduction<'ctx> {
         // the alternatives keeps the goal key equal to the stored GDisj's.
         let disj = |alts: &[Guarded]| -> Option<Vec<Guarded>> {
             let mapped = tamarin_utils::cow::cow_map_vec(alts, |alt| {
-                crate::guarded::subst_guarded_cow(alt, &subst)
+                crate::guarded::subst_guarded_cow(alt, subst)
             });
             let children: &[Guarded] = mapped.as_deref().unwrap_or(alts);
             match crate::guarded::normalise_disj_list_cow(children) {
@@ -344,9 +431,10 @@ impl<'ctx> Reduction<'ctx> {
                 None => mapped,
             }
         };
-        // `subst` is non-empty here, so the domain bloom is non-zero and the
-        // `u64::MAX` default fact bloom always descends.
-        let pass = crate::apply::SystemSubst::new(&subst, true, &disj);
+        // With a non-empty `subst` the domain bloom is non-zero and the
+        // `u64::MAX` default fact bloom always descends; an empty delta
+        // rewrites no term, and its zero bloom skips every fact.
+        let pass = crate::apply::SystemSubst::new(subst, true, &disj);
         // Node IDs and their collision equalities have already converged.
         let mut nodes_value_changed = node_ids_changed;
         let mut new_nodes = std::sync::Arc::unwrap_or_clone(std::mem::take(
@@ -477,6 +565,7 @@ impl<'ctx> Reduction<'ctx> {
         // message variable, product or union changed, so `insertAction`
         // decomposes it again.
         let mut had_insert_action = false;
+        let mut reinserted_at_bound_node = false;
         // Probes the goal map being rebuilt; it only grows, by the pushes
         // below and by the reinsertions' own insertions, which `sync` indexes.
         let mut index = crate::constraint::system::GoalIndex::default();
@@ -504,6 +593,7 @@ impl<'ctx> Reduction<'ctx> {
                 // The next substitution pass merges renamed node aliases.
                 if let (Some(i), Goal::Action(_, fa)) = (action_node, &g2) {
                     had_insert_action = true;
+                    reinserted_at_bound_node |= full.image_of(&i).is_some();
                     self.insert_goal(Goal::Action(i, fa.clone()));
                 }
             } else {
@@ -532,11 +622,11 @@ impl<'ctx> Reduction<'ctx> {
         }
         // `substFormulas`, `substSolvedFormulas`, `substLemmas`.
         let mut formulas_value_changed =
-            subst_stored_formulas(self.sys.formulas_mut_untracked(), &subst);
+            subst_stored_formulas(self.sys.formulas_mut_untracked(), subst);
         formulas_value_changed |=
-            subst_stored_formulas(self.sys.solved_formulas_mut_untracked(), &subst);
+            subst_stored_formulas(self.sys.solved_formulas_mut_untracked(), subst);
         formulas_value_changed |=
-            subst_stored_formulas(&mut self.sys.content_mut_untracked().lemmas, &subst);
+            subst_stored_formulas(&mut self.sys.content_mut_untracked().lemmas, subst);
         if formulas_value_changed {
             self.sys.invalidate_max_var_idx_cache();
             self.changed = ChangeIndicator::Changed;
@@ -606,7 +696,7 @@ impl<'ctx> Reduction<'ctx> {
         if raised {
             self.sys.bump_content_stamp();
         }
-        Ok(raised)
+        (raised, reinserted_at_bound_node)
     }
 
     /// `solveRuleConstraints` (Reduction.hs): add the rule's variants as a
@@ -1656,6 +1746,67 @@ fn make_fresh_rule(m: tamarin_term::lterm::LNTerm) -> RuleACInst {
     });
     let conc = crate::fact::fresh_fact(m.clone());
     crate::rule::Rule::new(info, vec![], vec![conc], vec![]).with_new_vars(vec![m])
+}
+
+/// The bindings of `subst` that a system already rewritten with `applied`
+/// still needs: those `applied` lacks or binds to another image.  `None`
+/// when `applied` binds a variable `subst` does not; the caller then applies
+/// the whole of `subst`.
+///
+/// Why the delta rewrites the system exactly as `subst` does.
+///
+/// 1. `System::subst_applied` is set only after a pass that applied
+///    `applied` to every field and re-inserted no `KU` goal at a node
+///    `applied` binds (a re-inserted goal keeps its node id; its
+///    decomposition adds terms of the substituted goal and fresh nodes).
+///    The store keeps its substitution idempotent (`apply_eq_store` composes,
+///    rewriting the old images by the new bindings), so after that pass no
+///    term of the system holds a variable `applied` binds.
+/// 2. The writes between that pass and this one build their terms from the
+///    system's own terms; from variables drawn from the reduction's fresh
+///    supply, which avoids every variable of the system and its store
+///    (`Reduction::new_inheriting`, `bounds_max`); from the theory's rules
+///    and formulas and the sources' cases instantiated with such variables
+///    (a case shares only the live goal's variables); and from images under
+///    the current substitution, which is idempotent too.  A variable `v`
+///    with `applied(v) == subst(v)` is bound by the current substitution
+///    throughout, so none of these holds it — unless a composition dropped
+///    `v` as trivial, which happens only when `v`'s image variable gets bound
+///    to `v`; that variable stays bound, so `v` is not bound to it again.
+///    Every write that renames the system's variables or drops bindings
+///    wholesale clears the record: `cleanup`, `rename_precise_system`,
+///    `map_free_with`, `content_mut` and the sources' store restriction.
+/// 3. So no term of the system holds a variable that `subst` binds to its
+///    `applied` image, and on every other variable the delta and `subst`
+///    agree.  The rest of the pass — sorting, merging and deduplicating
+///    goals, edges, less atoms and formulas, normalising disjunctions — reads
+///    the substitution only through these rewrites.
+///
+/// The `subst-delta-check` feature runs the full pass beside every delta pass
+/// and asserts that both leave the same state.
+fn subst_delta(
+    applied: &crate::tools::equation_store::LNSubst,
+    subst: &crate::tools::equation_store::LNSubst,
+) -> Option<crate::tools::equation_store::LNSubst> {
+    let mut applied = applied.iter().peekable();
+    let mut delta = std::collections::BTreeMap::new();
+    for (v, t) in subst.iter() {
+        // Both iterate in ascending key order, so an `applied` key below
+        // `v` is one `subst` does not bind.
+        if applied.next_if(|(w, _)| *w < v).is_some() {
+            return None;
+        }
+        match applied.next_if(|(w, _)| *w == v) {
+            Some((_, old)) if old == t => {}
+            _ => {
+                delta.insert(*v, t.clone());
+            }
+        }
+    }
+    if applied.next().is_some() {
+        return None;
+    }
+    Some(tamarin_term::subst::Subst::from_map(delta))
 }
 
 /// HS `substFormulas`, `substSolvedFormulas` or `substLemmas`

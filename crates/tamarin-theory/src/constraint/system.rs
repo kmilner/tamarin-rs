@@ -478,6 +478,19 @@ pub struct System {
     /// the cache Cells.
     pub(crate) implied_record:
         Option<Arc<crate::constraint::solver::implied_record::ImpliedRecord>>,
+    /// The equation-store substitution the last complete `subst_system` pass
+    /// applied, when every content field is still a fixed point of it; `None`
+    /// when that is not known.  The next pass then applies only the bindings
+    /// that differ from it (see `Reduction::subst_system`).
+    ///
+    /// Set only by that pass, and cleared wherever the system's variables
+    /// are renamed or its substitution loses bindings wholesale
+    /// (`map_free_with`, `rename_precise_system`, `cleanup`,
+    /// [`content_mut`](Self::content_mut), the sources' store restriction),
+    /// since a stale record there could name a variable that a later fresh
+    /// draw reuses.  Cloned verbatim (a clone has the same content) and
+    /// excluded from `PartialEq` like the cache Cells.
+    pub(crate) subst_applied: Option<Arc<crate::tools::equation_store::LNSubst>>,
 }
 
 // Manual `Clone` — copies the cache value (NOT invalidates).  System
@@ -499,6 +512,7 @@ impl Clone for System {
             subst_stamp,
             subst_applied_marker,
             implied_record,
+            subst_applied,
         } = self;
         Self {
             content: content.clone(),
@@ -517,6 +531,7 @@ impl Clone for System {
             subst_stamp: Cell::new(subst_stamp.get()),
             subst_applied_marker: Cell::new(subst_applied_marker.get()),
             implied_record: implied_record.clone(),
+            subst_applied: subst_applied.clone(),
         }
     }
 }
@@ -546,6 +561,7 @@ impl PartialEq for System {
             subst_stamp: _,
             subst_applied_marker: _,
             implied_record: _,
+            subst_applied: _,
         } = self;
         *source_kind == other.source_kind
             && *side == other.side
@@ -806,6 +822,7 @@ impl System {
         self.bump_subst_stamp();
         self.max_var_idx_cache.set(None);
         self.node_max_cache.set(None);
+        self.subst_applied = None;
         &mut self.content
     }
 
@@ -1716,6 +1733,9 @@ impl System {
         // renamed).
         self.implied_record = None;
         crate::constraint::solver::rename_precise::rename_precise_system(&mut self);
+        // The emptied substitution no longer reserves its variables, so a
+        // later fresh draw may reuse one: forget what the last pass applied.
+        self.subst_applied = None;
         self.eq_store_mut().subst = tamarin_term::subst::Subst::from_list(Vec::new());
         // The subst is inside `bounds_max`'s walk (dom + range,
         // reduction.rs `bounds_max_rest`), so clearing it can LOWER the
@@ -1806,6 +1826,7 @@ impl HasFrees for System {
         self.invalidate_node_max_cache();
         self.invalidate_max_var_idx_cache();
         self.mint_fresh_stamps();
+        self.subst_applied = None;
         self
     }
 }
