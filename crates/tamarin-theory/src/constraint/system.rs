@@ -144,7 +144,7 @@ impl ReachingSets {
 #[derive(Debug)]
 pub(crate) struct DenseBefore {
     /// The dense number of every node of the relation.
-    ids: tamarin_utils::FastMap<NodeId, u32>,
+    ids: tamarin_utils::FastMap<DenseKey, u32>,
     /// The node of each dense number.
     nodes: Vec<NodeId>,
     /// The successors of node `n` are `succ[start[n]..start[n + 1]]`.
@@ -155,15 +155,36 @@ pub(crate) struct DenseBefore {
     search: std::cell::RefCell<(Vec<u32>, u32, Vec<u32>)>,
 }
 
+/// A node id as a [`DenseBefore`] key.  Equality is the node id's; the hash
+/// reads the index, the sort and the name's length and end bytes, which equal
+/// node ids share, so a probe does not hash the whole name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DenseKey(NodeId);
+
+impl std::hash::Hash for DenseKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let LVar { name, sort, idx } = self.0;
+        let bytes = name.as_bytes();
+        let first = u64::from(bytes.first().copied().unwrap_or(0));
+        let last = u64::from(bytes.last().copied().unwrap_or(0));
+        state.write_u64(
+            idx ^ ((sort as u64) << 56)
+                ^ ((bytes.len() as u64) << 48)
+                ^ (first << 40)
+                ^ (last << 32),
+        );
+    }
+}
+
 impl DenseBefore {
     /// The relation [`System::build_always_before_adj`] builds: less atoms,
     /// edges and unsolved chains.
     pub(crate) fn new(sys: &System) -> Self {
-        let mut ids: tamarin_utils::FastMap<NodeId, u32> = tamarin_utils::FastMap::default();
+        let mut ids: tamarin_utils::FastMap<DenseKey, u32> = tamarin_utils::FastMap::default();
         let mut nodes: Vec<NodeId> = Vec::new();
         let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(sys.less_atoms.len() + sys.edges.len());
         let mut id = |n: NodeId| -> u32 {
-            *ids.entry(n).or_insert_with(|| {
+            *ids.entry(DenseKey(n)).or_insert_with(|| {
                 nodes.push(n);
                 (nodes.len() - 1) as u32
             })
@@ -234,7 +255,8 @@ impl DenseBefore {
         if i == j {
             return true;
         }
-        let (Some(&from), Some(&to)) = (self.ids.get(i), self.ids.get(j)) else {
+        let (Some(&from), Some(&to)) = (self.ids.get(&DenseKey(*i)), self.ids.get(&DenseKey(*j)))
+        else {
             return false;
         };
         self.search(from, |m| m == to)
@@ -244,7 +266,7 @@ impl DenseBefore {
     /// `goals::reachable_set_adj(adj, from, false)`: a node other than
     /// `from` that a path of one or more steps from `from` leads to.
     pub(crate) fn any_after(&self, from: &NodeId, mut pred: impl FnMut(&NodeId) -> bool) -> bool {
-        let Some(&start) = self.ids.get(from) else {
+        let Some(&start) = self.ids.get(&DenseKey(*from)) else {
             return false;
         };
         self.search(start, |m| m != start && pred(&self.nodes[m as usize]))
