@@ -174,26 +174,134 @@ fn has_non_normal_terms(
     let irreducible = &sig.irreducible_fun_syms_fast;
     let mut memo = NfMemo::default();
 
-    for (_, rule) in sys.nodes.iter() {
-        for f in rule
-            .premises
-            .iter()
-            .chain(&rule.conclusions)
-            .chain(&rule.actions)
-        {
-            for t in f.terms().iter() {
+    NF_FACTS.with(|cache| -> Result<bool, crate::prove::ProveError> {
+        let mut cache = cache.borrow_mut();
+        let cache = cache.for_session(&sig, ctx.algebra.backend());
+        for (_, rule) in sys.nodes.iter() {
+            for f in rule
+                .premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+            {
+                let terms = f.terms_arc();
+                let known = cache.knows(terms);
+                #[cfg(feature = "nf-fact-cache-check")]
+                let known = {
+                    let mut fresh = NfMemo::default();
+                    let mut any = false;
+                    for t in terms.iter() {
+                        any |= any_non_nf(&ctx.algebra, &sig, irreducible, &mut fresh, t)
+                            .map_err(failed)?;
+                    }
+                    assert!(
+                        !(known && any),
+                        "nf fact cache check: a remembered fact has a non-normal term"
+                    );
+                    false
+                };
+                if known {
+                    continue;
+                }
+                for t in terms.iter() {
+                    if any_non_nf(&ctx.algebra, &sig, irreducible, &mut memo, t).map_err(failed)? {
+                        return Ok(true);
+                    }
+                }
+                cache.remember(terms);
+            }
+            for t in &rule.new_vars {
                 if any_non_nf(&ctx.algebra, &sig, irreducible, &mut memo, t).map_err(failed)? {
                     return Ok(true);
                 }
             }
         }
-        for t in &rule.new_vars {
-            if any_non_nf(&ctx.algebra, &sig, irreducible, &mut memo, t).map_err(failed)? {
-                return Ok(true);
+        Ok(false)
+    })
+}
+
+/// The fact term lists that [`has_non_normal_terms`] found free of
+/// non-normal terms, for one signature and backend: the verdict is a pure
+/// function of those and the terms (see [`NfMemo`]), and a node's facts are
+/// mostly the same `Arc`-shared lists from one system to the next.  An entry
+/// is keyed by its list's address and holds the list, so the address cannot
+/// be reused by another list while the entry lives; a list rebuilt with the
+/// same content is simply checked again.  The cache is per thread and starts
+/// over when the signature or backend changes.  It keeps two generations of
+/// at most [`NfFacts::LIMIT`] entries each: a full young generation becomes
+/// the old one, dropping the previous old one, and a list found in the old
+/// generation moves back to the young one.
+#[derive(Default)]
+struct NfFacts {
+    session: Option<(
+        std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        tamarin_term::algebra_backend::AlgebraBackend,
+    )>,
+    young: NfLists,
+    old: NfLists,
+}
+
+type NfLists = tamarin_utils::FastMap<usize, std::sync::Arc<[tamarin_term::lterm::LNTerm]>>;
+
+impl NfFacts {
+    const LIMIT: usize = 1 << 12;
+
+    /// This cache for `sig` and `backend`, emptied if it held another's.
+    fn for_session(
+        &mut self,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        backend: tamarin_term::algebra_backend::AlgebraBackend,
+    ) -> &mut Self {
+        let same = self
+            .session
+            .as_ref()
+            .is_some_and(|(s, b)| std::sync::Arc::ptr_eq(s, sig) && *b == backend);
+        if !same {
+            self.young.clear();
+            self.old.clear();
+            self.session = Some((std::sync::Arc::clone(sig), backend));
+        }
+        self
+    }
+
+    fn key(terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) -> usize {
+        std::sync::Arc::as_ptr(terms) as *const tamarin_term::lterm::LNTerm as usize
+    }
+
+    /// Whether `terms` is a list found free of non-normal terms.
+    fn knows(&mut self, terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) -> bool {
+        let key = Self::key(terms);
+        if self
+            .young
+            .get(&key)
+            .is_some_and(|held| std::sync::Arc::ptr_eq(held, terms))
+        {
+            return true;
+        }
+        match self.old.remove(&key) {
+            Some(held) if std::sync::Arc::ptr_eq(&held, terms) => {
+                self.insert(key, held);
+                true
             }
+            _ => false,
         }
     }
-    Ok(false)
+
+    /// Record that `terms` holds no non-normal term.
+    fn remember(&mut self, terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) {
+        self.insert(Self::key(terms), std::sync::Arc::clone(terms));
+    }
+
+    fn insert(&mut self, key: usize, terms: std::sync::Arc<[tamarin_term::lterm::LNTerm]>) {
+        if self.young.len() >= Self::LIMIT {
+            self.old = std::mem::take(&mut self.young);
+        }
+        self.young.insert(key, terms);
+    }
+}
+
+thread_local! {
+    static NF_FACTS: std::cell::RefCell<NfFacts> = std::cell::RefCell::new(NfFacts::default());
 }
 
 /// Candidate-subterm → NF verdict, for ONE [`has_non_normal_terms`] call.

@@ -767,3 +767,51 @@ fn walk_by_fact_equals_the_full_walk() {
         );
     }
 }
+
+/// `NfFacts` remembers a term list by identity only: the list it was given
+/// is known, an equal list built separately is not, and a change of
+/// signature or backend forgets every list.  It holds what it remembers, so
+/// a remembered address cannot come back as another list.
+#[test]
+fn nf_facts_know_only_the_lists_they_hold() {
+    use std::sync::Arc;
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::lterm::LNTerm;
+    use tamarin_term::vterm::var_term;
+
+    let terms = || -> Arc<[LNTerm]> { vec![var_term(LVar::new("x", LSort::Msg, 1))].into() };
+    let sig = Arc::new(tamarin_term::maude_sig::pair_maude_sig());
+    let other_sig = Arc::new(tamarin_term::maude_sig::pair_maude_sig());
+    let mut cache = NfFacts::default();
+    let a = terms();
+    let b = terms();
+    let c = cache.for_session(&sig, AlgebraBackend::Native);
+    assert!(!c.knows(&a));
+    c.remember(&a);
+    assert!(c.knows(&a));
+    assert!(c.knows(&a.clone()));
+    assert!(!c.knows(&b), "an equal list built apart is checked again");
+    assert_eq!(Arc::strong_count(&a), 2, "the cache holds the list");
+    assert!(cache.for_session(&sig, AlgebraBackend::Native).knows(&a));
+    assert!(!cache
+        .for_session(&sig, AlgebraBackend::ProvedOnly)
+        .knows(&a));
+    let c = cache.for_session(&other_sig, AlgebraBackend::ProvedOnly);
+    c.remember(&a);
+    assert!(!cache
+        .for_session(&sig, AlgebraBackend::ProvedOnly)
+        .knows(&a));
+    assert_eq!(Arc::strong_count(&a), 1, "a forgotten list is released");
+
+    // Two generations: a full young generation becomes the old one, and the
+    // previous old one is dropped.
+    let lists: Vec<Arc<[LNTerm]>> = (0..2 * NfFacts::LIMIT + 1).map(|_| terms()).collect();
+    let c = cache.for_session(&sig, AlgebraBackend::Native);
+    for list in &lists {
+        c.remember(list);
+    }
+    assert!(!c.knows(&lists[0]));
+    assert_eq!(Arc::strong_count(&lists[0]), 1);
+    assert!(c.knows(&lists[NfFacts::LIMIT]));
+    assert!(c.knows(&lists[2 * NfFacts::LIMIT]));
+}
