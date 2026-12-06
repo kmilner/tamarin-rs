@@ -1141,6 +1141,71 @@ fn reaching_sets_answer_always_before_with() {
     }
 }
 
+/// `DenseBefore` answers what `always_before_with` and `reachable_set_adj`
+/// answer, for every pair of nodes of pseudo-random relations on six nodes
+/// built from less atoms, edges and unsolved chains (cycles, self-loops,
+/// duplicates, isolated nodes, a node outside the relation), with every
+/// query asked twice so that the reused search state is exercised.
+#[test]
+fn dense_before_answers_always_before_with() {
+    use crate::constraint::constraints::{Edge, Goal, Reason};
+    use crate::constraint::solver::goals::reachable_set_adj;
+    use crate::rule::{ConcIdx, PremIdx};
+    let nodes: Vec<NodeId> = (0..7).map(|i| node_id("n", i)).collect();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..500 {
+        let mut s = System::empty();
+        // Node 6 never appears in the relation.
+        for _ in 0..rand(10) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_less(LessAtom::new(a, b, Reason::Formula));
+        }
+        for _ in 0..rand(6) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_edge(Edge {
+                src: (a, ConcIdx(0)),
+                tgt: (b, PremIdx(rand(2))),
+            });
+        }
+        let chains: Vec<_> = (0..rand(3))
+            .map(|_| {
+                let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+                let status = crate::constraint::system::GoalStatus {
+                    solved: rand(3) == 0,
+                    ..Default::default()
+                };
+                (Goal::Chain((a, ConcIdx(0)), (b, PremIdx(0))), status)
+            })
+            .collect();
+        s.content_mut().goals = std::sync::Arc::new(chains);
+        let adj = s.build_always_before_adj();
+        let dense = DenseBefore::new(&s);
+        for _ in 0..2 {
+            for j in &nodes {
+                for k in &nodes {
+                    assert_eq!(
+                        dense.always_before(j, k),
+                        s.always_before_with(&adj, j, k),
+                        "{j:?} < {k:?} in {:?}",
+                        adj.map()
+                    );
+                }
+                let after = reachable_set_adj(adj.map(), j, false);
+                for k in &nodes {
+                    assert_eq!(dense.any_after(j, |m| m == k), after.contains(k));
+                }
+                assert_eq!(dense.any_after(j, |_| true), !after.is_empty());
+            }
+        }
+    }
+}
+
 /// A run of `add_less_indexed` through one `build_less_index` leaves the
 /// atoms (order and reasons) a run of `add_less` leaves, and appends exactly
 /// where `add_less` grows the list: pseudo-random atoms over five nodes,

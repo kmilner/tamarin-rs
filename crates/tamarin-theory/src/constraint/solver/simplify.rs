@@ -513,7 +513,7 @@ fn apply_formula_atom_changes(
 /// only, so a pass that never asks pays for neither.
 pub(super) struct AtomViews<'s> {
     sys: &'s crate::constraint::system::System,
-    before: std::cell::OnceCell<crate::constraint::system::PrebuiltAdj>,
+    before: std::cell::OnceCell<crate::constraint::system::DenseBefore>,
     rules: std::cell::OnceCell<crate::constraint::system::NodeRuleMap<'s>>,
 }
 
@@ -527,9 +527,9 @@ impl<'s> AtomViews<'s> {
     }
 
     /// The pass's `rawLessRel`, HS's shared `before`.
-    fn before(&self) -> &crate::constraint::system::PrebuiltAdj {
+    fn before(&self) -> &crate::constraint::system::DenseBefore {
         self.before
-            .get_or_init(|| self.sys.build_always_before_adj())
+            .get_or_init(|| crate::constraint::system::DenseBefore::new(self.sys))
     }
 
     /// Each node id's rule.
@@ -564,10 +564,10 @@ fn partial_atom_valuation_with(
             if ni == nj {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(views.before(), &nj, &ni) {
+            if views.before().always_before(&nj, &ni) {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(views.before(), &ni, &nj) {
+            if views.before().always_before(&ni, &nj) {
                 return Ok(Some(true));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
@@ -596,8 +596,8 @@ fn partial_atom_valuation_with(
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(views.before(), &ni, &nj)
-                || sys.always_before_with(views.before(), &nj, &ni)
+            if views.before().always_before(&ni, &nj)
+                || views.before().always_before(&nj, &ni)
                 || non_unifiable_nodes(&ni, &nj)?
             {
                 return Ok(Some(false));
@@ -640,10 +640,7 @@ fn partial_atom_valuation_with(
             if sys.is_last(&n) {
                 return Ok(Some(true));
             }
-            if crate::constraint::solver::goals::reachable_set_adj(views.before().map(), &n, false)
-                .iter()
-                .any(|j| sys.is_in_trace(j))
-            {
+            if views.before().any_after(&n, |j| sys.is_in_trace(j)) {
                 return Ok(Some(false));
             }
             // Final fallback: if there's a recorded last_atom and it's
