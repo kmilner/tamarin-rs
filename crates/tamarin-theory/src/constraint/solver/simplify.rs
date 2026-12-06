@@ -513,7 +513,7 @@ fn apply_formula_atom_changes(
 /// only, so a pass that never asks pays for neither.
 pub(super) struct AtomViews<'s> {
     sys: &'s crate::constraint::system::System,
-    before: std::cell::OnceCell<crate::constraint::system::PrebuiltAdj>,
+    before: std::cell::OnceCell<crate::constraint::system::DenseBefore>,
     rules: std::cell::OnceCell<crate::constraint::system::NodeRuleMap<'s>>,
 }
 
@@ -527,9 +527,9 @@ impl<'s> AtomViews<'s> {
     }
 
     /// The pass's `rawLessRel`, HS's shared `before`.
-    fn before(&self) -> &crate::constraint::system::PrebuiltAdj {
+    fn before(&self) -> &crate::constraint::system::DenseBefore {
         self.before
-            .get_or_init(|| self.sys.build_always_before_adj())
+            .get_or_init(|| crate::constraint::system::DenseBefore::new(self.sys))
     }
 
     /// Each node id's rule.
@@ -564,10 +564,10 @@ fn partial_atom_valuation_with(
             if ni == nj {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(views.before(), &nj, &ni) {
+            if views.before().always_before(&nj, &ni) {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(views.before(), &ni, &nj) {
+            if views.before().always_before(&ni, &nj) {
                 return Ok(Some(true));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
@@ -596,8 +596,8 @@ fn partial_atom_valuation_with(
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(views.before(), &ni, &nj)
-                || sys.always_before_with(views.before(), &nj, &ni)
+            if views.before().always_before(&ni, &nj)
+                || views.before().always_before(&nj, &ni)
                 || non_unifiable_nodes(&ni, &nj)?
             {
                 return Ok(Some(false));
@@ -640,10 +640,7 @@ fn partial_atom_valuation_with(
             if sys.is_last(&n) {
                 return Ok(Some(true));
             }
-            if crate::constraint::solver::goals::reachable_set_adj(views.before().map(), &n, false)
-                .iter()
-                .any(|j| sys.is_in_trace(j))
-            {
+            if views.before().any_after(&n, |j| sys.is_in_trace(j)) {
                 return Ok(Some(false));
             }
             // Final fallback: if there's a recorded last_atom and it's
@@ -1568,6 +1565,11 @@ fn enforce_ku_action_uniqueness_pass(
     use crate::fact::LNFact;
     use tamarin_term::lterm::LNTerm;
 
+    // Merging needs two KU actions of one term; when none can share one,
+    // the grouping below finds no group and the pass changes nothing.
+    if !ku_terms_may_repeat(&red.sys) {
+        return Ok(SystemOutcome::Linear);
+    }
     // HS `allKUActions`: unsolved goals precede node actions, so a goal's
     // node id is kept within a term group.
     let acts: Vec<(LNTerm, LNFact, NodeId)> = red
@@ -1584,6 +1586,43 @@ fn enforce_ku_action_uniqueness_pass(
             eqs,
         )
     })
+}
+
+/// Whether two KU actions of `sys` may carry the same term, judged by a
+/// key that equal terms share: the bloom and the maximum index of the
+/// term's variables (the fact's caches when they are known, else computed)
+/// and [`shallow_term_key`].  `false` proves that the grouping of
+/// [`enforce_ku_action_uniqueness_pass`] finds no group of two.  A KU action
+/// of any other arity than one answers `true`: its caches cover more than
+/// the grouped term.
+pub(super) fn ku_terms_may_repeat(sys: &crate::constraint::system::System) -> bool {
+    let mut keys: Vec<(u64, u64, u64)> = Vec::new();
+    for (_, fa, m) in sys.ku_actions() {
+        if fa.arity() != 1 {
+            return true;
+        }
+        let (bloom, max) = match fa.max_var_cached() {
+            Some(max) if fa.bloom() != u64::MAX => (fa.bloom(), max),
+            _ => crate::fact::fact_fingerprints(std::slice::from_ref(m)),
+        };
+        keys.push((bloom, max, shallow_term_key(m)));
+    }
+    keys.sort_unstable();
+    keys.windows(2).any(|w| w[0] == w[1])
+}
+
+/// A hash of a term's head and its arguments' heads, equal for equal terms.
+fn shallow_term_key(t: &tamarin_term::lterm::LNTerm) -> u64 {
+    use tamarin_term::term::Term;
+    use tamarin_utils::fx_hash_one;
+    let head = |t: &tamarin_term::lterm::LNTerm| match t {
+        Term::Lit(l) => fx_hash_one(l),
+        Term::App(f, args) => fx_hash_one(f) ^ (args.len() as u64).rotate_left(32),
+    };
+    match t {
+        Term::Lit(_) => head(t),
+        Term::App(_, args) => args.iter().fold(head(t), |h, a| h.rotate_left(7) ^ head(a)),
+    }
 }
 
 /// CR-rule *S_@* (`solveUniqueActions`). Mirrors HS's

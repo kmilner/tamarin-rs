@@ -34,6 +34,12 @@ use crate::guarded::{subst_guarded_cow, Guarded};
 ///
 /// Mirrors Haskell's `renamePrecise` over the `System` record.
 pub fn rename_precise_system(sys: &mut System) {
+    rename_precise_system_with(sys, true);
+}
+
+/// [`rename_precise_system`], with the pass's cached-bloom fact fast path on
+/// (`fact_skip`) or off; the tests compare the two.
+fn rename_precise_system_with(sys: &mut System, fact_skip: bool) {
     // Rewrites every free LVar through a deterministic alpha-rename;
     // the resulting max-var-idx is almost always smaller.  The full
     // cache is invalidated after Phase 1, and only when some binding is
@@ -103,10 +109,12 @@ pub fn rename_precise_system(sys: &mut System) {
     };
     // Phase 2 applies this ONE fixed variable-to-variable substitution to
     // every node, goal, edge and stored term, which is what the pass's hashed
-    // leaf view is for.  The cached-bloom fact fast path is off: the domain is
-    // every free variable of the system, so it could only ever skip a
-    // variable-free fact.
-    let pass = crate::apply::SystemSubst::new(&term_subst, false, &disj);
+    // leaf view is for.  Its domain is only the variables the rename moves
+    // (`from_list` drops the identity bindings), so the cached-bloom fact
+    // fast path is on: a fact whose cached bloom or exact maximum index rules
+    // out every moved variable comes back unchanged without a walk of its
+    // terms, which is what the walk would return.
+    let pass = crate::apply::SystemSubst::new(&term_subst, fact_skip, &disj);
 
     // `from_list` above drops identity `x ~> x` entries, so the substitution
     // rewrites a variable exactly where the binding map remaps it.
@@ -343,6 +351,75 @@ mod tests {
             Reason::Fresh,
         ));
         sys
+    }
+
+    /// The fact fast path skips only facts the rename leaves alone: with it on
+    /// and off the renamed systems are equal, on systems whose nodes and goals
+    /// mix facts the rename moves with facts it leaves where they are.
+    #[test]
+    fn fact_skip_renames_like_the_full_walk() {
+        use crate::constraint::constraints::Goal;
+        use crate::fact::{FactTag, LNFact, Multiplicity};
+        use crate::rule::{IntrRuleACInfo, Rule, RuleInfo};
+        use tamarin_term::function_symbols::pair_sym;
+        use tamarin_term::function_symbols::FunSym;
+        use tamarin_term::term::unsafe_f_app;
+        use tamarin_term::vterm::var_term;
+
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut below = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        for _ in 0..300 {
+            let fact = |below: &mut dyn FnMut(u64) -> u64| {
+                let var = |below: &mut dyn FnMut(u64) -> u64| {
+                    let name = ["x", "y", "k"][below(3) as usize];
+                    var_term(LVar::new(name, LSort::Msg, below(6)))
+                };
+                let t = if below(2) == 0 {
+                    var(below)
+                } else {
+                    unsafe_f_app(FunSym::NoEq(pair_sym()), vec![var(below), var(below)])
+                };
+                LNFact::fresh(FactTag::Proto(Multiplicity::Linear, "St", 1), vec![t])
+            };
+            let mut sys = System::empty();
+            let nodes: Vec<_> = (0..1 + below(4))
+                .map(|_| {
+                    let prems = (0..below(3)).map(|_| fact(&mut below)).collect();
+                    let concs = (0..below(3)).map(|_| fact(&mut below)).collect();
+                    let acts = (0..below(3)).map(|_| fact(&mut below)).collect();
+                    (
+                        node("i", below(5)),
+                        Rule::new(RuleInfo::Intr(IntrRuleACInfo::Coerce), prems, concs, acts),
+                    )
+                })
+                .collect();
+            let goals: Vec<_> = (0..below(3))
+                .map(|_| {
+                    (
+                        Goal::Action(node("j", below(5)), fact(&mut below)),
+                        Default::default(),
+                    )
+                })
+                .collect();
+            {
+                let c = sys.content_mut();
+                c.nodes = std::sync::Arc::new(nodes);
+                c.goals = std::sync::Arc::new(goals);
+            }
+            let mut fast = sys.clone();
+            let mut full = sys;
+            rename_precise_system_with(&mut fast, true);
+            rename_precise_system_with(&mut full, false);
+            assert_eq!(fast, full);
+            // The fact caches too (the stamps differ by construction).
+            assert_eq!(format!("{:?}", fast.nodes), format!("{:?}", full.nodes));
+            assert_eq!(format!("{:?}", fast.goals), format!("{:?}", full.goals));
+        }
     }
 
     #[test]

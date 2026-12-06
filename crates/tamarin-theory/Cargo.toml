@@ -21,6 +21,11 @@ case-fingerprint-check = []
 # runs the full pass on a clone and asserts that both leave the same state.
 # Off by default; never in a release binary.
 subst-delta-check = []
+# Audit build: every fact the normal-form contradiction check skips because
+# its term list is remembered as normal is checked again, and the check
+# asserts that it is (constraint/solver/contradictions.rs `NfFacts`).
+# Off by default; never in a release binary.
+nf-fact-cache-check = []
 
 [dependencies]
 tamarin-utils = { workspace = true }

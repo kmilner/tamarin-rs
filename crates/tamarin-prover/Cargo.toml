@@ -24,6 +24,10 @@ subst-delta-check = ["tamarin-theory/subst-delta-check"]
 # proposal is compared with the Maude backend's composition
 # (tamarin-term's algebra_session.rs).  Off by default; never in a release binary.
 unify-fidelity-check = ["tamarin-term/unify-fidelity-check"]
+# Audit build: every fact term list the normal-form contradiction check
+# remembers as normal is checked again (constraint/solver/contradictions.rs).
+# Off by default; never in a release binary.
+nf-fact-cache-check = ["tamarin-theory/nf-fact-cache-check"]
 
 [lib]
 name = "tamarin_prover"

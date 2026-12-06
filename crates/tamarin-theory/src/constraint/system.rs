@@ -135,6 +135,144 @@ impl ReachingSets {
     }
 }
 
+/// The relation of a [`PrebuiltAdj`] (`rawLessRel`) with its nodes numbered
+/// densely, for a pass that asks many `alwaysBefore` questions: a query looks
+/// its two node ids up once and searches integer successor lists, marking
+/// the nodes it reaches in a reused array instead of a hash set.  It holds
+/// the same pairs, so every reachability answer is the same; only the order
+/// in which a search visits nodes differs, which no answer depends on.
+#[derive(Debug)]
+pub(crate) struct DenseBefore {
+    /// The dense number of every node of the relation.
+    ids: tamarin_utils::FastMap<DenseKey, u32>,
+    /// The node of each dense number.
+    nodes: Vec<NodeId>,
+    /// The successors of node `n` are `succ[start[n]..start[n + 1]]`.
+    start: Vec<u32>,
+    succ: Vec<u32>,
+    /// Search state reused across queries: `mark[n] == epoch` iff the
+    /// current search has reached `n`, and the search stack.
+    search: std::cell::RefCell<(Vec<u32>, u32, Vec<u32>)>,
+}
+
+/// A node id as a [`DenseBefore`] key.  Equality is the node id's; the hash
+/// reads the index, the sort and the name's length and end bytes, which equal
+/// node ids share, so a probe does not hash the whole name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DenseKey(NodeId);
+
+impl std::hash::Hash for DenseKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let LVar { name, sort, idx } = self.0;
+        let bytes = name.as_bytes();
+        let first = u64::from(bytes.first().copied().unwrap_or(0));
+        let last = u64::from(bytes.last().copied().unwrap_or(0));
+        state.write_u64(
+            idx ^ ((sort as u64) << 56)
+                ^ ((bytes.len() as u64) << 48)
+                ^ (first << 40)
+                ^ (last << 32),
+        );
+    }
+}
+
+impl DenseBefore {
+    /// The relation [`System::build_always_before_adj`] builds: less atoms,
+    /// edges and unsolved chains.
+    pub(crate) fn new(sys: &System) -> Self {
+        let mut ids: tamarin_utils::FastMap<DenseKey, u32> = tamarin_utils::FastMap::default();
+        let mut nodes: Vec<NodeId> = Vec::new();
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(sys.less_atoms.len() + sys.edges.len());
+        let mut id = |n: NodeId| -> u32 {
+            *ids.entry(DenseKey(n)).or_insert_with(|| {
+                nodes.push(n);
+                (nodes.len() - 1) as u32
+            })
+        };
+        for l in &sys.less_atoms {
+            pairs.push((id(l.smaller), id(l.larger)));
+        }
+        for e in &sys.edges {
+            pairs.push((id(e.src.0), id(e.tgt.0)));
+        }
+        for (c, p) in sys.unsolved_chains() {
+            pairs.push((id(c.0), id(p.0)));
+        }
+        let n = nodes.len();
+        let mut start = vec![0u32; n + 1];
+        for &(a, _) in &pairs {
+            start[a as usize + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut next = start.clone();
+        let mut succ = vec![0u32; pairs.len()];
+        for &(a, b) in &pairs {
+            let slot = &mut next[a as usize];
+            succ[*slot as usize] = b;
+            *slot += 1;
+        }
+        DenseBefore {
+            ids,
+            nodes,
+            start,
+            succ,
+            search: std::cell::RefCell::new((vec![0; n], 0, Vec::new())),
+        }
+    }
+
+    /// Search from dense node `from`, calling `reached` on every node a path
+    /// of one or more steps leads to (once each) until it answers `true`.
+    fn search(&self, from: u32, mut reached: impl FnMut(u32) -> bool) -> bool {
+        let mut state = self.search.borrow_mut();
+        let (mark, epoch, stack) = &mut *state;
+        *epoch = epoch.wrapping_add(1);
+        if *epoch == 0 {
+            mark.fill(0);
+            *epoch = 1;
+        }
+        stack.clear();
+        stack.push(from);
+        while let Some(n) = stack.pop() {
+            let succs =
+                &self.succ[self.start[n as usize] as usize..self.start[n as usize + 1] as usize];
+            for &m in succs {
+                if mark[m as usize] != *epoch {
+                    mark[m as usize] = *epoch;
+                    if reached(m) {
+                        return true;
+                    }
+                    stack.push(m);
+                }
+            }
+        }
+        false
+    }
+
+    /// [`System::always_before_with`] over the same relation.
+    pub(crate) fn always_before(&self, i: &NodeId, j: &NodeId) -> bool {
+        if i == j {
+            return true;
+        }
+        let (Some(&from), Some(&to)) = (self.ids.get(&DenseKey(*i)), self.ids.get(&DenseKey(*j)))
+        else {
+            return false;
+        };
+        self.search(from, |m| m == to)
+    }
+
+    /// Whether `pred` holds for some node of
+    /// `goals::reachable_set_adj(adj, from, false)`: a node other than
+    /// `from` that a path of one or more steps from `from` leads to.
+    pub(crate) fn any_after(&self, from: &NodeId, mut pred: impl FnMut(&NodeId) -> bool) -> bool {
+        let Some(&start) = self.ids.get(&DenseKey(*from)) else {
+            return false;
+        };
+        self.search(start, |m| m != start && pred(&self.nodes[m as usize]))
+    }
+}
+
 /// Probe-index type for [`System::add_less_indexed`]: maps each stored
 /// atom's `(smaller, larger)` pair (the identity key — `LessAtom`'s manual
 /// `Eq`/`Ord` in constraints.rs ignore the reason) to the FIRST `less_atoms`
