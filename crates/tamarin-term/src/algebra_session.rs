@@ -3630,6 +3630,7 @@ impl AlgebraSession {
                 } else {
                     None
                 };
+                let self_named = own.is_some();
                 let proved = match own {
                     Some(mut own) => {
                         // The Maude backend lists a unifier in the order of
@@ -3658,6 +3659,18 @@ impl AlgebraSession {
                 // no other family can be accepted in its place. The proved
                 // generator's family is already the one native lists.
                 if !certify || proved.is_empty() || generated {
+                    proved
+                } else if self_named {
+                    // The total unifier's family read through the tables of
+                    // the naming export: a proved answer, whatever names the
+                    // algebra library proposed. Those are the names of the
+                    // Maude backend's composition, so native's family is
+                    // this one and there is nothing to certify in its place.
+                    // That the names are that composition is not proved (the
+                    // proposer is unproved) and is only what the backends
+                    // print; the `unify-fidelity-check` audit compares them.
+                    #[cfg(feature = "unify-fidelity-check")]
+                    self.audit_self_named(theory, eqs, &proved)?;
                     proved
                 } else {
                     self.certified_unifiers(theory, eqs, &rows, proved)?
@@ -3711,9 +3724,9 @@ impl AlgebraSession {
         if !skip {
             // Where the backend's free unifier settles the request alone, or
             // finds no unifier, the total unifier answers it as cheaply, and
-            // its family is that backend's composition
-            // ([`Self::certified_unifiers`] compares the two without the
-            // check).
+            // its family is that backend's composition (named so by the
+            // naming export, or else compared with it by
+            // [`Self::certified_unifiers`] without the check).
             match factor_unification(&self.sig, request) {
                 Some((_, residual)) if !residual.is_empty() => {
                     conj_eqs_mterms(&residual, &mut ctx);
@@ -3890,13 +3903,7 @@ impl AlgebraSession {
         let untampered = self.reference.tamper_unifiers.is_none();
         #[cfg(not(test))]
         let untampered = true;
-        if untampered
-            && let [member] = proved.as_slice()
-            && !eqs.is_empty()
-            && let Some((factored, residual)) = factor_unification(&self.sig, eqs)
-            && residual.is_empty()
-            && crate::subst_vfresh::EmptyComposition::new(factored).is_list(member)
-        {
+        if untampered && self.lists_free_composition(eqs, &proved) {
             add(&stats.nanos_proposal, started);
             bump(&stats.equal);
             return Ok(proved);
@@ -3962,6 +3969,51 @@ impl AlgebraSession {
         bump(counter);
         self.report_refusal(eqs, verdict, native.len(), proved.len());
         Ok(proved)
+    }
+
+    /// Whether `family` is the one composition native lists for `eqs` where
+    /// the free unifier leaves no equation of it ([`free_composition`]),
+    /// compared as it is listed, without building its images.
+    #[cfg(feature = "lean-unification")]
+    fn lists_free_composition(
+        &self,
+        eqs: &[Equal<LNTerm>],
+        family: &crate::lean_unification::Substitutions,
+    ) -> bool {
+        if let [member] = family.as_slice()
+            && !eqs.is_empty()
+            && let Some((factored, residual)) = factor_unification(&self.sig, eqs)
+            && residual.is_empty()
+        {
+            crate::subst_vfresh::EmptyComposition::new(factored).is_list(member)
+        } else {
+            false
+        }
+    }
+
+    /// The `unify-fidelity-check` audit of an answer `proved` to `eqs` that
+    /// the naming export named on the algebra library's proposal: it is the
+    /// family native lists (the composition of the Maude backend's free
+    /// unifier), the family [`Self::certified_unifiers`] would have compared
+    /// it with and, where the two differed, put in its place once the unify
+    /// check accepted it. Panics where they differ.
+    #[cfg(feature = "unify-fidelity-check")]
+    fn audit_self_named(
+        &self,
+        theory: &Arc<crate::lean_unification::Theory>,
+        eqs: &[Equal<LNTerm>],
+        proved: &crate::lean_unification::Substitutions,
+    ) -> Result<(), AlgebraError> {
+        if self.lists_free_composition(eqs, proved) {
+            return Ok(());
+        }
+        let native = self.native_unifiers(theory, eqs)?;
+        assert!(
+            native.as_ref().is_none_or(|native| native == proved),
+            "unify-fidelity-check: the names the algebra library chose for {eqs:?} are \
+             {proved:?}, native lists {native:?}",
+        );
+        Ok(())
     }
 
     /// The verdict of the check on `native` for `request`, the proposal it

@@ -2041,6 +2041,28 @@ mod certified_unifiers {
         h.check_backend_status().unwrap();
     }
 
+    /// A request the free unifier solves alone is named by the naming export
+    /// on the algebra library's proposal, which is native's family; it is
+    /// answered without proposing native's family or asking the check.
+    #[test]
+    fn a_self_named_free_request_is_natives_family_without_the_check() {
+        let x = |name: &'static str, idx| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, idx)));
+        // `x.3 =? z.5, y.7 =? z.5`: one class of three variables, whose
+        // witness the proposer names after its representative.
+        let eqs = vec![
+            Equal::new(x("x", 3), x("z", 5)),
+            Equal::new(x("y", 7), x("z", 5)),
+        ];
+        assert!(solved_by_free_unifier(&eqs));
+        let native = start(AlgebraBackend::Native).unify(&eqs).unwrap();
+        let h = start(AlgebraBackend::ProvedOnly);
+        assert_eq!(h.unify(&eqs).unwrap(), native);
+        let self_named = &h.caches.stats.lean_unify_self_named;
+        assert_eq!(self_named.load(Ordering::Relaxed), 1);
+        assert_eq!(counts(&h), [0; 12]);
+        h.check_backend_status().unwrap();
+    }
+
     /// Proved-only with native's family replaced by `tamper` before the check.
     fn tampered(tamper: fn(&mut Substitutions)) -> AlgebraSession {
         let mut h = start(AlgebraBackend::ProvedOnly);
@@ -2251,14 +2273,14 @@ mod certified_unifiers {
     }
 
     /// A request the free unifier solves alone has the same family on both
-    /// routes, so nothing is checked.
+    /// routes, so nothing is compared or checked.
     #[test]
     fn a_family_that_is_the_proved_one_is_not_checked() {
         let x = var("x", LSort::Msg);
         let eqs = vec![Equal::new(x, crate::lterm::pub_term("p"))];
         let h = start(AlgebraBackend::ProvedOnly);
         assert_eq!(h.unify(&eqs).unwrap(), proved(&eqs));
-        assert_eq!(counts(&h), [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(counts(&h), [0; 12]);
     }
 
     /// Memo, none, equal, checked and whole of `[STORE_UNIFY]`.
