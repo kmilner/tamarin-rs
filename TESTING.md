@@ -1158,8 +1158,10 @@ certified; its `dup(x) = twice(x, x)`, which copies a variable and so does not
 decrease the certifier's termination weight, keeps the table refused at every
 depth.
 
-The certifier is asked at depth 4 and, for a table it refused, again at 16
-and at 384 (`CERTIFIER_RETRY_DEPTHS` in
+The certifier is asked at depth 4 and, while it replies that the depth ran
+out of budget, again at 16 and at 384; a rejection holds at every depth
+(`theoryCertify_rejected`), so a rejected table is asked once
+(`CERTIFIER_RETRY_DEPTHS` in
 `crates/tamarin-term/src/lean_unification/whole/reduction.rs`). On the 451
 theories of the corpus list it refuses 15 tables: the 13 csf26-ac models
 with `unionUD(add(x, y)) = x`, which gives `unionUD(a + b)` the two normal

@@ -61,14 +61,14 @@ pub(crate) enum Normality {
 /// these words unchanged, and the rows of its terms separately, numbered
 /// from 0, over the same variables and names. Lean's
 /// `theoryReduce_certified` and `theoryVariantCheck_certified` take
-/// `theoryCertify = true` on exactly those table words as their hypothesis,
-/// so the verdict cached here is the premise of every such call.
+/// `theoryCertify = .accepted` on exactly those table words as their
+/// hypothesis, so the verdict cached here is the premise of every such call.
 pub(crate) struct ReductionTable {
     packet: Packet,
     certified: bool,
     /// Whether the refuter proved that the table is not convergent
-    /// (`theoryRefute_sound`). Asked only of a table the certifier refused
-    /// at every depth; `false` carries no information.
+    /// (`theoryRefute_sound`). Asked only of a table the certifier did not
+    /// accept on the ladder of depths; `false` carries no information.
     refuted: bool,
     /// Nanoseconds the refuter took, for the session summary; zero when it
     /// was not asked.
@@ -77,6 +77,10 @@ pub(crate) struct ReductionTable {
     timing: ReduceTiming,
     /// The verdicts of [`Self::normal`] by the words of their request.
     normal_words: std::sync::Mutex<rustc_hash::FxHashMap<Box<[u64]>, Normality>>,
+    /// The depths the certifier was asked at when the table was built, in
+    /// order.
+    #[cfg(test)]
+    certify_depths: Vec<u64>,
 }
 
 /// The calls of [`ReductionTable::reduce`] and the nanoseconds they spent
@@ -123,16 +127,18 @@ pub(crate) fn user_rules(sig: &MaudeSig) -> Vec<RRule<LNTerm>> {
 
 /// Rewrite depth requested from the certifier.
 const CERTIFIER_DEPTH: u64 = 4;
-/// Rewrite depths of the further requests, each made only for a table the
-/// certifier refused at every depth before it. The verdict is sound at every
-/// depth. A rule whose normal forms lie deeper than the first depth (a chain
-/// of rules, or a right side that another rule rewrites) is accepted from 16.
-/// Left sides that nest defined symbols are accepted from about 64 for a
-/// trapdoor commitment and from 352 for the 8-ary malleable commitment of
-/// the Bluetooth model; at 384 the trapdoor of regression/diff/issue223 takes
-/// no longer than at 64 (11 to 13 ms), so one request serves both. A table
-/// refused at the last depth costs all three requests: at most 5 ms on the
-/// corpus.
+/// Rewrite depths of the further requests, each made only while the
+/// certifier ran out of budget ([`Certification::OutOfBudget`]) at every
+/// depth before it. A rejection holds at every depth
+/// (`theoryCertify_rejected`), so a rejected table is not asked again. The
+/// verdict is sound at every depth. A rule whose normal forms lie deeper
+/// than the first depth (a chain of rules, or a right side that another rule
+/// rewrites) is accepted from 16. Left sides that nest defined symbols are
+/// accepted from about 64 for a trapdoor commitment and from 352 for the
+/// 8-ary malleable commitment of the Bluetooth model; at 384 the trapdoor of
+/// regression/diff/issue223 takes no longer than at 64 (11 to 13 ms), so one
+/// request serves both. A table still out of budget at the last depth costs
+/// all three requests: at most 5 ms on the corpus.
 const CERTIFIER_RETRY_DEPTHS: [u64; 2] = [16, 384];
 /// Work allowance of the refuter, which bounds the rewrite tree it explores
 /// from each left side of the table, builtin rules included. On the 15
@@ -144,10 +150,24 @@ const REFUTER_WORK: u64 = 1 << 16;
 /// Initial rewrite depth of the single-path exports, doubled on request.
 const PATH_DEPTH: u64 = 1 << 16;
 
-/// Whether the certifier accepts the table of `packet` at rewrite depth
-/// `fuel`: the rules of the theory's builtins and the user rules the packet
-/// holds.
-fn certify(packet: &Packet, fuel: u64) -> Result<bool, Error> {
+/// The certifier's verdict on a table at one depth (Lean's `CertifyVerdict`,
+/// the `uint8_t` of `tamarin_lean_theory_certify`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Certification {
+    /// 1: the table is certified (`theoryCertify_sound`), and so at every
+    /// larger depth (`theoryCertify_mono`).
+    Accepted,
+    /// 0: no depth accepts the table (`theoryCertify_rejected`), so a larger
+    /// depth is no use.
+    Rejected,
+    /// 2: the work the depth gives ran out before the certifier accepted; a
+    /// larger depth may accept the table, reject it or run out again.
+    OutOfBudget,
+}
+
+/// The certifier's verdict on the table of `packet` at rewrite depth `fuel`:
+/// the rules of the theory's builtins and the user rules the packet holds.
+fn certify(packet: &Packet, fuel: u64) -> Result<Certification, Error> {
     let theory = packet.theory()?;
     initialize()?;
     let rows = packet.rows();
@@ -164,8 +184,9 @@ fn certify(packet: &Packet, fuel: u64) -> Result<bool, Error> {
         )
     });
     match verdict {
-        0 => Ok(false),
-        1 => Ok(true),
+        0 => Ok(Certification::Rejected),
+        1 => Ok(Certification::Accepted),
+        2 => Ok(Certification::OutOfBudget),
         status => Err(Error::InvalidStatus(status)),
     }
 }
@@ -247,14 +268,21 @@ impl ReductionTable {
             };
             packet.equations.extend([lhs, rhs]);
         }
-        let mut certified = certify(&packet, CERTIFIER_DEPTH)?;
+        // A larger depth is asked only while the certifier is out of budget:
+        // an acceptance or a rejection is final.
+        #[cfg(test)]
+        let mut certify_depths = vec![CERTIFIER_DEPTH];
+        let mut verdict = certify(&packet, CERTIFIER_DEPTH)?;
         for depth in CERTIFIER_RETRY_DEPTHS {
-            if certified {
+            if verdict != Certification::OutOfBudget {
                 break;
             }
-            certified = certify(&packet, depth)?;
+            verdict = certify(&packet, depth)?;
+            #[cfg(test)]
+            certify_depths.push(depth);
         }
-        // Only a table refused at every depth pays for the refuter.
+        let certified = verdict == Certification::Accepted;
+        // Only a table the ladder did not accept pays for the refuter.
         let started = std::time::Instant::now();
         let refuted = !certified && refute(&packet, REFUTER_WORK)?;
         let refute_nanos = if certified {
@@ -269,13 +297,21 @@ impl ReductionTable {
             refute_nanos,
             timing: ReduceTiming::default(),
             normal_words: Default::default(),
+            #[cfg(test)]
+            certify_depths,
         }))
     }
 
     /// The certifier's verdict on this table at rewrite depth `fuel`.
     #[cfg(test)]
-    pub(super) fn certifies(&self, fuel: u64) -> Result<bool, Error> {
+    pub(super) fn verdict_at(&self, fuel: u64) -> Result<Certification, Error> {
         certify(&self.packet, fuel)
+    }
+
+    /// Whether the certifier accepts this table at rewrite depth `fuel`.
+    #[cfg(test)]
+    pub(super) fn certifies(&self, fuel: u64) -> Result<bool, Error> {
+        Ok(self.verdict_at(fuel)? == Certification::Accepted)
     }
 
     pub(crate) fn certified(&self) -> bool {
@@ -845,10 +881,11 @@ mod tests {
     /// `unionUD(add(x, y)) = x` with `add` AC, the equation of the csf26-ac
     /// theories: its left side matches itself in two ways and reduces to
     /// `x` and to `y`, so the table is not convergent, and the refuter, asked
-    /// once the certifier refused at every depth, proves it. A certified
-    /// table is never refuted (`theoryRefute_certified`) and the refuter is
-    /// not asked; `dup(x) = twice(x, x)` is convergent, so the refuter finds
-    /// nothing although the certifier refuses it.
+    /// once the certifier did not accept, proves it. A certified table is
+    /// never refuted (`theoryRefute_certified`) and the refuter is not
+    /// asked; `dup(x) = twice(x, x)` is convergent, so the refuter finds
+    /// nothing although the certifier refuses it. The certifier rejects both
+    /// refused tables at the first depth, so neither is asked again.
     #[test]
     fn a_left_side_with_two_matches_is_refuted() {
         use crate::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
@@ -875,10 +912,12 @@ mod tests {
         let refuted = session_table(&sig.refresh());
         assert!(!refuted.certified());
         assert!(refuted.refuted());
+        assert_eq!(refuted.certify_depths, [CERTIFIER_DEPTH]);
 
         let certified = session_table(&pair_maude_sig());
         assert!(certified.certified());
         assert!(!certified.refuted());
+        assert_eq!(certified.certify_depths, [CERTIFIER_DEPTH]);
 
         let (dup, twice) = (
             NoEqSym::new(b"dup", 1, Privacy::Public, Constructability::Constructor),
@@ -897,16 +936,92 @@ mod tests {
         let convergent = session_table(&sig.refresh());
         assert!(!convergent.certified());
         assert!(!convergent.refuted());
+        assert_eq!(convergent.certify_depths, [CERTIFIER_DEPTH]);
+    }
+
+    /// A rejection holds at every depth (`theoryCertify_rejected`), so the
+    /// ladder asks the certifier once. `dup(x) = twice(x, x)` copies its
+    /// variable, a check that reads no budget: the certifier rejects the
+    /// table at the first depth and at every larger one
+    /// (`theoryCertify_rejected_mono`).
+    #[test]
+    fn a_rejected_table_is_asked_once() {
+        use crate::function_symbols::{Constructability, NoEqSym, Privacy};
+        use crate::term::f_app_no_eq;
+        let v = |name: &str| Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0)));
+        let (dup, twice) = (
+            NoEqSym::new(b"dup", 1, Privacy::Public, Constructability::Constructor),
+            NoEqSym::new(b"twice", 2, Privacy::Public, Constructability::Constructor),
+        );
+        let mut sig = pair_maude_sig();
+        sig.st_fun_syms.extend([dup, twice]);
+        sig.st_rules.insert(crate::subterm_rule::CtxtStRule::new(
+            f_app_no_eq(dup, vec![v("x")]),
+            crate::subterm_rule::StRhs {
+                positions: Vec::new(),
+                term: f_app_no_eq(twice, vec![v("x"), v("x")]),
+            },
+        ));
+        let table = session_table(&sig.refresh());
+        assert!(!table.certified());
+        assert_eq!(table.certify_depths, [CERTIFIER_DEPTH]);
+        for depth in [0, CERTIFIER_DEPTH]
+            .into_iter()
+            .chain(CERTIFIER_RETRY_DEPTHS)
+        {
+            assert_eq!(
+                table.verdict_at(depth).unwrap(),
+                Certification::Rejected,
+                "depth {depth}"
+            );
+        }
+    }
+
+    /// The tables of the builtins alone are accepted at every depth
+    /// (`theoryCertify_builtin`); with the subterm rules of pairing,
+    /// encryption, signatures and hashing beside them they are accepted at
+    /// depth 0 too, as no row they add spends work. The ladder asks once.
+    #[test]
+    fn builtin_tables_are_accepted_at_the_first_depth() {
+        use crate::maude_sig::{
+            bp_maude_sig, dh_maude_sig, hash_maude_sig, signature_maude_sig, sym_enc_maude_sig,
+            xor_maude_sig,
+        };
+        let user = || {
+            pair_maude_sig()
+                .merge(sym_enc_maude_sig())
+                .merge(signature_maude_sig())
+                .merge(hash_maude_sig())
+        };
+        let groups = [
+            ("dh", dh_maude_sig()),
+            ("dh+bp", dh_maude_sig().merge(bp_maude_sig())),
+            ("dh+xor", dh_maude_sig().merge(xor_maude_sig())),
+            ("xor", xor_maude_sig()),
+        ];
+        for (name, group) in groups {
+            for (suffix, sig) in [("", group.clone()), ("+user", group.merge(user()))] {
+                let table = session_table(&sig.refresh());
+                assert!(table.certified(), "{name}{suffix}");
+                assert_eq!(table.certify_depths, [CERTIFIER_DEPTH], "{name}{suffix}");
+                assert_eq!(
+                    table.verdict_at(0).unwrap(),
+                    Certification::Accepted,
+                    "{name}{suffix}"
+                );
+            }
+        }
     }
 
     /// A trapdoor commitment beside pairing: `open(commit(m,r,td),r) = m`,
     /// `commit(m2,fake(m1,r,td,m2),td) = commit(m1,r,td)`,
     /// `open(commit(m1,r,td),fake(m1,r,td,m2)) = m2` and
     /// `fake(m1,fake(m,r,td,m1),td,m2) = fake(m,r,td,m2)`. Its left sides nest
-    /// defined symbols; the certifier accepts the table at depth 64, not at
-    /// 16, and so at the last of [`CERTIFIER_RETRY_DEPTHS`]. Without the last
-    /// rule the table is not confluent and stays refused at every depth of
-    /// the ladder.
+    /// defined symbols; the certifier runs out of budget at depths 4 and 16
+    /// and accepts the table at 64, and so at the last of
+    /// [`CERTIFIER_RETRY_DEPTHS`]: the ladder asks all three depths. Without
+    /// the last rule the table is not confluent and stays refused at every
+    /// depth of the ladder.
     #[test]
     fn a_trapdoor_commitment_is_certified_on_the_retry_ladder() {
         use crate::function_symbols::{Constructability, NoEqSym, Privacy};
@@ -948,8 +1063,22 @@ mod tests {
         };
         let convergent = table(4);
         assert!(convergent.certified());
-        assert!(!convergent.certifies(CERTIFIER_DEPTH).unwrap());
-        assert!(!convergent.certifies(16).unwrap());
+        assert_eq!(
+            convergent.certify_depths,
+            [
+                CERTIFIER_DEPTH,
+                CERTIFIER_RETRY_DEPTHS[0],
+                CERTIFIER_RETRY_DEPTHS[1]
+            ]
+        );
+        assert_eq!(
+            convergent.verdict_at(CERTIFIER_DEPTH).unwrap(),
+            Certification::OutOfBudget
+        );
+        assert_eq!(
+            convergent.verdict_at(16).unwrap(),
+            Certification::OutOfBudget
+        );
         assert!(convergent.certifies(64).unwrap());
         let unjoined = table(3);
         assert!(!unjoined.certified());
