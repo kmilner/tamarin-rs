@@ -2542,3 +2542,88 @@ fn no_injective_edge_into_last_means_no_candidate() {
     }
     assert!(found > 0 && none > 0, "{found} {none}");
 }
+
+/// `ku_terms_may_repeat` answers `true` whenever two KU actions carry equal
+/// terms, whichever of them have their fact caches known, so the KU pass's
+/// shortcut never skips a group the grouping would find.  On random KU
+/// actions over a small term alphabet it also often answers `false`.
+#[test]
+fn ku_repeat_precheck_never_misses_a_repeat() {
+    use crate::constraint::constraints::Goal;
+    use crate::fact::{FactTag, LNFact};
+    use tamarin_term::function_symbols::{pair_sym, FunSym};
+    use tamarin_term::lterm::{LSort, LVar, Name, NameTag};
+    use tamarin_term::term::{unsafe_f_app, Term};
+    use tamarin_term::vterm::{var_term, Lit};
+
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut below = move |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    fn term(below: &mut dyn FnMut(u64) -> u64, depth: u32) -> tamarin_term::lterm::LNTerm {
+        match if depth == 0 { below(2) } else { below(4) } {
+            0 => var_term(LVar::new(
+                ["x", "y"][below(2) as usize],
+                LSort::Msg,
+                below(3),
+            )),
+            1 => Term::Lit(Lit::Con(Name::new(
+                NameTag::Pub,
+                ["a", "b"][below(2) as usize],
+            ))),
+            _ => unsafe_f_app(
+                FunSym::NoEq(pair_sym()),
+                vec![term(below, depth - 1), term(below, depth - 1)],
+            ),
+        }
+    }
+    let (mut negatives, mut repeats) = (0, 0);
+    for _ in 0..2000 {
+        let mut sys = System::empty();
+        let n = 1 + below(5);
+        let mut terms = Vec::new();
+        let mut goals = Vec::new();
+        let mut nodes = Vec::new();
+        for k in 0..n {
+            let t = term(&mut below, 2);
+            terms.push(t.clone());
+            // Known and unknown fact caches alike.
+            let fa = if below(2) == 0 {
+                LNFact::fresh(FactTag::Ku, vec![t])
+            } else {
+                LNFact::new(FactTag::Ku, vec![t])
+            };
+            let id = LVar::new("i", LSort::Node, k);
+            if below(2) == 0 {
+                goals.push((Goal::Action(id, fa), Default::default()));
+            } else {
+                nodes.push((
+                    id,
+                    crate::rule::Rule::new(
+                        crate::rule::RuleInfo::Intr(crate::rule::IntrRuleACInfo::Coerce),
+                        vec![],
+                        vec![],
+                        vec![fa],
+                    ),
+                ));
+            }
+        }
+        {
+            let c = sys.content_mut();
+            c.goals = std::sync::Arc::new(goals);
+            c.nodes = std::sync::Arc::new(nodes);
+        }
+        let repeated = (0..terms.len()).any(|i| (i + 1..terms.len()).any(|j| terms[i] == terms[j]));
+        let answer = ku_terms_may_repeat(&sys);
+        if repeated {
+            repeats += 1;
+            assert!(answer, "missed a repeated KU term: {terms:?}");
+        } else if !answer {
+            negatives += 1;
+        }
+    }
+    assert!(repeats > 100 && negatives > 100, "{repeats} {negatives}");
+}
