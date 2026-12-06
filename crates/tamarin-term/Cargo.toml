@@ -13,6 +13,12 @@ description = "Term language for the Tamarin prover (Rust port)."
 # `--no-default-features` gives the Maude-only build.
 default = ["lean-unification"]
 lean-unification = ["dep:tamarin-algebra-sys"]
+# Audit build: proved-only answers a request the free unifier solves alone
+# with the names the algebra library proposes, without comparing them with
+# the composition the Maude backend lists; this compares every such answer
+# with that composition and panics where they differ (algebra_session.rs,
+# `audit_self_named`).  Off by default; never in a release binary.
+unify-fidelity-check = ["lean-unification"]
 
 [[example]]
 name = "lean_unification_bench"
