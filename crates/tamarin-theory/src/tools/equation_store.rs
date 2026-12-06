@@ -553,6 +553,65 @@ impl EquationStore {
 /// drops it).
 type DisjStep = Option<(LNSubst, Option<Vec<LNSubstVFresh>>)>;
 
+/// [`EquationStore::simp_minimize`] over a conjunction of disjunctions alone:
+/// it reads and rewrites nothing else of the store, so `simp` can run it
+/// while it lends the free substitution to `is_contr`.
+fn minimize_disjs<E, F: Fn(&LNSubstVFresh) -> Result<bool, E>>(
+    conj: &mut [EqDisj],
+    is_contr: F,
+) -> Result<bool, E> {
+    let mut changed = false;
+    let empty = LNSubstVFresh::empty();
+    for d in conj.iter_mut() {
+        // Fast path: a strictly ascending disjunction (as `simp` keeps
+        // them) has no duplicate; leave it alone unless it holds the
+        // empty or a contradictory substitution.
+        let sorted = d.substs.windows(2).all(|w| w[0] < w[1]);
+        let mut needs_special = false;
+        for s in &d.substs {
+            if s == &empty || is_contr(s)? {
+                needs_special = true;
+                break;
+            }
+        }
+        if sorted && !needs_special {
+            continue;
+        }
+        // Dedup while preserving first occurrences, by reference: nothing
+        // is cloned unless the disj changes.
+        let mut seen: Vec<&LNSubstVFresh> = if sorted {
+            d.substs.iter().collect()
+        } else {
+            let mut distinct: BTreeSet<&LNSubstVFresh> = BTreeSet::new();
+            // `insert` returns `false` if the element was already present.
+            d.substs.iter().filter(|s| distinct.insert(*s)).collect()
+        };
+        // `minimize`: the empty substitution subsumes the rest;
+        // otherwise drop the contradictory ones.
+        if needs_special {
+            if seen.iter().any(|s| **s == empty) {
+                seen = vec![&empty];
+            } else {
+                let mut kept = Vec::with_capacity(seen.len());
+                for s in seen {
+                    if !is_contr(s)? {
+                        kept.push(s);
+                    }
+                }
+                seen = kept;
+            }
+        }
+        // `seen` keeps the order of `d.substs` (and `[empty]` has length
+        // 1 only if `d.substs` was already `[empty]`), so an unchanged
+        // length means an unchanged disj.
+        if seen.len() != d.substs.len() {
+            d.substs = seen.into_iter().cloned().collect::<Vec<_>>().into();
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 impl EquationStore {
     /// Restore HS's `Set` invariant on every disjunction: sorted, no
     /// duplicates.
@@ -618,56 +677,7 @@ impl EquationStore {
         &mut self,
         is_contr: F,
     ) -> Result<bool, E> {
-        let mut changed = false;
-        let empty = LNSubstVFresh::empty();
-        for d in self.conj.iter_mut() {
-            // Fast path: a strictly ascending disjunction (as `simp` keeps
-            // them) has no duplicate; leave it alone unless it holds the
-            // empty or a contradictory substitution.
-            let sorted = d.substs.windows(2).all(|w| w[0] < w[1]);
-            let mut needs_special = false;
-            for s in &d.substs {
-                if s == &empty || is_contr(s)? {
-                    needs_special = true;
-                    break;
-                }
-            }
-            if sorted && !needs_special {
-                continue;
-            }
-            // Dedup while preserving first occurrences, by reference: nothing
-            // is cloned unless the disj changes.
-            let mut seen: Vec<&LNSubstVFresh> = if sorted {
-                d.substs.iter().collect()
-            } else {
-                let mut distinct: BTreeSet<&LNSubstVFresh> = BTreeSet::new();
-                // `insert` returns `false` if the element was already present.
-                d.substs.iter().filter(|s| distinct.insert(*s)).collect()
-            };
-            // `minimize`: the empty substitution subsumes the rest;
-            // otherwise drop the contradictory ones.
-            if needs_special {
-                if seen.iter().any(|s| **s == empty) {
-                    seen = vec![&empty];
-                } else {
-                    let mut kept = Vec::with_capacity(seen.len());
-                    for s in seen {
-                        if !is_contr(s)? {
-                            kept.push(s);
-                        }
-                    }
-                    seen = kept;
-                }
-            }
-            // `seen` keeps the order of `d.substs` (and `[empty]` has length
-            // 1 only if `d.substs` was already `[empty]`), so an unchanged
-            // length means an unchanged disj.
-            if seen.len() != d.substs.len() {
-                d.substs = seen.into_iter().cloned().collect::<Vec<_>>().into();
-                changed = true;
-            }
-        }
-        Ok(changed)
+        minimize_disjs(&mut self.conj, is_contr)
     }
 
     /// `simp` (EquationStore.hs): run the `simp1` passes to a fixpoint.
@@ -694,11 +704,10 @@ impl EquationStore {
                 return Ok(self);
             }
             let mut changed = false;
-            let subst_snapshot = self.subst.clone();
-            if self
-                .simp_minimize(|s| is_contr(&subst_snapshot, s))
-                .map_err(AddEqsError::from)?
-            {
+            // The pass rewrites only the disjunctions, so the free
+            // substitution it hands `is_contr` is the round's starting one.
+            let subst = &self.subst;
+            if minimize_disjs(&mut self.conj, |s| is_contr(subst, s)).map_err(AddEqsError::from)? {
                 changed = true;
                 self.sort_disj_substs();
             }
