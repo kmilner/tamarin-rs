@@ -164,7 +164,7 @@ fn content_untracked_callers_are_enumerated() {
         // change flag into the final verified-identity marker decision.
         "subst_node_ids",
         "set_nodes",
-        "rename_precise_system",
+        "rename_precise_system_with",
     ];
     let src_root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
     // Build the call needles by concatenation so THIS test's own source
