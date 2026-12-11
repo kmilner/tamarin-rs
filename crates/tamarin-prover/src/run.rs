@@ -613,8 +613,9 @@ fn run_interactive(args: &Args) -> Result<i32, RunError> {
     );
 
     // Proof work runs on `spawn_blocking` threads. The 64 MiB stacks
-    // (virtual, committed on use) hold the recursive HughesPJ Doc builders
-    // on fact-heavy panes, where GHC grows its stack on demand.
+    // (virtual, committed on use) hold code that recurses along a term's or
+    // a proof's depth, where GHC grows its stack on demand.  The Doc engine
+    // (`pretty_hpj`) evaluates iteratively and needs none of it.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(64 * 1024 * 1024)
@@ -1426,8 +1427,9 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
 /// `--processors` (default: every core); later calls keep the first pool.
 fn init_rayon_pool(args: &Args) {
     let n = args.effective_processors();
-    // 64 MiB stacks (virtual, committed on use) hold the recursive Doc
-    // builders for large theory items, where GHC grows its stack on demand.
+    // 64 MiB stacks (virtual, committed on use) hold code that recurses
+    // along a term's or a proof's depth, where GHC grows its stack on
+    // demand.  The Doc engine (`pretty_hpj`) evaluates iteratively.
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(n)
         .stack_size(64 * 1024 * 1024)

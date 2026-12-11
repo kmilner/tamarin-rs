@@ -755,7 +755,7 @@ pub fn pretty_function_typing_info(fti: &crate::theory::SapicFunSym) -> crate::p
         }
     }
     if fti.out_type.is_none() && fti.arg_types.iter().all(Option::is_none) {
-        return Doc::Empty;
+        return Doc::empty();
     }
 
     let (privacy, constructability, ndc, is_ac) = match fti.sym {

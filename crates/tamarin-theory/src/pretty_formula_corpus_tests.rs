@@ -168,7 +168,7 @@ fn file_phase(path: &Path, root: &Path) -> FileReport {
 /// of them.
 type Corpus = (PathBuf, Vec<PathBuf>, Vec<FileReport>);
 
-/// A pool whose workers can take the parser's and the Doc builders'
+/// A pool whose workers can take the parser's and the term printers'
 /// recursion along the input; the web server renders on 64 MiB tokio
 /// threads (run.rs), so they get the same stacks.
 fn deep_pool() -> rayon::ThreadPool {

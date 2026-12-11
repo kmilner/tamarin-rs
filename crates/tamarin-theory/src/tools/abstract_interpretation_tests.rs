@@ -48,10 +48,7 @@ fn numbered_prime_flush_right_pads_indices() {
 
 #[test]
 fn numbered_empty_is_empty_doc() {
-    assert!(matches!(
-        hpj::numbered(Doc::text_hs(""), vec![]),
-        Doc::Empty
-    ));
+    assert!(hpj::numbered(Doc::text_hs(""), vec![]).is_empty());
 }
 
 #[test]
@@ -101,8 +98,8 @@ fn above_blank_case_empty_guards() {
     let b = || Doc::text("b");
     let r = |d: Doc| d.render_with(hpj::DEFAULT_LINE_LENGTH, hpj::DEFAULT_RIBBON);
     assert_eq!(r(hpj::above_blank(a(), b())), "a\n\nb");
-    assert_eq!(r(hpj::above_blank(a(), Doc::Empty)), "a");
-    assert_eq!(r(hpj::above_blank(Doc::Empty, b())), "b");
+    assert_eq!(r(hpj::above_blank(a(), Doc::empty())), "a");
+    assert_eq!(r(hpj::above_blank(Doc::empty(), b())), "b");
 }
 
 // =============================================================================

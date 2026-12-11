@@ -464,6 +464,19 @@ walks the RS test harness's ladder because its captures must use the maude
   script stops with an error. It never falls through to a different compiler.
   `--file Main.hs` runs a whole Haskell program verbatim. Use `--file` for a
   session that derives a dozen related cases with shared bindings.
+- **`capture_hpj_fuzz.py`** captures the differential fuzz table
+  `crates/tamarin-utils/src/hpj_fuzz_cases.tsv`, which
+  `every_hpj_fuzz_row_renders_as_hughes_pj` replays against the port. The
+  script generates seeded random HughesPJ expressions in the subset that the
+  test's `Expr` reader parses. Besides random combinator trees, it builds the
+  shapes that tamarin's printers produce: `ppFun`, tuples, `ppTerms` around an
+  AC operator, and `nestShort'`. It renders every case with the real
+  `pretty-1.1.3.6` in one program, through `hpj_oracle.sh --file`, so the
+  same compiler check applies. Each document is rendered at one wide and one
+  narrow PageMode width, and every eighth one also in OneLineMode. Run
+  `hpj_oracle.sh --self-test` first. The table header records the seed and
+  the count, so a recapture with the same arguments must reproduce the file
+  byte for byte. Options: `--seed`, `--count`, `--out`.
 - **`bench.sh`** — RS-vs-HS wall/RSS benchmark; emits the performance guide’s markdown
   tables.
 - **`../prove_and_reverify.sh`** (repo root) — prove with tamarin-rs, re-check
