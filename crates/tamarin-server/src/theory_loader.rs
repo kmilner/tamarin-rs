@@ -438,7 +438,19 @@ pub fn close_theory(
     parsed: tamarin_parser::Theory,
     in_file: &str,
 ) -> Result<ClosedTheoryLoad, LoadError> {
+    close_theory_with_source(opts, parsed, in_file, |_, _| {})
+}
+
+/// Observe the translated MSR before closing modifies the rules. The
+/// second callback argument includes auto-sources enabled in the file.
+pub fn close_theory_with_source(
+    opts: &TheoryLoadOptions,
+    parsed: tamarin_parser::Theory,
+    in_file: &str,
+    observe: impl FnOnce(&Theory, bool),
+) -> Result<ClosedTheoryLoad, LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, None)?;
+    observe(&open.theory, open.auto_sources);
     let caches = Arc::new(SharedMaudeCaches::default());
     let maude = open.maude(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);

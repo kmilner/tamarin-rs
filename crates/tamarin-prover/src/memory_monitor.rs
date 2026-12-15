@@ -8,18 +8,18 @@ mod unix;
 
 /// Return None in the supervised child or when no limit was requested.
 /// Other platforms fail explicitly instead of running without protection.
-pub fn run(raw: &[String], limit: Option<u64>) -> Option<std::io::Result<u8>> {
+pub fn run(raw: &[String], limit: Option<u64>, cert: bool) -> Option<std::io::Result<u8>> {
     let limit = limit.filter(|n| *n > 0)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if unix::is_worker() {
             return None;
         }
-        Some(unix::run(raw, limit))
+        Some(unix::run(raw, limit, cert))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (raw, limit);
+        let _ = (raw, limit, cert);
         Some(Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "--memory-limit is supported only on Linux and macOS",

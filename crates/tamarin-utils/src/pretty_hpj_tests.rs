@@ -235,3 +235,10 @@ fn escape_html_entities_basics() {
         "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
     );
 }
+
+#[test]
+fn tall_document_with_suffix() {
+    let column = vcat(vec![Doc::text("x"); 50_000]);
+    let doc = column.above_g(Doc::text("end"));
+    assert_eq!(doc.render(), "x\n".repeat(50_000) + "end");
+}

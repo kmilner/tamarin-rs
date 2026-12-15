@@ -491,6 +491,37 @@ fn source_cache_disabled() -> bool {
     tamarin_utils::env_gate!("TAM_RS_NO_SOURCE_CACHE")
 }
 
+#[test]
+fn certificate_sources_are_lazy_and_shared_only_by_replays() {
+    let Some(search) = session_from(RAW_AND_REFINED_LEMMAS) else {
+        return;
+    };
+    let replay = search.for_certificate_replay();
+    assert!(search.cert_session().is_none());
+    assert!(replay.cert_session().is_some());
+    for lemma in ["typing", "goal"] {
+        let used = search
+            .context_for_lemma(lemma)
+            .unwrap()
+            .ensure_saturated()
+            .unwrap();
+        assert!(used.iter().all(|s| s.cert().is_none()));
+    }
+    assert!(replay.source_cache.is_empty());
+    for lemma in ["typing", "goal"] {
+        let load = || {
+            replay
+                .context_for_lemma(lemma)
+                .unwrap()
+                .ensure_saturated()
+                .unwrap()
+        };
+        let recorded = load();
+        assert!(recorded.iter().any(|s| s.cert().is_some()));
+        assert_eq!(Arc::ptr_eq(&recorded, &load()), !source_cache_disabled());
+    }
+}
+
 /// A consumer of a session's source cache in a source-cache row.
 type SourceConsumer = Box<dyn Fn(&ProverSession)>;
 

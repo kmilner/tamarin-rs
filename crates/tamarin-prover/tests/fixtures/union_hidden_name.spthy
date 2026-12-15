@@ -1,0 +1,19 @@
+theory UnionHiddenName
+begin
+
+// Union combines two received messages. Earlier KU actions for its two
+// symbolic inputs do not give the adversary the hidden name ~s, so the
+// KD chain from the union stays open (Haskell closes it and reports a
+// false attack). Release is the control: it reveals a genuine component.
+
+builtins: multiset
+
+rule Keep: [ Fr(~s) ] --[ Sec(~s) ]-> [ ]
+rule Release: [ Fr(~a), Fr(~b) ] --[ Sent(~a) ]-> [ Out(~a + ~b) ]
+rule Union: [ In(x), In(y) ] --> [ Out(x + y) ]
+
+lemma leaks: exists-trace "Ex s #i #j. Sec(s)@i & K(s)@j"
+lemma secret: "All s #i #j. Sec(s)@i & K(s)@j ==> F"
+lemma gets: exists-trace "Ex a #i #j. Sent(a)@i & K(a)@j"
+
+end

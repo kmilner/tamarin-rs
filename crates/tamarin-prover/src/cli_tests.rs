@@ -1012,3 +1012,45 @@ fn lemma_matches_three_empties_match_nothing() {
     assert!(!lemma_matches(&f, "anything"));
     assert!(lemma_matches(&f, ""));
 }
+
+#[test]
+fn lean_certificate_requests_one_batch_search() {
+    let a = parse(&["--cert", "out.lean", "T.spthy"]);
+    assert_eq!(a.cert.as_deref(), Some("out.lean"));
+    assert!(a.prove_mode);
+    assert!(lemma_matches(&a.lemma_names, "any"));
+    let a = parse(&["T.spthy", "--prove=L", "--cert=out.lean"]);
+    assert!(lemma_matches(&a.lemma_names, "L"));
+    assert!(!lemma_matches(&a.lemma_names, "other"));
+    assert!(parse(&["--prove", "--cert-dir", "d", "T.spthy"])
+        .cert
+        .is_none());
+}
+
+#[test]
+fn lean_certificate_rejects_incompatible_modes_and_inputs() {
+    for extra in [
+        &["--parse-only"][..],
+        &["--output-json", "x.json"],
+        &["--cert-dir", "exports"],
+        &["--prove=X*"],
+        &["--diff"],
+        &["second.spthy"],
+    ] {
+        let mut argv = vec!["T.spthy", "--cert", "T.lean"];
+        argv.extend(extra);
+        parse_err(&argv);
+    }
+    parse_err(&["--cert", "out.lean"]);
+    parse_err(&["--cert", "out.lean", "test"]);
+}
+
+#[test]
+fn raw_record_development_flag_is_hidden_but_accepted() {
+    let a = parse(&["--cert-dir", "d", "--cert-force", "T.spthy"]);
+    assert!(a.cert_force);
+    let help = parse_err(&["--help"]).to_string();
+    assert!(help.contains("--cert-dir") && help.contains("raw proof records"));
+    assert!(!help.contains("--cert-force"));
+    parse_err(&["--cert-dir", "d", "--cert-snapshots", "T.spthy"]);
+}

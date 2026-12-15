@@ -1,0 +1,11 @@
+theory Decrypt
+begin
+
+builtins: symmetric-encryption
+
+// The key is sent in the clear, so the attacker decrypts the secret.
+rule Send: [ Fr(~k), Fr(~m) ] --[ Secret(~m) ]-> [ Out(senc(<~m, ~m>, ~k)), Out(~k) ]
+
+lemma secret: "All m #i. Secret(m) @ i ==> not (Ex #j. K(m) @ j)"
+
+end

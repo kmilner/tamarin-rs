@@ -419,6 +419,45 @@ false results in both directions. The mismatch identities stay the same.
 The probe prints all of these lines to stderr, so the command line includes
 `--nocapture`.
 
+### Lean certificates
+
+The Rust tests never run Lean. `crates/tamarin-prover/tests/certificate.rs`
+and the unit tests under `crates/tamarin-prover/src/certify/` check the
+exported text, the exit codes and the files left behind. They cannot tell
+whether Lean accepts a module.
+
+`lean_scaffold_matches_the_golden_files` exports the fixtures listed in `GOLDEN`
+and compares each module with the corresponding `<Name>.lean.golden` in
+`crates/tamarin-prover/tests/fixtures/certify/`. The header's version lines
+(the output of `--version` without the build time) become `<version>`, and
+each embedded raw string (the JSON proof records and theory file) is
+replaced by its length and SHA-256. The test sorts the theory records
+after the header before hashing because parallel workers can write them
+in any order. It preserves the order of proof events. After an intended
+change to the generated text, regenerate the files and review the diff.
+
+```bash
+UPDATE_GOLDEN=1 cargo test -p tamarin-prover --test certificate lean_scaffold
+git diff crates/tamarin-prover/tests/fixtures/certify/
+```
+
+CI checks generated modules against the [published Lean checker](https://zenodo.org/records/25209091).
+To repeat it, install Maude and [elan](https://github.com/leanprover/elan),
+extract the archive and set `CHECKER` to its root directory. Run from the Rust
+repository:
+
+```bash
+cargo build --release --locked --bin tamarin-rs
+(cd "$CHECKER" && ./setup.sh && cd support && lake build CertNative)
+python3 scripts/test_certificates.py target/release/tamarin-rs "$CHECKER/support"
+```
+
+The test compares the verdicts and proof lengths of `--prove` and `--cert`,
+checks the expected declarations in Lean and allows only Lean's standard
+axioms and the generated `native_decide` dependencies. It checks that Lean
+rejects a changed claim and that Rust refuses to certify an unfinished
+search.
+
 ## Wellformedness fixtures (oracle-differential)
 
 ```bash

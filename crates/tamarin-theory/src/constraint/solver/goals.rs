@@ -5,12 +5,12 @@
 //!
 //! `openGoals` enumerates the list of goals from a `System` that
 //! still need to be solved, with `Usefulness` annotations driving
-//! the heuristic. This port implements the full Haskell `openGoals`
+//! the heuristic. This port follows the Haskell `openGoals`
 //! filter — KU sort/pair/inv/prod/union checks, `chainToEquality`,
-//! `allMsgVarsKnownEarlier`, `splitExists`, and `SubtermG`
+//! `splitExists`, and `SubtermG`
 //! membership — together with the usefulness annotation
 //! (`currentlyDeducible` / `extractible` / `probablyConstructible` /
-//! `hasKUGuards`).
+//! `hasKUGuards`). Union chains stay open even for previously known variables.
 
 use crate::constraint::constraints::Goal;
 use crate::constraint::solver::annotated_goals::{AnnotatedGoal, Usefulness};
@@ -1965,8 +1965,7 @@ fn chain_kd_conc_term(
 }
 
 /// True iff some KU action for `term` is always-before `target`: HS
-/// `allKUActions` filtered by `alwaysBefore` (Goals.hs `chainToEquality`,
-/// `allMsgVarsKnownEarlier`).
+/// `allKUActions` filtered by `alwaysBefore` (Goals.hs `chainToEquality`).
 fn exists_ku_action_before(
     sys: &System,
     ab_adj: &crate::constraint::system::PrebuiltAdj,
@@ -2012,8 +2011,7 @@ fn chain_to_equality(
 /// goal is closed when solved, a message variable at a node not yet in
 /// the system, a public or natural term, decomposable by `insertAction`,
 /// or a nullary public function; an empty disjunction is closed (the
-/// contradiction check reports it); a chain from a union whose message
-/// variables are all known earlier is closed, one from a message variable
+/// contradiction check reports it); a chain from a message variable
 /// is open iff `chainToEquality`; other goals are open unless solved. The
 /// diff-system branch is not ported (no diff mode).
 pub(crate) fn is_open_in_sys(
@@ -2049,29 +2047,16 @@ pub(crate) fn is_open_in_sys(
             }
             true
         }
-        // Haskell parity (Goals.hs):
-        //   ChainG c p →
-        //     case kFactView (nodeConcFact c sys) of
-        //       Just (DnK, FUnion args) → not solved && not (allMsgVarsKnownEarlier c args)
-        //       Just (DnK, m) | isMsgVar m → chainToEquality m c p
-        //                     | otherwise  → True
-        //       _ → True
-        Goal::Chain(c, _p) => {
-            if let Some(m) = chain_kd_conc_term(sys, c) {
-                // FUnion arm: KD chain over a multiset union — auto-closed
-                // when all union args are msg-vars known via earlier KU action
-                // (Haskell Goals.hs).  Without this Rust
-                // treats these as open and explores extension paths Haskell
-                // skips.
-                if let Some(args) = union_args(&m) {
-                    if all_msg_vars_known_earlier(c, args, sys, ab_adj) {
-                        return false;
-                    }
-                    return true;
-                }
-                if is_msg_var(&m) {
-                    return chain_to_equality(&m, c, _p, sys, ab_adj);
-                }
+        // A multiset union remains a chain goal even when all its components
+        // have earlier KU actions. Those actions do not witness a path to
+        // the required KD premise. Let solve_chain_goal check the direct
+        // edge and each projection, including the forbidden-chain test
+        // on a projected variable already known before the projection.
+        Goal::Chain(c, p) => {
+            if let Some(m) = chain_kd_conc_term(sys, c)
+                && is_msg_var(&m)
+            {
+                return chain_to_equality(&m, c, p, sys, ab_adj);
             }
             true
         }
@@ -2092,43 +2077,6 @@ pub(crate) fn is_open_in_sys(
             .any(|c| &c.small == small && &c.big == big),
         _ => true,
     }
-}
-
-/// Extract args if the term is a multiset-union (`FUnion`) — Haskell's
-/// `viewTerm2 → FUnion args`.  Returns None for any other term shape.
-fn union_args(t: &tamarin_term::lterm::LNTerm) -> Option<&[tamarin_term::lterm::LNTerm]> {
-    use tamarin_term::function_symbols::{AcSym, FunSym};
-    use tamarin_term::term::Term;
-    match t {
-        // Multiset union is an AC symbol (`Ac(Union)`), never a `NoEq`
-        // — matching the representation used everywhere else in this
-        // file (e.g. `ku_decomp_args`).  Borrow the existing
-        // Arc-backed child slice; the only caller just iterates it.
-        Term::App(FunSym::Ac(AcSym::Union), args) => Some(args),
-        _ => None,
-    }
-}
-
-/// `allMsgVarsKnownEarlier` (Haskell Goals.hs): all `args` are
-/// msg-vars AND each appears as the term of a KU action at some node
-/// always-before `c.0` (the chain's source node).  When this holds for
-/// an FUnion ChainG conclusion, the chain is auto-handled
-/// (Goals.hs).
-fn all_msg_vars_known_earlier(
-    c: &crate::constraint::constraints::NodeConc,
-    args: &[tamarin_term::lterm::LNTerm],
-    sys: &System,
-    ab_adj: &crate::constraint::system::PrebuiltAdj,
-) -> bool {
-    if !args.iter().all(is_msg_var) {
-        return false;
-    }
-    let i = &c.0;
-    // HS `earlierMsgVars = do (j,_,t) <- allKUActions sys; ...` (Goals.hs):
-    // each arg must appear as a KU action always-before `i` (see
-    // `exists_ku_action_before`).
-    args.iter()
-        .all(|arg| exists_ku_action_before(sys, ab_adj, arg, i))
 }
 
 /// `isNullaryPublicFunction`: 0-arity public function symbols.

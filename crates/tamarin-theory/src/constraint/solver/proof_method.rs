@@ -139,20 +139,66 @@ fn distinguish_case_names(cases: Vec<(String, System)>) -> Vec<(String, System)>
 /// false (the Disj `mzero`s), `cleanup` the rest, `removeRedundantCases ctxt
 /// [] snd`, then name them with [`distinguish_case_names`].
 fn process(ctx: &ProofContext, cases: Vec<(String, System)>) -> Vec<(String, System)> {
-    let cleaned = cases
+    let cleaned: Vec<(String, System)> = cases
         .into_iter()
-        .filter(|(_, s)| !s.eq_store().is_false())
+        .filter_map(|(name, mut s)| {
+            // Certificate export: a dead case is recorded as a pruned
+            // branch, as it is before the step's renaming.
+            if s.eq_store().is_false() {
+                s.cert_prune("eqStore");
+                None
+            } else {
+                Some((name, s))
+            }
+        })
         .map(|(name, s)| (name, s.cleanup()))
         .collect();
     let msig = ctx.maude.maude_sig();
+    // Certificate export: a case removed as redundant is recorded once the
+    // case it equals has its name.
+    let stable = std::collections::BTreeSet::new();
+    let mut redundant: Vec<(System, Option<usize>, serde_json::Value)> = Vec::new();
+    let mut note = crate::constraint::solver::sources::redundant_callback(
+        |(_, s): (String, System), same: Option<(usize, &(String, System))>| {
+            let renaming = match same {
+                Some((_, (_, kept))) => {
+                    crate::constraint::solver::sources::redundant_renaming(&s, kept, &stable)
+                }
+                None => serde_json::Value::Null,
+            };
+            redundant.push((s, same.map(|(p, _)| p), renaming));
+        },
+    );
+    let record = cases_record(&cleaned);
     let deduped = crate::constraint::solver::sources::remove_redundant_cases(
         msig.enable_bp,
         msig.enable_mset,
         &std::collections::BTreeSet::new(),
         |case: &(String, System)| &case.1,
         cleaned,
+        record.then_some(
+            &mut note as &mut dyn FnMut((String, System), Option<(usize, &(String, System))>),
+        ),
     );
-    distinguish_case_names(deduped)
+    let named = distinguish_case_names(deduped);
+    for (s, same, renaming) in redundant {
+        let keep = same
+            .and_then(|k| named.get(k))
+            .map(|(name, _)| name.clone());
+        crate::constraint::solver::sources::prune_redundant(
+            s,
+            serde_json::json!(keep),
+            renaming,
+            crate::constraint::solver::sources::RedundantAt::Step,
+        );
+    }
+    named
+}
+
+/// Whether the cases of a step record what becomes of them (certificate
+/// export).
+fn cases_record(cases: &[(String, System)]) -> bool {
+    cases.iter().any(|(_, s)| s.cert_on())
 }
 
 /// HS `execProofMethod` (ProofMethod.hs). Cases come back in production
@@ -247,10 +293,31 @@ pub fn exec_proof_method(
             // `process . induction`: each case replaces the formula store
             // (`setM sFormulas`, not `insertFormula`, so no goals are created
             // before simplification) and is simplified with fan-out.
+            // Certificate export: the formula of each case as `ginduct`
+            // built it, with the formula inducted over and (in the step
+            // case) the induction hypothesis apart.
+            let cert_ih = if sys.cert_on() {
+                crate::guarded::to_induction_hypothesis(&fm).ok()
+            } else {
+                None
+            };
             let mut named: Vec<(String, System)> = Vec::new();
             for (name, fm_case) in [("empty_trace", base), ("non_empty_trace", step)] {
                 let mut case_sys = sys.clone();
                 case_sys.clear_formulas();
+                case_sys.cert_emit(|| {
+                    use crate::constraint::solver::cert::formula;
+                    let mut ev = serde_json::json!({
+                        "ev": "induction",
+                        "case": name,
+                        "f": formula(&fm_case),
+                        "neg": formula(&fm),
+                    });
+                    if name == "non_empty_trace" {
+                        ev["ih"] = cert_ih.as_ref().map_or(serde_json::Value::Null, formula);
+                    }
+                    ev
+                });
                 case_sys.insert_open_formula(fm_case);
                 for s in
                     crate::constraint::solver::simplify::simplify_system_with_fanout(ctx, case_sys)?
@@ -486,5 +553,55 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r.iter().any(|(n, _)| n == "empty_trace"));
         assert!(r.iter().any(|(n, _)| n == "non_empty_trace"));
+    }
+
+    /// Certificate export: each case's log starts with its `induction`
+    /// event, the formula `ginduct` gave the case, the formula inducted
+    /// over (`neg`) and, in the step case, the induction hypothesis.
+    #[test]
+    fn each_induction_case_starts_with_its_induction_event() {
+        let ctx = match ctx() {
+            Some(c) => c,
+            None => return,
+        };
+        use crate::atom::ProtoAtom;
+        use crate::constraint::solver::cert::{formula, CertLog};
+        use crate::fact::{proto_fact, Multiplicity};
+        use tamarin_term::lterm::{LSort, LVar};
+        use tamarin_term::vterm::var_term;
+        // Ex #i. A() @ #i
+        let i = LVar::new("i", LSort::Node, 0);
+        let fm = crate::guarded::close_guarded(
+            crate::formula::Quantifier::Ex,
+            vec![i],
+            vec![ProtoAtom::Action(
+                var_term(i),
+                proto_fact(Multiplicity::Linear, "A", vec![]),
+            )],
+            crate::guarded::Guarded::Conj(Vec::new().into()),
+        );
+        let ih = crate::guarded::to_induction_hypothesis(&fm).unwrap();
+        let mut s = System::empty();
+        s.formulas_mut().push(std::sync::Arc::new(fm.clone()));
+        s.set_cert_log(Some(CertLog::new(None)));
+        let r = exec_proof_method(&ctx, &ProofMethod::Induction, &s)
+            .unwrap()
+            .unwrap();
+        for (name, case) in &r {
+            let first = case.cert_log().unwrap().events().iter().next().unwrap();
+            let ev: serde_json::Value = serde_json::from_str(first).unwrap();
+            assert_eq!(ev["ev"], "induction");
+            assert_eq!(ev["case"], name.as_str());
+            assert_eq!(ev["neg"], formula(&fm));
+            if name == "empty_trace" {
+                // the empty trace has no action: `false`
+                assert_eq!(ev["f"], serde_json::json!({"disj": []}));
+                assert!(ev.get("ih").is_none());
+            } else {
+                assert_eq!(ev["ih"], formula(&ih));
+                let step = crate::guarded::gconj(vec![fm.clone(), ih.clone()]);
+                assert_eq!(ev["f"], formula(&step));
+            }
+        }
     }
 }

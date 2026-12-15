@@ -1,0 +1,8 @@
+theory Never begin
+rule Start: [ ] --[ Start() ]-> [ ]
+rule Go: [ Fr(~x) ] --[ Go(~x) ]-> [ ]
+lemma unique: "All x #i #j. Go(x) @ i & Go(x) @ j ==> #i = #j"
+lemma never_start: "All #i. Start() @ i ==> F"
+lemma some_go: exists-trace "Ex x #i. Go(x) @ i"
+lemma twice: exists-trace "Ex x #i #j. Go(x) @ i & Go(x) @ j & not (#i = #j)"
+end

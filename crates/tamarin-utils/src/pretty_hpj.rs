@@ -179,14 +179,9 @@ pub enum Doc {
     /// thunk restores HS's laziness: construction stays linear, and only
     /// the layout path that is actually chosen forces its right branches.
     LazyUnion(Rc<Doc>, Rc<LazyRight>),
-    /// Deferred reduction continuation: a memoised thunk holding the
-    /// `get`/`get1` reduction of some sub-doc.  `get`/`get1` wrap each
-    /// recursive position in a `Deferred` so that — exactly as in HS's
-    /// call-by-need `best` — the reduced doc past the first line break is
-    /// NOT built until `fits` (which stops at the first `NilAbove`) or
-    /// `lay` actually walks into it.  This is what keeps reduction linear
-    /// in the output size instead of eagerly materialising every layout
-    /// alternative (the 56 s / 64 GB blowup on `arpki`'s `ILS_Reg_ILS`).
+    /// A deferred continuation of a document or of its layout. A line
+    /// break suspends composition of the remaining lines. During layout,
+    /// `get` and `get1` suspend each step until `fits` or `lay` needs it.
     Deferred(Rc<LazyRight>),
     /// `NoDoc` — failure marker (only appears inside reduced Unions).
     NoDoc,
@@ -235,8 +230,7 @@ impl LazyRight {
 // memoised thunk only on the path that actually needs it, matching HS's
 // call-by-need `best`.
 
-/// Wrap a `get`/`get1` reduction step as a memoised `Deferred` node, so
-/// it is only run when `fits`/`lay` walks into it.
+/// Memoise a continuation until the next part of the document is needed.
 fn defer(f: impl FnOnce() -> Doc + 'static) -> Doc {
     Doc::Deferred(LazyRight::new(f))
 }
@@ -351,7 +345,7 @@ impl Doc {
         let r = ribbon as isize;
         let best = get(line_length as isize, r, reduced);
         let mut out = String::new();
-        lay(0, &best, &mut out);
+        lay(0, best, &mut out);
         out
     }
 
@@ -367,7 +361,7 @@ impl Doc {
         let mut out = String::new();
         // sl_initial doesn't appear in `out` (it's just budget bookkeeping);
         // continuation lines come from `lay`'s nest tracking.
-        lay2(sl_initial as isize, &best, &mut out);
+        lay2(sl_initial as isize, best, &mut out);
         out
     }
 
@@ -677,7 +671,7 @@ fn beside_inner(p: Doc, g: bool, q: Doc) -> Doc {
             })
         }
         // HS `beside (NilAbove p) g q = nilAbove_ $! beside p g q`.
-        Doc::NilAbove(p1) => nil_above_(beside_inner((*p1).clone(), g, q)),
+        Doc::NilAbove(p1) => nil_above_(defer(move || beside_inner(Rc::unwrap_or_clone(p1), g, q))),
         // HS `beside (TextBeside t p) g q = TextBeside t rest
         //       where rest = case p of { Empty -> nilBeside g q
         //                               ; _     -> beside p g q }`.
@@ -696,7 +690,7 @@ fn beside_inner(p: Doc, g: bool, q: Doc) -> Doc {
         }
         // `Deferred` is produced only by `get`/`get1` during reduction,
         // never by the construction combinators that feed `beside`.
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
+        Doc::Deferred(c) => beside_inner((*c.force()).clone(), g, q),
     }
 }
 
@@ -748,7 +742,11 @@ fn above_nest(p: Doc, g: bool, k: isize, q: Doc) -> Doc {
         }
         Doc::Empty => mk_nest(k, q),
         Doc::Nest(k1, inner) => nest_(k1, above_nest((*inner).clone(), g, k - k1, q)),
-        Doc::NilAbove(p1) => nil_above_(above_nest((*p1).clone(), g, k, q)),
+        // The next line cannot affect whether this one fits. Defer the
+        // suffix so a break need not traverse the entire remaining document.
+        Doc::NilAbove(p1) => {
+            nil_above_(defer(move || above_nest(Rc::unwrap_or_clone(p1), g, k, q)))
+        }
         Doc::TextBeside(s, w, rest) => {
             let k1 = k - w as isize;
             let rest_inner: Doc = (*rest).clone();
@@ -758,7 +756,7 @@ fn above_nest(p: Doc, g: bool, k: isize, q: Doc) -> Doc {
             };
             text_beside_(s, w, rest_q)
         }
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
+        Doc::Deferred(c) => above_nest((*c.force()).clone(), g, k, q),
     }
 }
 
@@ -797,7 +795,7 @@ fn one_liner(d: Doc) -> Doc {
         Doc::Union(p, _) => one_liner((*p).clone()),
         // oneLiner takes only the left (flat) branch — never force `q`.
         Doc::LazyUnion(p, _) => one_liner((*p).clone()),
-        Doc::Deferred(_) => unreachable!("Deferred only appears in reduced docs"),
+        Doc::Deferred(c) => one_liner((*c.force()).clone()),
     }
 }
 
@@ -1164,20 +1162,20 @@ fn fits(n: isize, d: &Doc) -> bool {
 /// tokio worker stacks now that the web constraint-system pane is one
 /// single Doc (HS `prettyNonGraphSystem = vsep …`).  Semantics are
 /// byte-identical to the recursive HS `lay`/`lay2` pair.
-fn lay(k: isize, d: &Doc, out: &mut String) {
+fn lay(k: isize, d: Doc, out: &mut String) {
     lay_loop(k, d, out, true)
 }
 
 /// HS `lay2` — continuation on the SAME line (no indent emission until
 /// NilAbove).  See `lay` for the loop rationale.
-fn lay2(k: isize, d: &Doc, out: &mut String) {
+fn lay2(k: isize, d: Doc, out: &mut String) {
     lay_loop(k, d, out, false)
 }
 
-fn lay_loop(k0: isize, d: &Doc, out: &mut String, line_start0: bool) {
+fn lay_loop(k0: isize, mut cur: Doc, out: &mut String, line_start0: bool) {
     let mut k = k0;
     let mut line_start = line_start0;
-    let mut cur: Doc = d.clone();
+    // Consume the layout as we go so its memoised tail is released incrementally.
     loop {
         cur = match cur {
             Doc::Empty => return,

@@ -105,6 +105,21 @@ const CASES: &[Case] = &[
         stdout: None,
         stderr: &["unterminated '{'"],
     },
+    // A KD chain from a multiset union stays open until a deduction is
+    // established. Haskell closes it once every component has an earlier KU
+    // action, which proves `leaks` and falsifies `secret` (docs/STATUS.md).
+    Case {
+        name: "union_chain_stays_open",
+        inputs: &["union_hidden_name.spthy"],
+        args: &["--prove"],
+        rc: 0,
+        stdout: Some(&[
+            "leaks (exists-trace): falsified - no trace found",
+            "secret (all-traces): verified",
+            "gets (exists-trace): verified",
+        ]),
+        stderr: &[],
+    },
     // The export modules are not ported.
     Case {
         name: "module_proverif",

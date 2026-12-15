@@ -33,6 +33,28 @@ have to add it to your PATH if it is not already (or just use the full path dire
 See the [build and development guide](docs/DEVELOPMENT.md) for custom install
 paths, frontend development, and the Haskell test build.
 
+## Lean certificates
+
+Use `--cert FILE` to prove a theory and write a Lean certificate. To check
+the tutorial example, install [elan](https://github.com/leanprover/elan),
+download the [Lean checker and examples](https://zenodo.org/records/25209091)
+and run these commands from the extracted archive:
+
+```bash
+./setup.sh
+cd support
+lake build CertNative
+tamarin-rs --cert Tutorial.lean ../corpus/corpus-tamarin-distribution/examples/Tutorial.spthy &&
+  lake env lean Tutorial.lean
+```
+
+A successful export can still fail in Lean. Check the whole file and review
+the [theorem statements and axioms](docs/certificate-lean-module.md).
+Inspect unfamiliar Lean files before running them, as they can execute code.
+
+Certification excludes SAPIC, diff mode, XOR and user-defined AC operators.
+For raw proof records, use [`--cert-dir DIR`](docs/certificate-format.md).
+
 ## batch-tamarin
 
 Set a [batch-tamarin](https://github.com/tamarin-prover/batch-tamarin) recipe's
