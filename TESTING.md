@@ -419,6 +419,44 @@ false results in both directions. The mismatch identities stay the same.
 The probe prints all of these lines to stderr, so the command line includes
 `--nocapture`.
 
+### Lean certificates
+
+The Rust tests never run Lean. `crates/tamarin-prover/tests/certificate.rs`
+and the unit tests under `crates/tamarin-prover/src/certify/` check the
+exported text, the exit codes and the files left behind. They cannot tell
+whether Lean accepts a module.
+
+`lean_scaffold_matches_the_golden_files` in that file exports each small
+theory in `crates/tamarin-prover/tests/fixtures/certify/` and compares the
+module with `<Name>.lean.golden` next to it. The header's version lines
+(the output of `--version` without the build time) become `<version>`, and
+each embedded raw string (the JSON proof records and theory file) is
+replaced by its length and SHA-256,
+so the golden files show the Lean scaffold and still detect a change in
+the records. After an intended change to the generated text, rewrite them
+and review the diff:
+
+```bash
+UPDATE_GOLDEN=1 cargo test -p tamarin-prover --test certificate lean_scaffold
+git diff crates/tamarin-prover/tests/fixtures/certify/
+```
+
+The end-to-end test lives in the Lean
+checker's package. It needs Maude, the checker revision released together
+with this prover, and that package already built. Run it from the package
+directory (`tamarindylean/`) with the absolute path of a release build:
+
+```bash
+cargo build --release --locked --bin tamarin-rs
+# then, in the Lean checker's tamarindylean/ directory:
+TAMARIN_RS=/absolute/path/to/target/release/tamarin-rs \
+  python3 -m unittest tests.test_standalone_certificates
+```
+
+Without `TAMARIN_RS` these tests are skipped, so check that the unittest
+summary reports them as run. Run this test after any change to
+`crates/tamarin-prover/src/certify/` or to the proof log exporter.
+
 ## Wellformedness fixtures (oracle-differential)
 
 ```bash
