@@ -6,6 +6,41 @@ the specification. Some events need solver-internal information that
 Haskell does not readily expose. Paths use the abbreviations of the
 specification's conventions; no design is proposed.
 
+## A first interoperability test
+
+Use [Never.spthy](../crates/tamarin-prover/tests/fixtures/certify/Never.spthy)
+to exercise both trace quantifiers and both search outcomes with two rules.
+From the repository root, generate reference records in a fresh directory.
+
+```bash
+model=crates/tamarin-prover/tests/fixtures/certify/Never.spthy
+tamarin-prover --prove "$model"
+records=$(mktemp -d)
+tamarin-rs --cert-dir "$records" "$model"
+ls "$records"
+```
+
+| Lemma | Search result | Rust proof record | Lean declaration suffix |
+|---|---|---|---|
+| `unique` | Complete proof | `Never.unique.json` | `.certified` |
+| `never_start` | Trace found | None | `.attack` |
+| `some_go` | Trace found | None | `.certified` |
+| `twice` | Complete proof | `Never.twice.json` | `.noTrace` |
+
+Both proofs refer to the same rule table in `Never.theory.jsonl` and use
+no source records. Start with these proofs. Check that their rule digests
+resolve and that each proof closes all its branches. Compare the statements
+and results across provers. Variable names, table indices and the order of
+independent steps can differ.
+
+For the two trace results, the standalone exporter uses the solved systems
+to build execution witnesses. A missing proof record alone says nothing
+about the verdict. An unfinished search supplies neither kind of evidence.
+See [the generated Lean declarations](certificate-lean-module.md#7-the-public-declarations)
+for the statements to check.
+
+## Recording solver events
+
 Two facts shape every entry:
 
 - `Reduction` is `StateT System (FreshT (DisjT …))`. A branch dropped by
