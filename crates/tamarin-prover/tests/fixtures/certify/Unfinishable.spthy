@@ -1,0 +1,19 @@
+theory Unfinishable
+begin
+
+builtins: hashing
+
+rule Gen: [ Fr(~n) ] --[ Secret(~n) ]-> []
+rule Recv: [ In(x) ] --[ Recv(x) ]-> []
+
+// The residual n << x constraint stays open: Lean proves both by freshness.
+lemma hidden_subterm:
+  "All n x #i #j. Secret(n)@i & Recv(x)@j ==> not (n << x)"
+
+lemma hidden_subterm_exists: exists-trace
+  "Ex n x #i #j. Secret(n)@i & Recv(x)@j & n << x"
+
+// No goals remain, yet the search cannot finish: the empty trace refutes it.
+lemma exhausted: "Ex x. x='a' & x='b'"
+
+end

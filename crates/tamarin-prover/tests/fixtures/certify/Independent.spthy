@@ -1,0 +1,9 @@
+theory Independent begin
+rule Go: [ Fr(~x) ] --[ Go(~x) ]-> [ ]
+rule Start: [ ] --[ Start() ]-> [ ]
+restriction once: "All #i #j. Start() @ i & Start() @ j ==> #i = #j"
+lemma unique [reuse, use_induction]:
+  "All x #i #j. Go(x) @ i & Go(x) @ j ==> #i = #j"
+lemma at_most_one:
+  "All #i #j. Start() @ i & Start() @ j ==> #i = #j"
+end

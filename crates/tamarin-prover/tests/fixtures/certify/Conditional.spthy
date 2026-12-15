@@ -1,0 +1,10 @@
+theory Conditional begin
+functions: f/1, g/1
+equations: f(x) = g(x)
+rule Other: [] --[Other()]-> []
+#ifdef ENABLE
+rule Fire: [] --[Fire()]-> []
+#endif
+lemma impossible: exists-trace "Ex #i. Fire() @i"
+lemma safety: "All #i. Fire() @i ==> F"
+end

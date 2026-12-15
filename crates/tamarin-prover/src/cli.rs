@@ -183,6 +183,13 @@ pub struct Args {
     pub output_dir: Option<String>,
     pub output_module: Option<String>,
     pub trace_json: Option<String>,
+    /// Generate a Lean certificate for one input file.
+    pub cert: Option<String>,
+    /// Directory for raw proof certificates (`--cert-dir`).
+    pub cert_dir: Option<String>,
+    /// `--cert-force`: also write the step log of a proof that is outside
+    /// the checker's fragment only by contradictions the checker lacks.
+    pub cert_force: bool,
     pub trace_dot: Option<String>,
 
     // Tool paths.
@@ -404,6 +411,29 @@ struct BatchOpts {
     /// Write JSON serializations of every solved constraint system to FILE
     #[arg(long = "output-json", alias = "oj", value_name = "FILE")]
     trace_json: Option<String>,
+
+    /// Prove one theory and write a Lean certificate (implies --prove).
+    /// Verify the file separately with Lean in the TamarinDyLean project.
+    #[arg(long, value_name = "FILE", value_parser = clap::builder::NonEmptyStringValueParser::new(),
+          conflicts_with_all = ["parse_only", "precompute_only", "output_file", "output_dir",
+              "output_module", "trace_json", "trace_dot", "cert_dir", "cert_force",
+              "partial_evaluation", "diff"])]
+    cert: Option<String>,
+
+    /// Write the raw proof records (JSON, the format in
+    /// docs/certificate-format.md) of proved all-traces and refuted
+    /// exists-trace lemmas to DIR/<theory>.<lemma>.json (implies --prove).
+    /// These are not Lean certificates; --cert writes those
+    #[arg(long = "cert-dir", value_name = "DIR", conflicts_with_all = ["parse_only", "precompute_only", "output_module"])]
+    cert_dir: Option<String>,
+
+    /// With --cert-dir: write the whole step log also for a proof that is
+    /// outside the checker's fragment only because it closes branches by
+    /// contradictions that the checker does not have (the file says
+    /// "fragment": false and "forced": true). A development flag, hidden
+    /// from the help
+    #[arg(long = "cert-force", requires = "cert_dir", hide = true)]
+    cert_force: bool,
 
     /// Write DOT graphs of every solved constraint system to FILE
     #[arg(long = "output-dot", alias = "od", value_name = "FILE")]
@@ -652,6 +682,17 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
     let cli =
         Cli::try_parse_from(std::iter::once("tamarin-rs".to_string()).chain(raw.iter().cloned()))?;
 
+    if cli.batch.cert.is_some() {
+        let lemmas = cli.load.prove.iter().chain(&cli.load.lemma);
+        if let Err(msg) =
+            crate::certify::check_command_line(cli.cmd.is_some(), cli.files.len(), lemmas)
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("{msg}\n"),
+            ));
+        }
+    }
     let memory_limit = rts.memory_limit.or(cli.tools.memory_limit);
     if memory_limit.is_some_and(|n| n > 0) && cli.cmd.is_some() {
         return Err(clap::Error::raw(
@@ -674,6 +715,7 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
             (cli.batch.output_module.is_some(), "-m/--output-module"),
             (cli.batch.trace_json.is_some(), "--output-json"),
             (cli.batch.trace_dot.is_some(), "--output-dot"),
+            (cli.batch.cert_dir.is_some(), "--cert-dir"),
         ]
         .iter()
         .find_map(|(given, name)| given.then_some(*name));
@@ -686,7 +728,9 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
     }
 
     let mut args = Args {
-        prove_mode: !cli.load.prove.is_empty(),
+        prove_mode: cli.batch.cert.is_some()
+            || cli.batch.cert_dir.is_some()
+            || !cli.load.prove.is_empty(),
         lemma_names: {
             // HS `lemmaNames = findArg "prove" as ++ findArg "lemma" as`
             // (TheoryLoader.hs).  `addArg` PREPENDS each occurrence to
@@ -721,6 +765,9 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
         output_dir: cli.batch.output_dir,
         output_module: cli.batch.output_module,
         trace_json: cli.batch.trace_json,
+        cert: cli.batch.cert,
+        cert_dir: cli.batch.cert_dir,
+        cert_force: cli.batch.cert_force,
         trace_dot: cli.batch.trace_dot,
         maude_path: cli.tools.maude_path,
         dot_path: cli.tools.dot_path,
@@ -794,18 +841,31 @@ pub(crate) const GIT_REV: &str = env!("TAMARIN_GIT_REV");
 pub(crate) const GIT_BRANCH: &str = env!("TAMARIN_GIT_BRANCH");
 pub(crate) const BUILD_TIMESTAMP: &str = env!("TAMARIN_BUILD_TIMESTAMP");
 
+/// The version and revision lines of `--version`, without the build time.
+macro_rules! provenance {
+    () => {
+        concat!(
+            env!("TAMARIN_RS_VERSION"),
+            " (Rust port of tamarin-prover ",
+            env!("CARGO_PKG_VERSION"),
+            ")",
+            "\ngit revision ",
+            env!("TAMARIN_GIT_REV"),
+            " (branch ",
+            env!("TAMARIN_GIT_BRANCH"),
+            ")",
+        )
+    };
+}
+
+/// What generated a file, reproducibly: `--version` without the build time.
+pub(crate) const PROVENANCE: &str = provenance!();
+
 /// Keep the upstream version on the first line for batch-tamarin's detection,
 /// alongside the Rust revision and the build provenance `build.rs` records.
 const LONG_VERSION: &str = concat!(
-    env!("TAMARIN_RS_VERSION"),
-    " (Rust port of tamarin-prover ",
-    env!("CARGO_PKG_VERSION"),
-    ")",
-    "\ngit revision ",
-    env!("TAMARIN_GIT_REV"),
-    " (branch ",
-    env!("TAMARIN_GIT_BRANCH"),
-    ")\ncompiled at ",
+    provenance!(),
+    "\ncompiled at ",
     env!("TAMARIN_BUILD_TIMESTAMP"),
 );
 

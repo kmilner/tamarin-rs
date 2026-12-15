@@ -1,0 +1,8 @@
+theory KUWitness
+begin
+
+rule Issue: [Fr(~x)] --[Seen(~x)]-> [Out(~x)]
+
+lemma known: exists-trace "Ex x #i #j. KU(x)@i & Seen(x)@j"
+
+end

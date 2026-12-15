@@ -1,0 +1,18 @@
+theory Bilinear
+begin
+
+// The checker needs equation-store details for EMap.
+// Both pairing arguments are public. Only the scalar itself must stay secret.
+builtins: bilinear-pairing
+
+rule Scale:
+   [ Fr(~x) ] --[ Emitted(em('P', pmult(~x, 'Q')), em('Q', 'P')^~x, ~x) ]->
+   [ Out(pmult(~x, 'P')) ]
+
+lemma bilateral:
+   "All a b x #i. Emitted(a,b,x) @ i ==> a = b"
+
+lemma noninvertible:
+   "All a b x #i. Emitted(a,b,x) @ i ==> not (Ex #j. K(x) @ j)"
+
+end
