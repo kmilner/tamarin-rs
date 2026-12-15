@@ -6,7 +6,6 @@ use super::rule_bodies;
 use crate::run::ClosedOutcome;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tamarin_theory::constraint::solver::search::ProofStatus;
 use tamarin_theory::theory::{Lemma, Theory};
 
 pub(super) enum Evidence {
@@ -15,9 +14,6 @@ pub(super) enum Evidence {
     },
     NaturalOrder,
     ActionOrigin,
-    Freshness {
-        refuted: bool,
-    },
     Proof {
         /// The lemma's proof record and the theory file it refers to.
         path: PathBuf,
@@ -162,19 +158,6 @@ pub(super) fn impossible_guard(
                 })
         }
         _ => false,
-    }
-}
-
-/// Why a lemma with this proof status has no evidence.
-pub(super) fn status_reason(status: ProofStatus) -> &'static str {
-    match status {
-        ProofStatus::Undetermined => "it has no proof",
-        ProofStatus::Incomplete => "the proof search stopped before a verdict (incomplete)",
-        ProofStatus::Unfinishable => {
-            "Tamarin could not finish the analysis (unfinishable) and no independent Lean proof applies"
-        }
-        ProofStatus::Invalidated => "its proof was invalidated",
-        ProofStatus::Complete | ProofStatus::TraceFound => "its evidence is not supported",
     }
 }
 

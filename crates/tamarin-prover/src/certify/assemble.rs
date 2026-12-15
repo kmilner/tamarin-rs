@@ -120,7 +120,7 @@ impl Plan {
         let ns = &self.ns;
         // Keep the imports in step with the evidence used in this module.
         let mut proofs = Vec::new();
-        let (mut vacuous, mut fresh, mut order, mut origin) = (false, false, false, false);
+        let (mut vacuous, mut order, mut origin) = (false, false, false);
         let (mut trace, mut annotated) = (false, false);
         for c in &self.claims {
             match &c.via {
@@ -130,7 +130,6 @@ impl Plan {
                     annotated |= *kind == TraceKind::AnnotatedWitness;
                 }
                 Evidence::Vacuous { .. } => vacuous = true,
-                Evidence::Freshness { .. } => fresh = true,
                 Evidence::NaturalOrder => order = true,
                 Evidence::ActionOrigin => origin = true,
             }
@@ -161,7 +160,6 @@ impl Plan {
                 "Cert.Algebra.DHBuiltins",
             ),
             (vacuous, "Cert.Vacuity"),
-            (fresh, "Cert.FreshSubterm"),
             (origin, "Cert.ActionOrigin"),
             (self.labelled, "Cert.SourceLabels"),
             (self.redundant_ku, "Cert.Redundant"),
@@ -231,17 +229,6 @@ end
                 format!(
                     "Tamarin.Cert.Vacuity.{theorem} {deep} {target} {MEMBER} rfl (by decide +kernel)"
                 )
-            }
-            Evidence::Freshness { refuted } => {
-                let direct = |l: &str| {
-                    format!("Tamarin.Cert.FreshSubterm.direct (L := {l}) rfl (by native_decide)")
-                };
-                if *refuted {
-                    let negated = direct(&format!("(Tamarin.Cert.universalNegation {target})"));
-                    format!("Tamarin.Cert.noTrace_of_negation (L := {target}) rfl\n    ({negated})")
-                } else {
-                    direct(&target)
-                }
             }
             Evidence::NaturalOrder => format!("by certify_nat_order {deep} {target}"),
             Evidence::ActionOrigin => format!("by certify_origin_no_trace {deep} {target}"),

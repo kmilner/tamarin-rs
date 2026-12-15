@@ -127,7 +127,7 @@ impl From<tamarin_theory::tools::rule_variants::VariantsError> for RunError {
 
 /// HS `showProofStatus` (Theory/Proof.hs). An all-traces lemma is the
 /// `ExistsNoTrace` system quantifier, an exists-trace lemma `ExistsSomeTrace`.
-fn show_proof_status(exists_trace: bool, status: ProofStatus) -> &'static str {
+pub(crate) fn show_proof_status(exists_trace: bool, status: ProofStatus) -> &'static str {
     match (exists_trace, status) {
         (false, ProofStatus::TraceFound) => "falsified - found trace",
         (false, ProofStatus::Complete) => "verified",

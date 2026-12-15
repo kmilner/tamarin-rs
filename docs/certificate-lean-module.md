@@ -8,6 +8,12 @@ modules in `crates/tamarin-prover/tests/fixtures/certify/*.lean.golden`
 are complete examples, with each embedded JSON record shortened to its
 length and SHA-256.
 
+Every exported claim must have a verdict from the Rust prover. A
+completed proof verifies an all-traces lemma or refutes an exists-trace
+lemma. A found trace refutes an all-traces lemma or verifies an
+exists-trace lemma. If a selected lemma or a required dependency has no
+verdict, `--cert` reports the reason and leaves the destination untouched.
+
 Below, `«T»` is the theory name and `«L»` a lemma name. Every name is
 written in guillemets, so any spthy identifier is a Lean name. Each block
 below is one `namespace … end`, whose options and `open`s end with it;
@@ -20,7 +26,7 @@ prints it without the build time, and, if the module embeds proof records
 (section 4), their certificate format version, followed by `import Tamarin.DSL`. It then imports only the checker modules the evidence below
 uses, for example `TamarinDyLean.Cert.Report` for proof logs,
 `TamarinDyLean.Replay.Semantics` for concrete traces, and
-`TamarinDyLean.Cert.Vacuity`, `Cert.FreshSubterm`, `Cert.NatOrder`,
+`TamarinDyLean.Cert.Vacuity`, `Cert.NatOrder`,
 `Cert.ActionOrigin`, `Cert.SourceLabels`, `Cert.Redundant` or
 `Cert.Annotated` for the corresponding kinds of evidence.
 
@@ -130,20 +136,16 @@ later recipes name instead of repeating it. It ends with one of
 - `refutation` for an attack on an all-traces lemma,
 - `sent` for a witness of a formula that names `KU` (section 7).
 
-A lemma whose formula has no actions and that fails already in the
-initial state is refuted by an empty trace of this form.
-
 ## 6. Other direct evidence
 
-Some claims are proved in Lean without a proof record:
+For some completed proofs Lean can check the result directly.
 
-- vacuity (`Tamarin.Cert.Vacuity.holds` or `.noTrace`), when no active rule
-  emits an action required by a guard; the absence is decided against
-  the embedded rules;
-- freshness (`Tamarin.Cert.FreshSubterm.direct`), for some lemmas with
-  subterm constraints that Tamarin could not finish;
-- natural-number order (`certify_nat_order`) and action origin
-  (`certify_origin_no_trace`) for theories with natural numbers.
+- When no active rule emits an action required by a guard, Lean checks
+  the absence against the embedded rules (`Tamarin.Cert.Vacuity.holds`
+  or `.noTrace`). The exporter reports vacuity on standard error.
+- For theories with natural numbers the checker provides tactics for
+  natural-number order (`certify_nat_order`) and action origin
+  (`certify_origin_no_trace`).
 
 Action origin is proposed for every falsified exists-trace lemma of a
 theory with natural numbers whose formula has a supported shape: one
@@ -157,10 +159,6 @@ declaration depends on `sorryAx`. Nothing false is accepted, but the lemma
 is not certified. So for this evidence the exporter's exit status does not
 guarantee acceptance; the Lean check is the verdict. Extending the tactic
 is planned.
-
-Vacuity proofs and the evidence for an analysis that Tamarin could not
-finish (freshness, or the empty trace of section 5) print a note on
-standard error.
 
 ## 7. The public declarations
 

@@ -64,8 +64,8 @@ mod trace;
 pub(crate) use check::{check_command_line, check_parsed, check_request};
 use check::{check_formula, check_model};
 use choose::{
-    completed, impossible_guard, internal_knowledge, knowledge_witness, status_reason, Evidence,
-    ProofKind, TraceKind,
+    completed, impossible_guard, internal_knowledge, knowledge_witness, Evidence, ProofKind,
+    TraceKind,
 };
 
 const AUTO: &str = "AUTO_typing";
@@ -142,8 +142,7 @@ impl Claim {
                 ..
             }
             | Evidence::ActionOrigin
-            | Evidence::Vacuous { refuted: true }
-            | Evidence::Freshness { refuted: true } => Verdict::NoTrace,
+            | Evidence::Vacuous { refuted: true } => Verdict::NoTrace,
             _ => Verdict::Certified,
         }
     }
@@ -453,50 +452,14 @@ fn plan(
                 }
                 source_formula = Some(formula);
             }
-            let annotated = internal_knowledge(&lemma.formula);
+            // Only the search can supply a verdict. Even direct evidence
+            // (such as vacuity) requires a completed proof.
             Ok(match r.status {
-                // These independent proofs still have to discharge the exact
-                // source statement in Lean. Never turn a partial proof tree
-                // into a successful proof log.
-                ProofStatus::Unfinishable if !annotated && !redundant_ku => {
-                    use tamarin_theory::{atom::ProtoAtom, formula};
-                    let mut subterm = false;
-                    formula::for_each_formula_atom(&lemma.formula, &mut |a| {
-                        subterm |= matches!(a, ProtoAtom::Subterm(..));
-                    });
-                    let actions = formula::formula_facts(&lemma.formula);
-                    let evidence = if subterm
-                        && actions.len() == 2
-                        && actions.iter().all(|f| f.terms().len() == 1)
-                    {
-                        Evidence::Freshness {
-                            refuted: r.exists_trace,
-                        }
-                    } else if !subterm && !r.exists_trace && actions.is_empty() {
-                        // A state-independent formula may already fail at the
-                        // initial state. Lean checks all restrictions there too.
-                        let empty = serde_json::json!({"jgNodes": [], "jgEdges": []});
-                        let code = replayer.get_or_insert_with(new_replayer).fragment(
-                            &empty,
-                            &ident,
-                            TraceKind::Attack,
-                        )?;
-                        Evidence::Trace {
-                            code,
-                            kind: TraceKind::Attack,
-                        }
-                    } else {
-                        return Err(status_reason(r.status).into());
-                    };
-                    eprintln!(
-                        "note: {name}: Tamarin could not finish the analysis; proposing independent Lean evidence"
-                    );
-                    evidence
-                }
                 ProofStatus::Complete => {
                     completed(theory, closed, &selected, lemma, redundant_ku, vacuous)?
                 }
                 ProofStatus::TraceFound => {
+                    let annotated = internal_knowledge(&lemma.formula);
                     if redundant_ku
                         || (annotated && (!r.exists_trace || !knowledge_witness(&lemma.formula)))
                     {
@@ -532,7 +495,7 @@ fn plan(
                         .map_err(|e| format!("cannot reconstruct its trace: {e}"))?;
                     Evidence::Trace { code, kind }
                 }
-                other => return Err(status_reason(other).into()),
+                other => return Err(crate::run::show_proof_status(r.exists_trace, other).into()),
             })
         };
         let via = match evidence() {

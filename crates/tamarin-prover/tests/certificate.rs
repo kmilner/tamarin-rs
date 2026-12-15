@@ -53,8 +53,6 @@ const GOLDEN: &[(&str, &[&str])] = &[
     ("Conditional", &[]),
     ("NatOrder", &[]),
     ("ActionOrigin", &[]),
-    // freshness in both polarities and an empty attack trace
-    ("Unfinishable", &[]),
     // an attack whose send is deduced by decryption and projection
     ("Decrypt", &[]),
 ];
@@ -68,21 +66,6 @@ type Evidence = (
     &'static [&'static str],
 );
 const EVIDENCE: &[Evidence] = &[
-    // freshness in both polarities, and an empty trace refuting a
-    // formula without actions that Tamarin could not finish
-    (
-        "Unfinishable",
-        &[
-            "hidden_subterm: «Unfinishable».«hidden_subterm».certified",
-            "hidden_subterm_exists: «Unfinishable».«hidden_subterm_exists».noTrace",
-            "exhausted: «Unfinishable».«exhausted».attack",
-        ],
-        &[
-            "Tamarin.Cert.FreshSubterm.direct (L := _root_.«Unfinishable».«hidden_subterm».deep)",
-            "universalNegation _root_.«Unfinishable».«hidden_subterm_exists».deep",
-            "namespace «Unfinishable».Replay.«exhausted»\nopen DY Tamarin\n\ndef s0 : ExecTrace := Trace.empty\n\ntheorem r0",
-        ],
-    ),
     (
         "NatOrder",
         &[
@@ -855,6 +838,43 @@ fn input_only_checks_precede_the_proof_search() {
             rules
         );
     }
+}
+
+#[test]
+fn unfinishable_lemmas_have_no_certificate() {
+    if !common::maude_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("T.spthy"),
+        include_str!("fixtures/certify/Unfinishable.spthy"),
+    )
+    .unwrap();
+    let path = dir.path().join("out.lean");
+    fs::write(&path, "old output").unwrap();
+    let out = export(dir.path(), "out.lean", &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{err}");
+    for (name, quantifier) in [
+        ("hidden_subterm", "all-traces"),
+        ("hidden_subterm_exists", "exists-trace"),
+        ("exhausted", "all-traces"),
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "{name} ({quantifier}): analysis cannot be finished"
+            )),
+            "{stdout}"
+        );
+        assert!(
+            err.contains(&format!("{name}: analysis cannot be finished")),
+            "{err}"
+        );
+    }
+    assert!(!err.contains("Lean declarations"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "old output");
 }
 
 #[test]
