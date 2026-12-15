@@ -7,7 +7,7 @@
 #                         existing checkout. The Rust build embeds its intruder
 #                         variants and GUI assets; tests use its example corpus.
 #
-#   ./setup.sh gui        additionally build the browser assets (requires
+#   ./setup.sh gui        additionally build the GUI that Cargo embeds (requires
 #                         Node.js 22.12+ or 24+) in target/gui for frontend
 #                         development. Cargo builds its embedded GUI automatically.
 #
@@ -24,6 +24,8 @@
 #
 # The oracle uses the pinned submodule plus any patches listed in patches/series.
 # An empty series builds pristine upstream. The submodule is never patched.
+# The GUI build applies patches/gui/series to its own copy in the same way
+# (scripts/gui_sources.sh); the oracle does not get those patches.
 set -eu
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sub="$root/tamarin-prover"

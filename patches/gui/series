@@ -1,0 +1,6 @@
+# Applied to the embedded GUI's sources by scripts/gui_sources.sh, never to
+# the oracle (see ../README.md). Upstream order.
+pr-990-abbreviations-default.patch
+884d1f69-graph-rendering-fix.patch
+pr-995-cluster-drawing.patch
+pr-994-clickable-graph-goals.patch

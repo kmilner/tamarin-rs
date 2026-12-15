@@ -1,4 +1,5 @@
-//! Embed the upstream web assets and compiled graph renderer in the executable.
+//! Embed the web assets and compiled graph renderer in the executable: the
+//! pinned upstream GUI with `patches/gui/series` applied.
 #![allow(clippy::disallowed_macros)] // Cargo build directives.
 
 use std::collections::{hash_map::DefaultHasher, BTreeMap};
@@ -7,10 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn collect(dir: &Path, prefix: &str, assets: &mut BTreeMap<String, PathBuf>, watch: bool) {
-    if watch {
-        println!("cargo:rerun-if-changed={}", dir.display());
-    }
+fn collect(dir: &Path, prefix: &str, assets: &mut BTreeMap<String, PathBuf>) {
     for entry in fs::read_dir(dir).expect("read GUI asset directory") {
         let path = entry.expect("read GUI asset").path();
         let name = path
@@ -20,7 +18,7 @@ fn collect(dir: &Path, prefix: &str, assets: &mut BTreeMap<String, PathBuf>, wat
             .expect("UTF-8 asset name");
         let key = format!("{prefix}{name}");
         if path.is_dir() {
-            collect(&path, &format!("{key}/"), assets, watch);
+            collect(&path, &format!("{key}/"), assets);
         } else {
             assets.insert(key, path);
         }
@@ -34,7 +32,17 @@ fn main() {
     let upstream = Path::new(tamarin_build::UPSTREAM_DIR);
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let script = root.join("scripts/build_gui.sh");
-    println!("cargo:rerun-if-changed={}", script.display());
+    // The build copies its sources with gui_sources.sh, which applies the
+    // patches in patches/gui to the copy. Cargo scans a watched directory
+    // recursively.
+    for input in [
+        script.clone(),
+        root.join("scripts/gui_sources.sh"),
+        root.join("patches/gui"),
+        upstream.join("data"),
+    ] {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
     for input in [
         "src",
         "package.json",
@@ -49,7 +57,7 @@ fn main() {
     }
     // Keep generated files inside Cargo's output directory. Separate profiles,
     // target directories and concurrent builds must not replace each other's GUI.
-    // Watch source inputs only: watching dist would make our own output trigger
+    // Watch source inputs only: watching the outputs would make them trigger
     // another frontend build.
     let gui = out.join("gui");
     let status = Command::new("bash")
@@ -74,9 +82,9 @@ fn main() {
         );
     }
     let mut assets = BTreeMap::new();
-    collect(&upstream.join("data"), "", &mut assets, true);
+    collect(&gui.join("data"), "", &mut assets);
     let mut frontend = BTreeMap::new();
-    collect(&dist, "", &mut frontend, false);
+    collect(&dist, "", &mut frontend);
     for (name, path) in frontend {
         let prefix = if name.ends_with(".css") { "css" } else { "js" };
         assets.insert(format!("{prefix}/{name}"), path);

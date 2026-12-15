@@ -26,12 +26,21 @@ in its build output directory, then embeds those assets in the binary. It
 initializes the upstream submodule when missing. Node.js and npm are build
 dependencies; the installed binary needs no separate GUI files.
 
+`build_gui.sh` compiles a copy that `gui_sources.sh DIR [UPSTREAM]` prepares:
+the pinned `frontend/` build inputs and `data/`, with the upstream changes
+listed in `patches/gui/series` applied in order by Git. The submodule stays
+pristine, and neither the oracle nor the parity gates see these patches; see
+[patches/README.md](../patches/README.md#gui-patches). `test_cancel_ui.mjs`
+and `bump_submodule.sh` prepare their copies with the same helper.
+
 `cargo_binary_path.mjs` reads Cargo's JSON build output for `make install`, so
 installation finds the correct executable when a Cargo build target is configured.
 
 For standalone frontend development, `./setup.sh gui` or `make frontend`
-prepares `target/gui/frontend/dist`. The helper accepts an optional output
-directory as its first argument; `make frontend` uses `CARGO_TARGET_DIR/gui`.
+prepares the same GUI in `target/gui`: the compiled `frontend/dist` and the
+patched `data`. `tamarin-rs interactive --data-dir target/gui/data` serves it.
+The helper accepts an optional output directory as its first argument;
+`make frontend` uses `CARGO_TARGET_DIR/gui`.
 These standalone files are not inputs to Cargo's embedded GUI build.
 
 `test_gui.mjs` checks a copied binary in Chromium, including page loading,
@@ -391,7 +400,7 @@ walks the RS test harness's ladder because its captures must use the maude
 ## Maintenance & measurement
 
 - **`bump_submodule.sh`** — submodule bump workflow: checks each entry in
-  `patches/series`, rebuilds the oracle, refreshes the tamarin-server HTTP
+  `patches/series` and `patches/gui/series`, rebuilds the oracle, refreshes the tamarin-server HTTP
   captures, and prints the recertification
   commands for parser, CLI and divergence captures, proof and web gates, and
   server tests. `SKIP_BUILD=1` also

@@ -54,9 +54,9 @@ suite (`sudo apt-get install lld`).
 
 The server embeds its GUI at compile time. Install Node.js 22.12+ or 24+ and
 npm. Cargo initializes a missing submodule and builds the frontend automatically
-when building or testing the workspace. It rebuilds the frontend when its sources
-or build configuration change; the first build needs network access for missing
-Git and npm dependencies.
+when building or testing the workspace. It rebuilds the frontend when its sources,
+its patches in `patches/gui`, or its build configuration change; the first build
+needs network access for missing Git and npm dependencies.
 
 **The Haskell oracle.** `./setup.sh testing` materialises a copy of
 the pinned prover, applying `patches/series`, at `tamarin-prover-testing/`
@@ -302,6 +302,10 @@ npm install --prefix target/gui-browser-test --no-audit --no-fund --no-save play
 target/gui-browser-test/node_modules/.bin/playwright install chromium
 node scripts/test_gui.mjs
 ```
+
+`test_cancel_ui.mjs` needs no build: it runs the request controller that the
+binary embeds (upstream's, with `patches/gui/series` applied) and the server's
+cancellation fix in Node.
 
 Use `RS_PATH` to select another binary and `CHROMIUM_PATH` to use an existing
 Chromium installation. Maude and Graphviz must be on `PATH`. The test copies

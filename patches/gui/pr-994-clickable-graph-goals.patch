@@ -1,0 +1,612 @@
+Upstream tamarin-prover PR #994: apply proof methods from goals in the interactive graph.
+
+The frontend/ and data/ part of the upstream change, unmodified.
+Regenerate it in the submodule with
+
+  git diff b2c5ffc54ef47f44f7dce2701cdcae01486502b5 f458e8b76eae4cfd7c5fcbb121aaa554a6425d17 -- frontend data
+
+diff --git a/frontend/src/message.ts b/frontend/src/message.ts
+index 8799ce0b5dddf6f4b08cb713c7182cc7f7b62323..cefa9e136bb0caca3531e6e1c1cdb1d680d28baf 100644
+--- a/frontend/src/message.ts
++++ b/frontend/src/message.ts
+@@ -1,6 +1,49 @@
+-export type BroadcastMessage = {
+-    type: BroadcastMessageType,
+-    payload?: string | null
++/**
++ * Messages between the interactive graph (<dot-graph-viz>, which runs in an
++ * iframe or a pop-out window) and the GUI page that embeds it
++ * (<dynamic-graph>).
++ *
++ * The GUI page lists the applicable proof methods. A method that solves a
++ * goal shown in the graph carries the graph id of that goal in its link's
++ * `data-goal` attribute (see graphGoalAttr in src/Web/Theory.hs):
++ *
++ *   graph                                    GUI page
++ *     ── graph-goals-request ─────────────▶
++ *     ◀──────────── graph-goals [goals] ───    the listed goals
++ *     ── graph-goal-clicked id ───────────▶    clicks that goal's link
++ *     ── graph-method-shortcut number ────▶    clicks the numbered method
++ */
++// The proof path distinguishes successive documents in the same pop-out window.
++export type GraphGoalMessage = (
++    | { type: "graph-goals-request" }
++    | { type: "graph-goals", goals: ListedGoal[] }
++    | { type: "graph-goal-clicked", goal: string }
++    | { type: "graph-method-shortcut", method: number }
++) & { graphPath: string };
++
++/** A goal of a listed proof method */
++export interface ListedGoal {
++    /** the graph id of the goal, from `data-goal` */
++    id: string;
++    /** the number of its proof method in the list, starting at 1 */
++    method: number;
+ }
+ 
+-export type BroadcastMessageType = "close-popup" | "popup-closed" | "host-dotsrc-changed" 
+\ No newline at end of file
++const GRAPH_GOAL_MESSAGE_TYPES: ReadonlySet<string> =
++    new Set<GraphGoalMessage["type"]>(["graph-goals-request", "graph-goals", "graph-goal-clicked", "graph-method-shortcut"]);
++
++/** Send `message` to `target`, which must be served from the same origin. */
++export function postGraphGoalMessage(target: Window, message: GraphGoalMessage): void {
++    target.postMessage(message, window.location.origin);
++}
++
++/** The graph goal message carried by `event`, or null if it carries none or comes from another origin. */
++export function receiveGraphGoalMessage(event: MessageEvent): GraphGoalMessage | null {
++    if (event.origin !== window.location.origin) {
++        return null;
++    }
++    const type = event.data?.type;
++    return typeof type === "string" && GRAPH_GOAL_MESSAGE_TYPES.has(type)
++        ? event.data as GraphGoalMessage
++        : null;
++}
+diff --git a/frontend/src/tmgraph.ts b/frontend/src/tmgraph.ts
+index 200035250a143e8f2b550c8656c11b00e5f310e3..bfb46a978b9e41ae5c7d6a1d6bfd52baeef7c5d0 100644
+--- a/frontend/src/tmgraph.ts
++++ b/frontend/src/tmgraph.ts
+@@ -44,6 +44,9 @@ export class TamarinGraphBuildContext {
+ 
+     abbrevMap: Record<number, Set<string>>; // abbreviation index -> list of node name
+ 
++    // port name -> index of its field in the record label of its node
++    portFieldMap: Map<string, number> = new Map();
++
+     // Node IDs that appear as the source of at least one edge. Populated by
+     // TamarinGraph before node construction so compact nodes can check it.
+     nodesWithOutgoingEdges: Set<string> = new Set();
+@@ -107,6 +110,23 @@ export class TamarinGraphBuildContext {
+         return n;
+     }
+ 
++    // Like nodeLocation, for ids that need not be drawn, e.g. at hidden nodes.
++    findNodeLocation(jgnId: string): NodeLocation | undefined {
++        return this.nodeLocationMap[jgnId];
++    }
++
++    recordPortFields(ports: (string | undefined)[]) {
++        ports.forEach((port, field) => {
++            if (port !== undefined) {
++                this.portFieldMap.set(port, field);
++            }
++        });
++    }
++
++    portField(port: string): number | undefined {
++        return this.portFieldMap.get(port);
++    }
++
+     recordAbbrev(abbrevIdx: number, nodeName: string) {
+         if (this.abbrevMap[abbrevIdx] === undefined) {
+             this.abbrevMap[abbrevIdx] = new Set<string>();
+@@ -291,6 +311,7 @@ export class TamarinGraphRectBoxNode extends TamarinGraphNode {
+                 this.middleRow(this.jgNode.jgnMetadata.jgnActs), // middle row (actions)
+                 this.factsToTblRow(this.jgNode.jgnMetadata.jgnConcs) // bottom row (conclusions)
+             ]);
++            this.ctx.recordPortFields(tbl.ports());
+ 
+             return tbl.dot();
+         }
+@@ -327,6 +348,18 @@ export class TamarinGraphIntruderL0Node extends TamarinGraphRectBoxNode {
+     }
+ }
+ 
++// Give actions sharing a timepoint separate, clickable record fields.
++class TamarinGraphActionRecordNode extends TamarinGraphRectBoxNode {
++    label(): string {
++        const label = new DotNodeLabelContainer([
++            this.factsToTblRow(this.jgNode.jgnMetadata!.jgnActs),
++            new DotNodeLabelCell(this.jgNode.jgnId, this.middleRowPort)
++        ]);
++        this.ctx.recordPortFields(label.ports());
++        return label.dot();
++    }
++}
++
+ // MARK: Round Node
+ 
+ export class TamarinGraphRoundBoxNode extends TamarinGraphNode {
+@@ -584,8 +617,14 @@ function createTamarinGraphNode(
+             return new TamarinGraphMissingNode(jgNode, ctx, false);
+         case "missingNodePrem":
+             return new TamarinGraphMissingNode(jgNode, ctx, true);
+-        case "unsolvedActionAtom":
++        case "unsolvedActionAtom": {
++            const actions = jgNode.jgnMetadata?.jgnActs ?? [];
++            // Older JSON graphs use the same "action" id for every action.
++            if (actions.length > 1 && new Set(actions.map(f => f.jgnFactId)).size === actions.length) {
++                return new TamarinGraphActionRecordNode(jgNode, ctx);
++            }
+             return new TamarinGraphUnsolvedActionNode(jgNode, ctx);
++        }
+         case "isFreshRule":
+             return new TamarinGraphFreshNode(jgNode, ctx);
+         case "lastAtom":
+diff --git a/frontend/src/viz.ts b/frontend/src/viz.ts
+index a3a604fd304eac4ec4ba383abe98cb4c37acf3d4..c9c8d6897bed488071952548450675148f0ed370 100644
+--- a/frontend/src/viz.ts
++++ b/frontend/src/viz.ts
+@@ -12,7 +12,9 @@ export interface VizObject {
+     _ldraw_?: VizObjectDraw[],
+     name: string,
+     shape: VizNodeShape,
+-    label?: string
++    label?: string,
++    // record nodes: the rectangle "x1,y1,x2,y2" of each field, separated by spaces
++    rects?: string
+ }
+ 
+ export interface VizObjectDraw {
+diff --git a/frontend/src/vizhtml.ts b/frontend/src/vizhtml.ts
+index 0478359d3f0826b935c24dad7cd9c6042cdfd776..8e9a9d6295c04025c476dc5464546f2faa2f8a8b 100644
+--- a/frontend/src/vizhtml.ts
++++ b/frontend/src/vizhtml.ts
+@@ -176,6 +176,13 @@ export type VizHtmlTextElement = VizHtmlStringElement
+ 
+ abstract class DotNodeLabelBase {
+     abstract dot(): string;
++
++    /**
++     * The port of each field of the record label, in the order of the fields
++     * (undefined for a field without a port). Graphviz lists the rectangles
++     * of the fields of a record node, its `rects` attribute, in this order.
++     */
++    abstract ports(): (string | undefined)[];
+ }
+ 
+ export class DotNodeLabelContainer extends DotNodeLabelBase {
+@@ -188,6 +195,8 @@ export class DotNodeLabelContainer extends DotNodeLabelBase {
+         const rows = this.children.map(c => c.dot()).filter(Boolean);
+         return rows.length === 0 ? "" :  `{${rows.join("|")}}`
+     };
++    // an empty container has no fields, just as dot() omits it
++    ports = () => this.children.flatMap(c => c.ports());
+ }
+ 
+ export class DotNodeLabelCell extends DotNodeLabelBase {
+@@ -199,4 +208,5 @@ export class DotNodeLabelCell extends DotNodeLabelBase {
+         this.text = text;
+     }
+     dot = () => `{${this.portName ? ("<" + this.portName + "> ") : ""}${escapeHtml(this.text)}}`;
++    ports = () => [this.portName];
+ }
+diff --git a/frontend/src/wcs/dynamicwrapper.ts b/frontend/src/wcs/dynamicwrapper.ts
+index 1314e1e04ed9786701eb8282b813304a981aa191..fd699091f01dcb9f96029e928068cbc182efe427 100644
+--- a/frontend/src/wcs/dynamicwrapper.ts
++++ b/frontend/src/wcs/dynamicwrapper.ts
+@@ -1,9 +1,36 @@
+ import "./dynamicwrapper.css"
++import { ListedGoal, postGraphGoalMessage, receiveGraphGoalMessage } from "../message";
+ 
+ const SESSION_STORAGE_KEY_HASPOPPED = "DYN_GRP_HASPOPPED";
+ 
++/** The links of the listed proof methods, one per method, in the order of the list. */
++const PROOF_METHOD_LINK_SELECTOR = "div.methods a.proof-method";
++
++/**
++ * The first listed proof method for each goal shown in the graph, i.e., for
++ * each `data-goal` id (see message.ts): its link, and its number in the list.
++ * The list is ranked, so this is the highest-ranked method if several solve
++ * the same goal.
++ */
++function listedGoals(): Map<string, { link: HTMLElement, goal: ListedGoal }> {
++    const goals = new Map<string, { link: HTMLElement, goal: ListedGoal }>();
++    document.querySelectorAll<HTMLElement>(PROOF_METHOD_LINK_SELECTOR).forEach((link, index) => {
++        const id = link.dataset.goal;
++        if (id !== undefined && !goals.has(id)) {
++            goals.set(id, { link, goal: { id, method: index + 1 } });
++        }
++    });
++    return goals;
++}
++
++/**
++ * Shows the graph of the current constraint system in an iframe or a
++ * pop-out window, and lets the graph apply the listed proof methods of the
++ * goals it shows: it answers the graph's goal messages (see message.ts).
++ */
+ export class DynamicGraphWrapper extends HTMLElement {
+     popoutWindow?: Window | null;
++    iframe?: HTMLIFrameElement;
+ 
+     isPopoutWindowClosed() { return !this.popoutWindow || this.popoutWindow.closed; }
+ 
+@@ -15,6 +42,7 @@ export class DynamicGraphWrapper extends HTMLElement {
+ 
+     render() {
+         this.innerHTML = ""; // clear
++        this.iframe = undefined;
+         if (this.detectPopoutClosedInterval !== undefined) {
+             clearInterval(this.detectPopoutClosedInterval); // always remove interval task
+         }
+@@ -54,6 +82,7 @@ export class DynamicGraphWrapper extends HTMLElement {
+             iframe.setAttribute("width", "100%");
+             iframe.setAttribute("height", "400");
+             this.append(iframe);
++            this.iframe = iframe;
+ 
+             const openBtn = document.createElement("button");
+             openBtn.innerText = "Pop Out";
+@@ -68,9 +97,47 @@ export class DynamicGraphWrapper extends HTMLElement {
+         }        
+     }
+ 
++    /** Whether `source` is the window that shows this element's graph. */
++    isGraphWindow(source: MessageEventSource | null): source is Window {
++        return source !== null &&
++            (source === this.iframe?.contentWindow || source === this.popoutWindow);
++    }
++
++    handleGraphMessage = (event: MessageEvent) => {
++        if (!this.isGraphWindow(event.source)) {
++            return;
++        }
++        const message = receiveGraphGoalMessage(event);
++        const graphSrc = this.getAttribute("graphSrc");
++        if (!message || !graphSrc || message.graphPath !== new URL(graphSrc, document.baseURI).pathname) {
++            return;
++        }
++        switch (message.type) {
++            case "graph-goals-request":
++                postGraphGoalMessage(event.source, {
++                    type: "graph-goals",
++                    graphPath: message.graphPath,
++                    goals: [...listedGoals().values()].map(listed => listed.goal),
++                });
++                break;
++            case "graph-method-shortcut":
++                document.querySelectorAll<HTMLElement>(PROOF_METHOD_LINK_SELECTOR).item(message.method - 1)?.click();
++                break;
++            case "graph-goal-clicked":
++                // exactly as if the user clicked the proof method in the list
++                listedGoals().get(message.goal)?.link.click();
++                break;
++        }
++    };
++
+     connectedCallback() {
++        window.addEventListener("message", this.handleGraphMessage);
+         this.render();
+     }
++
++    disconnectedCallback() {
++        window.removeEventListener("message", this.handleGraphMessage);
++    }
+ }
+ 
+ customElements.define('dynamic-graph', DynamicGraphWrapper);
+\ No newline at end of file
+diff --git a/frontend/src/wcs/graph.css b/frontend/src/wcs/graph.css
+index 000b1281e759ece8da96276b712baa7dd4960b84..dbfe57c76cd1edaede4bb6c94e4ffecbe207bc38 100644
+--- a/frontend/src/wcs/graph.css
++++ b/frontend/src/wcs/graph.css
+@@ -113,4 +113,49 @@ dot-graph-viz>svg{
+ .graph-page tr.lgd-item.active {
+   background-color: yellow;
+   color: black;
+-}
+\ No newline at end of file
++}
++
++/* Open goals that the GUI lists as proof methods. Clicking one applies its
++ * proof method (see decorateGoals in graph.ts). A goal is either a frame
++ * (rect) over a cell of a record node, or a whole node whose own shape is
++ * restyled, and shows the number of its proof method at the bottom right.
++ * Change the look of all of them here. */
++dot-graph-viz {
++  --goal-stroke: #e67e00;
++  --goal-stroke-width: 2.5px;
++  --goal-stroke-dasharray: 5 2;
++  --goal-hover-fill: rgba(230, 126, 0, 0.2);
++  --goal-number-color: #b35f00;
++  /* keep the size in sync with GOAL_NUMBER_FONT_PX in graph.ts */
++  --goal-number-font: bold 8px Arial, Helvetica, sans-serif;
++}
++
++dot-graph-viz rect.graph-goal,
++dot-graph-viz g.graph-goal > ellipse,
++dot-graph-viz g.graph-goal > polygon {
++  stroke: var(--goal-stroke);
++  stroke-width: var(--goal-stroke-width);
++  stroke-dasharray: var(--goal-stroke-dasharray);
++}
++
++dot-graph-viz rect.graph-goal {
++  fill: transparent;
++  pointer-events: all;
++}
++
++dot-graph-viz text.graph-goal-number {
++  fill: var(--goal-number-color);
++  font: var(--goal-number-font);
++  text-anchor: end;
++}
++
++dot-graph-viz .graph-goal,
++dot-graph-viz .graph-goal-number {
++  cursor: pointer;
++}
++
++dot-graph-viz g.graph-goal-cell:hover > rect.graph-goal,
++dot-graph-viz g.graph-goal:hover > ellipse,
++dot-graph-viz g.graph-goal:hover > polygon {
++  fill: var(--goal-hover-fill);
++}
+diff --git a/frontend/src/wcs/graph.ts b/frontend/src/wcs/graph.ts
+index 0f167151eecd8d387f47ce6f59148ce8a3fc8d14..62b484f1985eda358e591a4f63883cc774626ab1 100644
+--- a/frontend/src/wcs/graph.ts
++++ b/frontend/src/wcs/graph.ts
+@@ -8,6 +8,7 @@ import './graph.css';
+ import { JSONGraphs, prettyPrintTerm } from "../jsongraph";
+ import { TamarinGraph, TamarinGraphBuildContext } from "../tmgraph";
+ import { prettierJSONGraphNodeTerm } from "../prettier";
++import { ListedGoal, postGraphGoalMessage, receiveGraphGoalMessage } from "../message";
+ 
+ const ARROW_HEAD_WIDTH = 7;
+ const ARROW_HEAD_HEIGHT = 10;
+@@ -15,6 +16,14 @@ const ARROW_HEAD_HALF_WIDTH = ARROW_HEAD_WIDTH / 2;
+ const MAX_FONT = 30;
+ const ABSTRACT_VIEW_TRIGGER_FONT_PX = 5;
+ const MAX_PARSED_JSON_GRAPH_CACHE_ENTRIES = 8;
++// Classes of the elements that show a clickable goal and its proof method's
++// number; graph.css defines their look.
++const GOAL_CLASS = "graph-goal";
++const GOAL_NUMBER_CLASS = "graph-goal-number";
++// Distance of a goal's number from the bottom right corner of its frame
++const GOAL_NUMBER_INSET = 2;
++// Font size of a goal's number, as in --goal-number-font in graph.css
++const GOAL_NUMBER_FONT_PX = 8;
+ 
+ interface ParsedJsonGraphCacheEntry {
+   eTag: string;
+@@ -94,6 +103,12 @@ function getCookie(name: string): string | null {
+   return null;
+ }
+ 
++// The window of the GUI page that embeds this graph: the parent of an iframe,
++// or the opener of a pop-out window. Null if the graph is shown on its own.
++function graphHostWindow(): Window | null {
++  return window.parent !== window ? window.parent : window.opener;
++}
++
+ // Abbreviations are on unless switched off in the Options menu, which sets
+ // the cookie abbreviate=false (see abbreviationsEnabled in tamarin-prover-ui.js).
+ function abbreviationsEnabled(): boolean {
+@@ -171,6 +186,15 @@ export class DotGraphViz extends HTMLElement {
+   resizeObserver?: ResizeObserver;
+   isAbbreviationEnabled = false;
+ 
++  /** Build context of the rendered graph, which locates facts and nodes by their JSON id */
++  ctx?: TamarinGraphBuildContext;
++
++  /** The GUI page that embeds this graph, see graphHostWindow */
++  host: Window | null = null;
++
++  /** The open goals that the GUI lists as proof methods (see message.ts) */
++  goals: ListedGoal[] = [];
++
+ 
+   constructor() {
+     super();
+@@ -203,6 +227,12 @@ export class DotGraphViz extends HTMLElement {
+ 
+     this.resizeObserver.observe(this);
+ 
++    this.host = graphHostWindow();
++    if (this.host) {
++      window.addEventListener("message", this.handleHostMessage);
++      postGraphGoalMessage(this.host, { type: "graph-goals-request", graphPath: window.location.pathname });
++    }
++
+     this.fetchJsonSource(this.jsonSrc)
+       .then((json) => {
+         this.renderJson(json);
+@@ -213,8 +243,32 @@ export class DotGraphViz extends HTMLElement {
+ 
+   disconnectedCallback() {
+     this.resizeObserver?.disconnect();
++    window.removeEventListener("message", this.handleHostMessage);
++    window.removeEventListener("keydown", this.handleMethodShortcut);
+   }
+ 
++  handleHostMessage = (event: MessageEvent) => {
++    const message = receiveGraphGoalMessage(event);
++    if (event.source === this.host && message?.type === "graph-goals" && message.graphPath === window.location.pathname) {
++      window.addEventListener("keydown", this.handleMethodShortcut);
++      this.goals = message.goals;
++      this.decorateGoals();
++    }
++  };
++
++  handleMethodShortcut = (event: KeyboardEvent) => {
++    if (!this.host || !/^[1-9]$/.test(event.key) || event.repeat || event.defaultPrevented ||
++        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
++        (event.target instanceof HTMLElement &&
++          (event.target.isContentEditable || event.target.closest("input, textarea, select")))) {
++      return;
++    }
++    event.preventDefault();
++    postGraphGoalMessage(this.host, {
++      type: "graph-method-shortcut", graphPath: window.location.pathname, method: Number(event.key)
++    });
++  };
++
+   // Render the graph using JSON string
+   renderJson = (jsonGraphs: JSONGraphs) => {
+ 
+@@ -234,6 +288,8 @@ export class DotGraphViz extends HTMLElement {
+         if (this.isAbbreviationEnabled) {
+           this.renderLegend(ctx);
+         }
++        this.ctx = ctx;
++        this.decorateGoals();
+       }).catch(err => {
+         // Rendering very large graphs (long, deeply-nested terms) without
+         // abbreviations can exceed the Graphviz WASM engine's memory, which
+@@ -366,6 +422,8 @@ export class DotGraphViz extends HTMLElement {
+       this.svg = undefined;
+       this.svgg = null;
+       this.highlightConnections = { nodes: [], edges: [] };
++      // the context belongs to the previous graph until this render completes
++      this.ctx = undefined;
+       this.minimizableObjects = {
+         edges: {},
+         nodes: {}
+@@ -749,6 +807,9 @@ export class DotGraphViz extends HTMLElement {
+       }
+     }
+ 
++    // the nodes now drawn are other elements, so mark their goals as well
++    this.decorateGoals();
++
+     // keep highlight state
+     this.highlight();
+   }
+@@ -787,6 +848,104 @@ export class DotGraphViz extends HTMLElement {
+     }
+   }
+ 
++  /*
++    Mark the goals in this.goals and make them clickable. A clicked goal is
++    sent to the GUI page, which applies its proof method (see message.ts).
++    The number of that method in the list is shown at the bottom right
++    corner of the mark.
++
++    A goal at a cell of a record node, i.e., a premise, or an action goal
++    whose node is drawn as a record, is marked by a frame over that cell.
++    Any other goal marks its whole node, e.g., an unsolved action, or a
++    premise of an intruder rule drawn as an ellipse. A clicked goal node
++    no longer highlights its connections. Goals at nodes that are not drawn,
++    e.g., hidden adversary steps, are skipped.
++
++    Only the nodes drawn at the moment are marked. With abstract node
++    content enabled, handleAbstractionLevel swaps record nodes for their
++    minimized versions and back, and calls this again. A minimized node keeps
++    the outline of its record, so its goals are framed at the same cells,
++    but only by a strip along the top of the cell that fits the number.
++  */
++  decorateGoals = () => {
++    if (!this.svgg || !this.ctx || !this.host) {
++      return;
++    }
++    const graph = select(this.svgg);
++    // goals arrive and the graph is rendered in either order, so undo a previous call
++    graph.selectAll(`rect.${GOAL_CLASS}, text.${GOAL_NUMBER_CLASS}`).remove();
++    // Put the original Graphviz labels back before rebuilding the cell frames.
++    graph.selectAll<SVGGElement, unknown>("g.graph-goal-cell").each(function () {
++      this.replaceWith(...this.children);
++    });
++    graph.selectChildren(`g.${GOAL_CLASS}`).classed(GOAL_CLASS, false)
++      .on("mousedown.goal", null).on("click", this.handleNodeClick);
++
++    for (const goal of this.goals) {
++      const location = this.ctx.findNodeLocation(goal.id);
++      const node = location ? graph.selectChild<SVGGElement>("#" + location.name) : null;
++      if (!location || !node || node.empty()) {
++        continue;
++      }
++      const field = location.port !== undefined ? this.recordFieldRect(location.name, location.port) : null;
++      // a minimized node shows no cell contents, so only a strip at the top
++      // of the cell, just high enough for the number, marks the goal there
++      const cell = field && node.classed("mini")
++        ? { ...field, height: Math.min(field.height, GOAL_NUMBER_FONT_PX + GOAL_NUMBER_INSET) }
++        : field;
++      const marked = cell ? node.append("g").classed("graph-goal-cell", true) : node;
++      if (cell) {
++        marked.append("rect").classed(GOAL_CLASS, true)
++          .attr("x", cell.x).attr("y", cell.y)
++          .attr("width", cell.width).attr("height", cell.height);
++        // Keep the text above its frame so dragging still selects native SVG text.
++        node.selectChildren<SVGTextElement, unknown>("text").each(function () {
++          const box = this.getBBox();
++          const x = box.x + box.width / 2, y = box.y + box.height / 2;
++          if (!this.classList.contains(GOAL_NUMBER_CLASS) &&
++              x >= cell.x && x <= cell.x + cell.width && y >= cell.y && y <= cell.y + cell.height) {
++            marked.node()!.appendChild(this);
++          }
++        });
++      }
++      const frame = cell ?? node.node()!.getBBox();
++      const number = marked.append("text").classed(GOAL_NUMBER_CLASS, true)
++        .attr("x", frame.x + frame.width - GOAL_NUMBER_INSET)
++        .attr("y", frame.y + frame.height - GOAL_NUMBER_INSET)
++        .text(goal.method);
++      let pressedAt: MouseEvent | undefined;
++      const applyGoal = (event: MouseEvent) => {
++        event.stopPropagation(); // do not highlight the node's connections
++        // A click can follow a selection drag. A fresh click inside an existing
++        // selection still applies the method.
++        if (pressedAt && (event.clientX !== pressedAt.clientX || event.clientY !== pressedAt.clientY) &&
++            window.getSelection()?.isCollapsed === false) return;
++        postGraphGoalMessage(this.host!, { type: "graph-goal-clicked", graphPath: window.location.pathname, goal: goal.id });
++      };
++      marked.classed(GOAL_CLASS, true)
++        .on("mousedown.goal", (event: MouseEvent) => { pressedAt = event; }, true)
++        .on("click", applyGoal);
++      number.on("click", applyGoal);
++    }
++  };
++
++  /*
++    The rectangle, in SVG coordinates, of the field with `port` in the
++    record node `nodeName`, from the `rects` attribute that Graphviz
++    computes for record nodes.
++  */
++  recordFieldRect = (nodeName: string, port: string) => {
++    const field = this.ctx?.portField(port);
++    const rects = this.json?.objects.find(o => o.name === nodeName)?.rects;
++    const corners = field === undefined ? undefined : rects?.split(" ")[field]?.split(",").map(Number);
++    if (!corners || corners.length !== 4) {
++      return null;
++    }
++    const [x1, y1, x2, y2] = corners;
++    // Graphviz's y axis points up, SVG's points down
++    return { x: x1, y: -y2, width: x2 - x1, height: y2 - y1 };
++  };
++
+   /*
+     Clear the highlighted edges and nodes of the graph
+   */
+diff --git a/frontend/vite.config.js b/frontend/vite.config.js
+index 77ee8181845130e6033d588208eb40f56a037745..fd93de42a758581160f48c0a36f24aa59ec371e8 100644
+--- a/frontend/vite.config.js
++++ b/frontend/vite.config.js
+@@ -13,7 +13,13 @@ export default {
+             formats: ['es']
+         },
+         rollupOptions: {
+-            external: []
++            external: [],
++            output: {
++                // Modules imported by several entries go into shared chunks.
++                // Name them like the entries, so that they are copied to
++                // data/js and ignored by git along with them (see Makefile).
++                chunkFileNames: 'intdot-[name].es.js'
++            }
+         }
+     }
+ }
+\ No newline at end of file

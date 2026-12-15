@@ -1,0 +1,109 @@
+Upstream tamarin-prover PR #990: show abbreviations in the GUI by default.
+
+The frontend/ and data/ part of the upstream change, unmodified.
+Regenerate it in the submodule with
+
+  git diff 0e533bd4c36ab0cf935acf05c5ca157c304dc996 df884f1ab4285749307c0b347ec9760743f96d51 -- frontend data
+
+diff --git a/data/js/tamarin-prover-ui.js b/data/js/tamarin-prover-ui.js
+index c9f34311eb8ba7ce7a20b19579a774121f3fba3c..8b4d2cf3db44a4f686be432390af3f0dc9f2935f 100644
+--- a/data/js/tamarin-prover-ui.js
++++ b/data/js/tamarin-prover-ui.js
+@@ -11,6 +11,15 @@
+  * Theory state                                              *
+  *-----------------------------------------------------------*/
+ 
++/**
++ * Abbreviations are on unless the user switched them off, which is stored
++ * as the cookie abbreviate=false. Cookies from older versions
++ * (abbreviate=true) also mean on.
++ */
++function abbreviationsEnabled() {
++    return $.cookie("abbreviate") !== "false";
++}
++
+ var theory = {
+     /**
+      * Convert a relative path into an absolute one for the currently shown theory.
+@@ -86,7 +95,7 @@ var server = {
+                     { name: "uncompress", value: "" }
+                 );
+             }
+-            if ($.cookie("abbreviate") == null) {
++            if (!abbreviationsEnabled()) {
+                 params = params.concat(
+                     { name: "unabbreviate", value: "" }
+                 );
+@@ -425,7 +434,7 @@ var ui = {
+ 	    }
+ 	}
+ 
+-        if($.cookie("abbreviate")) {
++        if(abbreviationsEnabled()) {
+             $("a#abbrv-toggle").addClass("active-option");
+         } else {
+             $("a#abbrv-toggle").addClass("disabled-option");
+@@ -494,10 +503,10 @@ var ui = {
+         var abbrv_toggle = $('a#abbrv-toggle');
+         abbrv_toggle.click(function(ev) {
+             ev.preventDefault();
+-            if ($.cookie("abbreviate")) {
+-                $.cookie("abbreviate", null, { path: '/' });
++            if (abbreviationsEnabled()) {
++                $.cookie("abbreviate", "false", { path: '/' });
+             } else {
+-                $.cookie("abbreviate", true, { path: '/' });
++                $.cookie("abbreviate", null, { path: '/' });
+             }
+             ui.refreshGraphView();
+             mainDisplay.toggleOption(abbrv_toggle);
+@@ -951,7 +960,7 @@ var mainDisplay = {
+                 { name: "uncompress", value: "" }
+             );
+         }
+-        if ($.cookie("abbreviate") == null) {
++        if (!abbreviationsEnabled()) {
+             params = params.concat(
+                 { name: "unabbreviate", value: "" }
+             );
+diff --git a/frontend/src/wcs/graph.ts b/frontend/src/wcs/graph.ts
+index 87186b67d57d4f0850ae05159ca53cbe20dbcae8..c414f49c349f3509adf847e3e3eb279e2780666a 100644
+--- a/frontend/src/wcs/graph.ts
++++ b/frontend/src/wcs/graph.ts
+@@ -83,9 +83,26 @@ function getSimplificationFromCookie(): number {
+   return s === -1 ? -1 : Number(document.cookie.charAt(s + k.length));
+ }
+ 
++// The value of the cookie `name`, or null if it is not set.
++function getCookie(name: string): string | null {
++  for (const part of document.cookie.split(";")) {
++    const [key, ...value] = part.trim().split("=");
++    if (key === name) {
++      return decodeURIComponent(value.join("="));
++    }
++  }
++  return null;
++}
++
++// Abbreviations are on unless switched off in the Options menu, which sets
++// the cookie abbreviate=false (see abbreviationsEnabled in tamarin-prover-ui.js).
++function abbreviationsEnabled(): boolean {
++  return getCookie("abbreviate") !== "false";
++}
++
+ function constructJsonSrcParamsFromCookie(): string {
+   const param = new URLSearchParams();
+-  if (document.cookie.indexOf("abbreviate=") === -1) {
++  if (!abbreviationsEnabled()) {
+     param.append("unabbreviate", "");
+   }
+   if (document.cookie.indexOf("auto-sources=") === -1) {
+@@ -162,7 +179,7 @@ export class DotGraphViz extends HTMLElement {
+   connectedCallback() {
+     this.isAbstractEnabled = document.cookie.indexOf('abstract') !== -1;
+     this.jsonSrc = this.getAttribute("dotsrc");
+-    this.isAbbreviationEnabled = document.cookie.indexOf("abbreviate") !== -1;
++    this.isAbbreviationEnabled = abbreviationsEnabled();
+ 
+     if (!this.jsonSrc || !this.jsonSrc.trim().length) {
+       console.error("[dot-graph-viz]: No dot graph source url provided.");

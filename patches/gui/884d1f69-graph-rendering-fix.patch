@@ -1,0 +1,28 @@
+Upstream tamarin-prover commit 884d1f69: small fix to interactive graph rendering.
+
+The frontend/ and data/ part of the upstream change, unmodified.
+Regenerate it in the submodule with
+
+  git diff bc8212ea4aa419daf2c10355e3411dd1840293e9 884d1f69761f86b40634b9b1da9e2fcfbccda6fb -- frontend data
+
+diff --git a/frontend/src/wcs/graph.css b/frontend/src/wcs/graph.css
+index b9c73d4480b7a6005e1eb19ff4efc15c83f4b9f0..000b1281e759ece8da96276b712baa7dd4960b84 100644
+--- a/frontend/src/wcs/graph.css
++++ b/frontend/src/wcs/graph.css
+@@ -23,6 +23,16 @@ dot-graph-viz text.abbrev:hover {
+   fill: blue;
+ }
+ 
++/* The graph page wraps <dot-graph-viz> in a `.graph-page` div (see
++ * `intdotLayout` in Web/Types.hs). That wrapper must fill the viewport,
++ * otherwise the `height: 100%` below resolves against an auto-height
++ * parent, the SVG falls back to its intrinsic aspect ratio, and wide graphs
++ * leave an unused white band at the bottom of the iframe / pop-out window. */
++.graph-page {
++  width: 100%;
++  height: 100%;
++}
++
+ dot-graph-viz {
+   width: 100%;
+   height: 100%;

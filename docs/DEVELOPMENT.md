@@ -41,10 +41,12 @@ cargo build --release                 # builds and embeds GUI → target/release
 ```
 
 Cargo initializes the `tamarin-prover` submodule if it is missing, compiles the
-frontend with npm, and embeds its output automatically. Existing submodule
+frontend with npm, and embeds its output automatically. It compiles a copy of
+the pinned frontend with the upstream changes listed in `patches/gui/series`
+applied (see [patches/README.md](../patches/README.md#gui-patches)). Existing submodule
 checkouts are left untouched. The first build needs network access to fetch
 missing sources and npm packages. It rebuilds the GUI when its sources,
-configuration, or dependency lockfile change; an unchanged build reuses the
+patches, configuration, or dependency lockfile change; an unchanged build reuses the
 existing output. Generated files live
 inside Cargo's build output directory, including when `CARGO_TARGET_DIR` is
 set, leaving the submodule pristine. No separate GUI build is needed after
@@ -58,13 +60,14 @@ build time and survives moving the binary; builds without Git metadata report
 
 The submodule supplies the embedded GUI and intruder variants at build time,
 and the example corpus at test time. `scripts/bump_submodule.sh`
-automates updating its pin, checking patches, and rebuilding the oracle;
+automates updating its pin, checking both patch series, and rebuilding the oracle;
 `--check` changes nothing.
 
 ## Frontend development
 
-`make frontend` or `./setup.sh gui` builds a standalone frontend in
-`target/gui/frontend/dist` for development. The Make target honors
+`make frontend` or `./setup.sh gui` builds the same GUI standalone in
+`target/gui` for development: the compiled `frontend/dist` and the patched
+`data`, which `--data-dir=target/gui/data` serves. The Make target honors
 `CARGO_TARGET_DIR`. These commands are optional: Cargo builds its own embedded
 copy in its output directory. `make setup` explicitly initializes or updates
 the submodule to the repository's pinned revision.

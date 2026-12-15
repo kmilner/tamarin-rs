@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bump the tamarin-prover submodule while preserving the per-PR patch series.
+# Bump the tamarin-prover submodule while preserving both per-PR patch series:
+# the oracle's (patches/series) and the embedded GUI's (patches/gui/series).
 #
 # Usage:
 #   scripts/bump_submodule.sh [<ref>]           bump (default: origin/develop)
@@ -13,6 +14,9 @@
 # whose reverse applies is reported as already upstream; remove that entry and
 # file after confirming its PR landed. A conflicting patch is named precisely
 # and must be refreshed from its PR before retrying the bump.
+#
+# The GUI series is checked against the new pin the way the GUI build applies
+# it (scripts/gui_sources.sh), with the same two outcomes.
 set -eu
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -89,12 +93,23 @@ owns_rebasedir=1
 echo "== checking patch series: $oldshort -> $newshort =="
 apply_series "$rebasedir"
 
+# The GUI build applies its series to the pristine pin, not to the oracle tree.
+echo "== checking GUI patch series: $oldshort -> $newshort =="
+git -C "$rebasedir" reset --hard -q
+git -C "$rebasedir" clean -fdq
+if ! bash "$root/scripts/gui_sources.sh" "$tmp/gui" "$rebasedir" > "$tmp/gui.log" 2>&1; then
+    cat "$tmp/gui.log" >&2
+    die "the GUI patch series no longer applies; refresh the named patch from its upstream change"
+fi
+cat "$tmp/gui.log"
+sed -n 's|^already upstream: |gui/|p' "$tmp/gui.log" >> "$tmp/upstream"
+
 if [ -s "$tmp/upstream" ]; then
     echo "NOTE: verify and remove these now-upstream patches:"
     sed 's/^/  /' "$tmp/upstream"
 fi
 if [ "$mode" = check ]; then
-    echo "OK: patch series applies to $newshort (nothing changed)"
+    echo "OK: both patch series apply to $newshort (nothing changed)"
     exit 0
 fi
 
@@ -134,6 +149,8 @@ for old checkouts while current gates refill their own generation. Re-certify:
      with SKIP_BUILD=1, build the oracle and run capture_haskell_fixtures.sh first)
   6. scripts/test.sh web
   7. scripts/capture_parse_refs.sh && cargo test -p tamarin-theory --test parse_table
+  8. node --test scripts/test_cancel_ui.mjs && node scripts/test_gui.mjs
+     (Cargo rebuilds the embedded GUI from the new pin and patches/gui/series)
 
 These two corpus commands also fill/reuse their oracle caches. See scripts/README.md.
 EOF

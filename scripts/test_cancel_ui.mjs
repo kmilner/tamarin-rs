@@ -1,9 +1,29 @@
-// Exercise the actual upstream controller plus the Rust server's appended fix.
+// Exercise the controller that tamarin-rs embeds (upstream's, with
+// patches/gui/series applied) plus the Rust server's appended fix.
 // Run with: node --test scripts/test_cancel_ui.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+
+// Take the controller from the sources the GUI build uses.
+const sources = (() => {
+    const staged = mkdtempSync(join(tmpdir(), 'tamarin-gui-sources-'));
+    try {
+        execFileSync('bash', [fileURLToPath(new URL('gui_sources.sh', import.meta.url)), staged],
+            { stdio: ['ignore', 'ignore', 'inherit'] });
+        return [
+            readFileSync(join(staged, 'data/js/tamarin-prover-ui.js'), 'utf8'),
+            readFileSync(new URL('../crates/tamarin-server/src/handlers/cancel_request.js', import.meta.url), 'utf8')
+        ];
+    } finally {
+        rmSync(staged, { recursive: true, force: true });
+    }
+})();
 
 function controller() {
     const requests = [], dialogs = [];
@@ -20,11 +40,8 @@ function controller() {
     const $ = () => element;
     $.ajax = request => requests.push(request);
     const context = vm.createContext({ $, document: {} });
-    for (const file of [
-        '../tamarin-prover/data/js/tamarin-prover-ui.js',
-        '../crates/tamarin-server/src/handlers/cancel_request.js'
-    ]) {
-        vm.runInContext(readFileSync(new URL(file, import.meta.url), 'utf8'), context);
+    for (const source of sources) {
+        vm.runInContext(source, context);
     }
     context.ui.showDialog = text => dialogs.push(text);
     return { context, requests, dialogs, click: () => click(), resets: () => resets };
