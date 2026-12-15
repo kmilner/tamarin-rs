@@ -35,79 +35,25 @@ paths, frontend development, and the Haskell test build.
 
 ## Lean certificates
 
-Generate a Lean module from any directory with `tamarin-rs` and Maude on
-`PATH`. Generation runs entirely in the Rust prover. Verification needs the
-TamarinDyLean Lean checker and its Lean dependencies. A `tamarin-rs` release
-and the checker revision released with it must be used together. Check a
-module only with the checker revision released together with the
-`tamarin-rs` that generated it, upgrade both together, and regenerate
-modules after an upgrade. See `docs/certifying-a-theory.md` in the checker's
-source tree for setup.
-
-From the checker's configured `tamarindylean/` directory, try
+Use `--cert FILE` to prove a theory and write a Lean certificate. To check
+the tutorial example, install [elan](https://github.com/leanprover/elan),
+download the [Lean checker and examples](https://zenodo.org/records/25209091)
+and run these commands from the extracted archive:
 
 ```bash
-tamarin-rs --cert DHExp.lean tests/certify/DHExp.spthy &&
-  lake env lean DHExp.lean
+./setup.sh
+cd support
+lake build CertNative
+tamarin-rs --cert Tutorial.lean ../corpus/corpus-tamarin-distribution/examples/Tutorial.spthy &&
+  lake env lean Tutorial.lean
 ```
 
-`--cert FILE` implies `--prove` and accepts one theory. Repeat `--prove=NAME`
-to select exact lemma names. The exporter includes their source and reuse
-dependencies. Use the same options as for ordinary proving, including
-`--auto-sources` where required. Pass definitions separately (`-D=A -D=B`).
-The Lean DSL cannot represent an individual flag containing whitespace,
-commas or control characters.
+A successful export can still fail in Lean. Check the whole file and review
+the [theorem statements and axioms](docs/certificate-lean-module.md).
+Inspect unfamiliar Lean files before running them, as they can execute code.
 
-With `--cert`, Rust prints well-formedness warnings to standard error before
-proof search. They are nonfatal by default. Add `--quit-on-warning` to stop
-before search and leave the certificate destination untouched.
-
-Rust searches once. It extracts concrete executions from solved systems
-and replays completed proof trees to record derivations. Claims can also
-have direct Lean proofs, for example if no active rule emits an action
-required by a guard. The diagnostics identify independent arguments and
-vacuous results. Check the preprocessor settings in particular for these.
-
-**An export is a candidate.** A failed export still prints the verdicts,
-but it exits non-zero and leaves the destination untouched, so keep the
-`&&`. Before running an unfamiliar module, inspect its source. Lean files can execute code. Require successful elaboration of
-the entire file and inspect the theorem statements and `#print axioms`
-reports. Verification uses the project's semantics and checker, including
-compiled evaluation for `native_decide`. Compare the embedded theory,
-included files, flags and exact claims with the intended input.
-
-* `.certified` proves a universal claim or supplies an existential witness.
-* `.attack` refutes a universal claim. `.noTrace` refutes an existential.
-* `.annotated` concerns a normal graph with internal knowledge annotations.
-  For accountability models, inspect the translated rules and trace
-  obligations. They do not establish accountability or its RP condition.
-
-After a successful export, standard error lists the declaration written for
-each lemma, with a note on what annotated and accountability claims state.
-The module's first comment names the `tamarin-rs` revision that wrote it
-and the certificate format version of its proof records.
-[The layout of a generated module](docs/certificate-lean-module.md)
-describes its parts for an audit.
-
-Unsupported steps or deductions can prevent export or verification.
-
-**Action-origin evidence can fail in Lean after a successful export.** For
-a falsified exists-trace lemma in a theory with natural numbers, the
-exporter proposes an action-origin proof (`.noTrace` by the tactic
-`certify_origin_no_trace`) whenever the lemma has a supported shape: one
-action at an existential time point, or two actions on the same message.
-The tactic closes only two cases: the lemma names a public constant other
-than the one the rule emits, or a natural-number order restriction is
-contradictory. In any other case, for example a lemma asking for
-`Seen('a')` where the only rule emits `Seen(~x)` with `~x` fresh, the
-export exits with status 0 but Lean rejects the module. Nothing false is
-accepted; the lemma is simply not certified. For this kind of evidence the
-exit status does not guarantee that Lean accepts the module: the Lean
-check is the verdict. Extending the tactic is planned.
-
-Diff mode, SAPIC, XOR and user-defined AC operators are outside the scope
-of certification. For raw proof records, use
-[`--cert-dir DIR`](docs/certificate-format.md) separately.
+Certification excludes SAPIC, diff mode, XOR and user-defined AC operators.
+For raw proof records, use [`--cert-dir DIR`](docs/certificate-format.md).
 
 ## batch-tamarin
 
