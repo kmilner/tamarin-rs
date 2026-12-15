@@ -2381,7 +2381,8 @@ pub(crate) fn simp_injective_fact_eq_mon_derive(
                 let ab_ij = red.sys.always_before_with(&ab_adj, ii, jj);
                 let ab_ji = red.sys.always_before_with(&ab_adj, jj, ii);
                 // (2)
-                if s == t && ii != jj {
+                let same_term = s == t && ii != jj;
+                if same_term {
                     new_formulas.push(crate::guarded::Guarded::Atom(crate::atom::ProtoAtom::EqE(
                         crate::formula::lift_free(&node_id_to_lnterm(ii)),
                         crate::formula::lift_free(&node_id_to_lnterm(jj)),
@@ -2403,6 +2404,15 @@ pub(crate) fn simp_injective_fact_eq_mon_derive(
                     );
                     new_formulas.push(neg);
                     formula_grounds.push(injective_ground(cert_w("comparable")));
+                    // Both facts follow from the same two premises. Lean
+                    // merges the nodes as soon as it sees the equation,
+                    // which can lose one of the premise indices. In Lean
+                    // replay store the message inequality before that merge.
+                    if same_term && red.ctx.cert.as_ref().is_some_and(|c| c.lean) {
+                        let n = new_formulas.len();
+                        new_formulas.swap(n - 2, n - 1);
+                        formula_grounds.swap(n - 2, n - 1);
+                    }
                 }
                 // (3)
                 if trivially_smaller(s, t) && (unguarded || !ab_ij) {

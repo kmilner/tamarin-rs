@@ -91,7 +91,7 @@ pub struct CertSession {
     /// clash is only noted, as Lean reconstructs it from the proof state
     /// (the raw export keeps both sides for inspection), and a source record leaves out the premise candidates
     /// that Lean checks itself ([`LogTable::implicit_premise`]).
-    pub(super) lean: bool,
+    pub(in crate::constraint::solver) lean: bool,
     pub(super) table: Mutex<SourceTable>,
     /// Records already flushed to the current theory file. Writers share
     /// these digests only after the referenced records are on disk.

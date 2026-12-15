@@ -14,6 +14,7 @@ CORE = {"propext", "Classical.choice", "Quot.sound"}
 CLAIMS = {
     "Never": ("unique.certified", "never_start.attack", "some_go.certified", "twice.noTrace"),
     "DHExp": ("exponent_secret.certified", "gen_unique.certified"),
+    "CounterGrowth": ("distinct.certified",),
     "Annotated": ("Certified.prior_knowledge.annotated", "prior_input.certified"),
 }
 VERDICT = {

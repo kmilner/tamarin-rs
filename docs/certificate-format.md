@@ -1073,6 +1073,10 @@ on its `fatom` or `fall`. The ground is `"why": "injective facts"` with
 
 - `behaviour` is a constructor name of Tamarin's `MonotonicBehaviour` (HS:
   `InjFacts.hs`).
+- When one pair of premises gives both `comparable` and `sameTerm`, the
+  Lean export records `comparable` first. Its inequality needs the two
+  original premise positions, which can differ even when `sameTerm`
+  equates the nodes. The raw export follows the solver's insertion order.
 - HS: `S/Simplify.hs` `simpInjectiveFactEqMon`; `InjFacts.hs`
   `trimmedPairTerms`.
 - RS: `s/simplify.rs` `simp_injective_fact_eq_mon_derive`.
