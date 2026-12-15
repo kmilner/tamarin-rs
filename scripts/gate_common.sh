@@ -215,6 +215,20 @@ file_sha256() {
 # binary_sha256 <file> — the one executable-content fingerprint recipe.
 binary_sha256() { file_sha256 "$1"; }
 
+# portable_path_name <path> <repo-root>
+#   Name a file for a committed record: its path inside the checkout, or its
+#   last two components when it lies outside. An absolute path would commit the
+#   directories of the machine that produced the record.
+portable_path_name() {
+    local base name dir
+    base=$(realpath -m -- "$2") || return 1
+    name=$(realpath -m --relative-base="$base" -- "$1") || return 1
+    case "$name" in
+        /*) dir=${name%/*}; name="${dir##*/}/${name##*/}" ;;
+    esac
+    printf '%s\n' "$name"
+}
+
 # Capture metadata around the hash so a concurrent replacement cannot attach
 # new metadata to old bytes. ctime detects edits even if mtime is restored.
 capture_binary_identity() {
@@ -651,7 +665,13 @@ _oracle_shas_from_manifest() {
         manifest_decode_into "$src_field" src || return 1
         manifest_decode_into "$rel_field" rel || return 1
         sha=$(file_sha256 "$src") || return 1
+        # Key on what Git records, executable or not, never on the raw
+        # permission bits. Those also carry the checkout's umask (775 under
+        # umask 002, 755 under 022), which would tie every key, cache entry and
+        # reference certificate to the machine that produced it. The two values
+        # are the modes of a umask-022 checkout, so its keys are unchanged.
         mode=$(stat -Lc '%a' "$src") || return 1
+        if (( 8#$mode & 8#100 )); then mode=755; else mode=644; fi
         identity_rel=$rel
         case "$rel" in *$'\t'*|*$'\n'*) identity_rel=$rel_field;; esac
         if [ -z "$identity_rel" ]; then

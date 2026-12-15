@@ -1618,10 +1618,27 @@ printf '%s\n%s\n%s\n%s\n' "$scope" "$proof" "$HS_FP" "$EXEC_FP"
                 text=True,
             )
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+            reference = (root / "ref").read_text()
+            self.assertIn(f"# certified-proof-outputs-sha256: {proof}", reference)
+            # The header names the log without the certifying machine's path.
             self.assertIn(
-                f"# certified-proof-outputs-sha256: {proof}",
-                (root / "ref").read_text(),
+                f"# certified-by: {root.name}/cert.log (verdict=OK)\n", reference
             )
+            self.assertNotIn(str(root), reference)
+
+    def test_committed_records_name_files_without_machine_paths(self):
+        run_shell(
+            r'''
+set -e
+. scripts/gate_common.sh
+t=$HARNESS_TMP
+test "$(portable_path_name "$t/repo/scripts/results/proof.x/run.log" "$t/repo")" = \
+     scripts/results/proof.x/run.log
+test "$(cd "$t" && portable_path_name repo/scripts/run.log "$t/repo")" = scripts/run.log
+test "$(portable_path_name "$t/elsewhere/proof.x/run.log" "$t/repo")" = proof.x/run.log
+test "$(portable_path_name "$t/repository/run.log" "$t/repo")" = repository/run.log
+'''
+        )
 
     def test_scope_certificate_includes_per_file_flags(self):
         run_shell(
@@ -1892,9 +1909,14 @@ chmod 755 "$t/target-oracle"
 rm -f "$t/corpus/sub/rank"
 ln -s "$t/target-oracle" "$t/corpus/sub/rank"
 m1=$(web_cache_key t.spthy "$t/corpus/t.spthy")
+# Group and other bits follow the checkout's umask, not the input.
+chmod 775 "$t/target-oracle"
+test "$m1" = "$(web_cache_key t.spthy "$t/corpus/t.spthy")"
 chmod 644 "$t/target-oracle"
 m2=$(web_cache_key t.spthy "$t/corpus/t.spthy")
 test "$m1" != "$m2"
+chmod 664 "$t/target-oracle"
+test "$m2" = "$(web_cache_key t.spthy "$t/corpus/t.spthy")"
 '''
         )
 

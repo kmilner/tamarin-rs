@@ -104,6 +104,8 @@ if [ "$MODE" = generate ]; then
              "Without it this script only certifies the binary against itself." >&2
         exit 2; }
     [ -f "$CERT" ] || { echo "rs_ref_check: --certified-by '$CERT' does not exist" >&2; exit 2; }
+    CERT_NAME=$(portable_path_name "$CERT" "$ROOT") || {
+        echo "rs_ref_check: cannot name '$CERT' for the reference header" >&2; exit 2; }
     # Last verdict line wins: a saved log may hold several (a phase banner, a
     # retry), and the one that concludes the run is the one that certifies it.
     CERT_LINE=$(grep 'verdict=' "$CERT" | tail -1)
@@ -352,7 +354,7 @@ if [ "$MODE" = generate ]; then
       echo "# certified-gate: DONE_CORPUS_FILE_DIFF"
       echo "# certified-scope-sha256: $CURRENT_SCOPE"
       echo "# certified-proof-outputs-sha256: $CERT_PROOF"
-      echo "# certified-by: $CERT ($CERT_VERDICT)"
+      echo "# certified-by: $CERT_NAME ($CERT_VERDICT)"
       cat "$RUN"; } > "$REF"
     echo "rs_ref_check: wrote $(grep -vc '^#' "$REF") rows to $REF"
 else
