@@ -445,6 +445,42 @@ fn warnings_precede_certificate_errors_and_are_reported_once() {
 }
 
 #[test]
+fn dh_convergence_is_required_only_for_graph_evidence() {
+    if !common::maude_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("T.spthy"),
+        r#"theory CheckDH begin
+builtins: diffie-hellman
+functions: f/1, g/1
+equations: f(x) = g(x)
+rule Step: [Fr(~k)] --[Seen(~k)]-> []
+lemma once: "All k #i #j. Seen(k) @i & Seen(k) @j ==> #i = #j"
+lemma active: exists-trace "Ex k #i. Seen(k) @i"
+end"#,
+    )
+    .unwrap();
+
+    let trace = export(dir.path(), "out.lean", &["--prove=active"]);
+    assert!(
+        trace.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trace.stderr)
+    );
+    let path = dir.path().join("out.lean");
+    let module = fs::read_to_string(&path).unwrap();
+    assert!(module.contains("«active».certified"));
+    assert!(!module.contains("DH.sigDHB"));
+
+    let all = export(dir.path(), "out.lean", &[]);
+    assert!(!all.status.success());
+    assert!(String::from_utf8_lossy(&all.stderr).contains("subterm-convergent equations"));
+    assert_eq!(fs::read_to_string(path).unwrap(), module);
+}
+
+#[test]
 fn action_guards_use_the_active_configuration() {
     if !common::maude_available() {
         return;
@@ -629,6 +665,13 @@ fn checks_requested_lemma_shapes_and_preserves_previous_output() {
             "builtins: natural-numbers",
             r#"lemma bad: "All x #i #j. Seen(x)@i & Seen(x)@j ==> #i = #j""#,
             "natural-numbers signature",
+        ),
+        // The rule emits a fresh variable. The origin tactic cannot
+        // prove its inequality with a public constant.
+        (
+            "builtins: natural-numbers",
+            r#"lemma bad: exists-trace "Ex #i. Seen('a')@i""#,
+            "action-origin proof",
         ),
         (
             "builtins: natural-numbers",

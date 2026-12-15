@@ -147,18 +147,13 @@ For some completed proofs Lean can check the result directly.
   natural-number order (`certify_nat_order`) and action origin
   (`certify_origin_no_trace`).
 
-Action origin is proposed for every falsified exists-trace lemma of a
-theory with natural numbers whose formula has a supported shape: one
-action at an existential time point, or two actions on the same message.
-The tactic closes only a lemma that names a public constant other than the
-one the rule emits, or one whose natural-number order restriction is
-contradictory. For any other lemma of that shape (say `Seen('a')` where
-the only rule emits `Seen(~x)` with `~x` fresh) the export exits with
-status 0, but Lean rejects the module: the tactic fails, and the
-declaration depends on `sorryAx`. Nothing false is accepted, but the lemma
-is not certified. So for this evidence the exporter's exit status does not
-guarantee acceptance; the Lean check is the verdict. Extending the tactic
-is planned.
+For a refuted exists-trace lemma the origin tactic considers one
+action or two actions on the same message. It can rule out an action
+through distinct public constants, a state premise with no producer or
+a contradictory natural-number restriction. For two actions it can
+also distinguish a fresh value from a decryption guarded against
+cancellation. The exporter checks only necessary conditions. Lean must
+still check the resulting proof.
 
 ## 7. The public declarations
 

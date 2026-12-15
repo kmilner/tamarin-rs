@@ -569,6 +569,22 @@ fn plan(
                 .all(|t| !t.any_fun_sym(|f| sig.reducible_fun_syms.contains(f)))
         });
     let family = if sig.enable_dh || sig.enable_bp {
+        // DH.sigDHB requires subterm convergence for graph evidence.
+        // Concrete traces and direct proofs do not use this signature check.
+        if !subterm_convergent
+            && claims.iter().any(|c| {
+                matches!(
+                    c.via,
+                    Evidence::Proof { .. }
+                        | Evidence::Trace {
+                            kind: TraceKind::AnnotatedWitness,
+                            ..
+                        }
+                )
+            })
+        {
+            return Err("Lean requires subterm-convergent equations for Diffie-Hellman graph proofs".into());
+        }
         Family::Dh
     } else if simple {
         Family::Fragment

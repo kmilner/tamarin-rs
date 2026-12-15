@@ -91,21 +91,32 @@ pub(super) fn knowledge_witness(f: &tamarin_theory::formula::LNFormula) -> bool 
         .any(|i| i.sort == LSort::Node && movable(&body, i))
 }
 
-// The shapes for which an action-origin proof is proposed: a single
-// action at an existential time, or two actions on the same message at
-// two existential times. The shape is necessary, not sufficient: the
-// Lean tactic `certify_origin_no_trace` closes only a lemma that names a
-// public constant other than the one the rule emits, or whose natural-
-// number order restriction is contradictory. For another lemma of this
-// shape the export succeeds and Lean rejects the module.
-fn origin_pattern(f: &tamarin_theory::formula::LNFormula) -> bool {
-    use tamarin_term::lterm::LSort;
+// A single action, or two actions on the same message. Lean checks
+// the actual origins, state premises and restrictions.
+fn origin_pattern(theory: &Theory, f: &tamarin_theory::formula::LNFormula) -> bool {
+    use tamarin_term::lterm::{get_var, LSort};
     use tamarin_theory::{
         atom::ProtoAtom::Action,
+        fact::is_proto_fact,
         formula::{Connective::And, ProtoFormula::*, Quantifier::Ex},
     };
     match f {
-        Qua(Ex, (_, LSort::Node), p) => matches!(**p, Atom(Action(..))),
+        Qua(Ex, (_, LSort::Node), p) => {
+            let Atom(Action(_, goal)) = &**p else {
+                return false;
+            };
+            // Without restrictions or state premises the tactic must
+            // distinguish public constants. An emitter with only variable
+            // arguments gives it none. Leave variants to Lean.
+            theory.restrictions().next().is_some()
+                || theory
+                    .rules()
+                    .filter(|r| r.rule_ac.is_empty() && r.rule.info.restrictions.is_empty())
+                    .filter(|r| !r.rule.premises.iter().any(is_proto_fact))
+                    .flat_map(|r| &r.rule.actions)
+                    .filter(|a| a.tag == goal.tag)
+                    .all(|a| a.terms().iter().any(|t| get_var(t).is_none()))
+        }
         Qua(Ex, (_, LSort::Msg), p) => {
             let Qua(Ex, (_, LSort::Node), q) = &**p else {
                 return false;
@@ -187,7 +198,7 @@ pub(super) fn completed(
     }
     let direct = !annotated && !redundant_ku;
     if exists && direct && theory.signature.enable_nat {
-        if !origin_pattern(&lemma.formula) {
+        if !origin_pattern(theory, &lemma.formula) {
             return Err("no supported natural-number action-origin proof".into());
         }
         return Ok(Evidence::ActionOrigin);

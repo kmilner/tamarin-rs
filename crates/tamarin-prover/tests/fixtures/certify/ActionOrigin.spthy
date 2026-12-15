@@ -5,7 +5,10 @@ builtins: natural-numbers
 
 rule Count: [ Fr(~x) ] --[ Seen('b') ]-> [ Out(~x) ]
 
-// Only the constant 'b' is seen: the action has no origin for another one.
+rule Seed: [] --> [ State('a') ]
+rule Missing: [ State('b'), Fr(~x) ] --[ Seen(~x) ]-> []
+
+// The only reachable emitter of Seen uses a different public constant.
 lemma other_seen: exists-trace "Ex #i. Seen('a') @ i"
 
 end
