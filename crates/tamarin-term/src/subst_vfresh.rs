@@ -337,8 +337,17 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
     /// image size, with `alloc_idxs` seeded above `t`.
     pub fn fresh_to_free_avoiding<F: FnMut(u64) -> u64>(
         &self,
-        mut alloc_idxs: F,
+        alloc_idxs: F,
     ) -> crate::subst::Subst<C, LVar> {
+        self.fresh_to_free_avoiding_with_renaming(alloc_idxs).0
+    }
+
+    /// [`fresh_to_free_avoiding`](Self::fresh_to_free_avoiding), also giving
+    /// the renaming of the range variables it applies.
+    pub fn fresh_to_free_avoiding_with_renaming<F: FnMut(u64) -> u64>(
+        &self,
+        mut alloc_idxs: F,
+    ) -> (crate::subst::Subst<C, LVar>, BTreeMap<LVar, LVar>) {
         use crate::subst::Subst;
         // HS (Term/Substitution.hs):
         //
@@ -373,7 +382,7 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
             });
             pairs.push((lv, renamed));
         }
-        Subst::from_list(pairs)
+        (Subst::from_list(pairs), rename)
     }
 }
 

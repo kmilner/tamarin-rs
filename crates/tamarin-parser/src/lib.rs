@@ -31,7 +31,7 @@ pub use ast::*;
 pub use parse_error::{DiagnosticLabel, IllegalDiffReason, ParseContext, ParseErrorKind};
 pub use parser::{
     parse_diff_theory, parse_diff_theory_with_base, parse_intruder_rules, parse_theory,
-    parse_theory_with_base, parse_theory_with_manifest, parse_theory_with_rule_check, InputAlias,
-    ParseError, RuleConflictCheck,
+    parse_theory_with_base, parse_theory_with_includes, parse_theory_with_manifest,
+    parse_theory_with_rule_check, IncludedFile, InputAlias, ParseError, RuleConflictCheck,
 };
 pub use proof_tree::parse_proof_tree;
