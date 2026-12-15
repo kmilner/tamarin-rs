@@ -20,6 +20,7 @@ use tamarin_theory::constraint::solver::search::{
     candidate_methods_with_expl, node_status_of, rollup_status, NodeStatus, ProofAnnotation,
     ProofNode, ProofStatus,
 };
+use tamarin_theory::constraint::system::json::goal_graph_target;
 use tamarin_theory::constraint::system::{SourceKind, System};
 use tamarin_theory::pretty_system::pretty_non_graph_system;
 
@@ -962,7 +963,7 @@ fn write_applicable_methods(
         .beside_sp(hpj::comment_(&ranking.ranking_name()))
         .render();
     out.push(format!("<h3>{h3}</h3>"));
-    // HS `preformatted (Just "methods") (numbered' $ zipWith prettyPM [1..] pms)`
+    // HS `preformatted (Just "methods") (numbered' $ zipWith (prettyPM sys) [1..] pms)`
     // (Web/Theory.hs): item N is `flushRight nW (show N) <> ". " <> d` with
     // `d = link (prettyProofMethod m) <-> lineComment_ expl`, built as ONE Doc
     // so the prefix beside-shifts a wrapped method and the comment takes part
@@ -980,9 +981,24 @@ fn write_applicable_methods(
                 sub: proof_path.to_vec(),
             },
         );
+        // HS `prettyPM sys` → `linkToPathWith … (graphGoalAttr sys m)`: the
+        // `data-goal` attribute, after `class` and `href`, names the graph
+        // element of the goal a `SolveGoal` method solves (`goalGraphTarget`),
+        // which the interactive graph highlights and makes clickable.
+        let goal_target = match m {
+            ProofMethod::SolveGoal(goal) => goal_graph_target(sys, goal),
+            _ => None,
+        };
+        let mut attrs = vec![
+            ("class", "internal-link proof-method"),
+            ("href", href.as_str()),
+        ];
+        if let Some(target) = &goal_target {
+            attrs.push(("data-goal", target));
+        }
         let link = hpj::with_tag(
             "a",
-            &[("class", "internal-link proof-method"), ("href", &href)],
+            &attrs,
             tamarin_theory::pretty_theory::pretty_proof_method_doc(m),
         );
         let item = if expl.is_empty() {

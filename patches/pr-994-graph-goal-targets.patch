@@ -1,0 +1,202 @@
+Upstream tamarin-prover PR #994 (merged as 2d3f4265), Haskell part only.
+
+Proof-method links carry the graph element of their goal (data-goal), and
+the unsolved-action facts of the JSON graph get distinct ids
+(<node>:a<goal nr>). The pin predates the merge, so the oracle carries the
+change until a bump past 2d3f4265 (see README.md).
+
+Derived from
+
+  git diff b2c5ffc5 f458e8b7 -- \
+    lib/theory/src/Theory/Constraint/System/Graph/Graph.hs \
+    lib/theory/src/Theory/Constraint/System/JSON.hs src/Web/Theory.hs
+
+with two changes for the pin, which lacks bc8212ea4:
+- the two graphEdgeToJSONGraphEdge hunks in JSON.hs are left out: an
+  output-neutral refactor of the edge ids whose context comes from
+  bc8212ea4;
+- graphNodeToJSONGraphNode binds `graph <- getGraph`, which upstream got
+  from bc8212ea4 and #994 uses for the action ids.
+
+diff --git a/lib/theory/src/Theory/Constraint/System/Graph/Graph.hs b/lib/theory/src/Theory/Constraint/System/Graph/Graph.hs
+index 5a36cb282392346308ae9ee6b68355a998bc5ade..92b99116c08c2a837567c6accf3a68d96d03dc5f 100644
+--- a/lib/theory/src/Theory/Constraint/System/Graph/Graph.hs
++++ b/lib/theory/src/Theory/Constraint/System/Graph/Graph.hs
+@@ -20,6 +20,7 @@ module Theory.Constraint.System.Graph.Graph (
+     , goCompress
+     , defaultGraphOptions
+     , Graph
++    , gSystem
+     , gRepr
+     , gOptions
+     , gAbbreviations
+diff --git a/lib/theory/src/Theory/Constraint/System/JSON.hs b/lib/theory/src/Theory/Constraint/System/JSON.hs
+index eb994439490e408844d0583acc87c7d366cc6e4a..1c82fec6a0607b66768fd5bf400c3d3052c3e576 100644
+--- a/lib/theory/src/Theory/Constraint/System/JSON.hs
++++ b/lib/theory/src/Theory/Constraint/System/JSON.hs
+@@ -33,7 +33,8 @@ module Theory.Constraint.System.JSON (
+     sequentsToJSONPretty,
+     writeSequentAsJSONPrettyToFile,
+     JSONGraph(..),
+-    JSONGraphs(..)
++    JSONGraphs(..),
++    goalGraphTarget
+   ) where
+ import           Extension.Data.Label       as L (get)
+ import           Data.Aeson
+@@ -317,30 +318,44 @@ itemToJSONGraphNodeFact pretty id' f =
+                                           True  -> pps $ prettyLNFact f
+                                           False -> ""
+                        }
+-{-|
+-   Generate JSON data structure for facts in premises and conclusion of rules.
+-   Since facts are ordered in the premises and conclusions, the ordering number as well as a prefix
+-   ("p" (premise) and "c" (conclusion)) are given to the function.
+--}
+-factToJSONGraphNodeFact :: Bool -> String -> NodeId -> (Int,LNFact) -> JSONGraphNodeFact
+-factToJSONGraphNodeFact pretty prefix n (idx, f) =
+-     itemToJSONGraphNodeFact pretty (show n ++ ":" ++ prefix ++ show idx) f
++-- | The JSON id of a premise: @<node id>:p<premise index>@.
++premFactId :: NodePrem -> String
++premFactId (n, PremIdx idx) = show n ++ ":p" ++ show idx
++
++-- | The JSON id of a conclusion: @<node id>:c<conclusion index>@.
++concFactId :: NodeConc -> String
++concFactId (n, ConcIdx idx) = show n ++ ":c" ++ show idx
++
++-- | Each unsolved action has its own goal number, even at a shared timepoint.
++actionFactId :: System -> NodeId -> LNFact -> String
++actionFactId sys i fa = show i ++ ":a" ++ show (L.get gsNr status)
++  where
++    status = L.get sGoals sys M.! ActionG i fa
++
++-- | The JSON id of the premise or unsolved action a proof method solves.
++goalGraphTarget :: System -> Goal -> Maybe String
++goalGraphTarget _   (PremiseG prem _) = Just (premFactId prem)
++goalGraphTarget _   (ChainG _ prem)   = Just (premFactId prem)
++goalGraphTarget sys (ActionG i fa)    = Just (actionFactId sys i fa)
++goalGraphTarget _   _                 = Nothing
+ 
+ -- | Generate JSONGraphNode from a node of an abstract graph. (metadata part)
+ -- Facts and actions as are represented as metadata to keep close to the original JSON graph schema.
+ nodeToJSONGraphNodeMetadata :: Bool -> (NodeId, RuleACInst) -> JSONGraphNodeMetadata
+-nodeToJSONGraphNodeMetadata pretty (n, ru) = 
+-    JSONGraphNodeMetadata { jgnPrems = map (factToJSONGraphNodeFact pretty "p" n) 
+-                                       $ zip [0..] $ L.get rPrems ru
+-                          , jgnActs  = map (itemToJSONGraphNodeFact pretty "action") $ L.get rActs ru 
+-                          , jgnConcs = map (factToJSONGraphNodeFact pretty "c" n) 
+-                                       $ zip [0..] $ L.get rConcs ru
++nodeToJSONGraphNodeMetadata pretty (n, ru) =
++    JSONGraphNodeMetadata { jgnPrems = indexedFacts (\i -> premFactId (n, PremIdx i)) rPrems
++                          , jgnActs  = map (itemToJSONGraphNodeFact pretty "action") $ L.get rActs ru
++                          , jgnConcs = indexedFacts (\i -> concFactId (n, ConcIdx i)) rConcs
+                           }
++  where
++    indexedFacts factId facts =
++      zipWith (itemToJSONGraphNodeFact pretty . factId) [0..] (L.get facts ru)
+ 
+ -- | Generate JSONGraphNode from a node of an abstract graph.
+ graphNodeToJSONGraphNode :: Node -> NodeColorMap -> RJSON JSONGraphNode
+ graphNodeToJSONGraphNode node nodeColorMap = do
+   pretty <- getPretty
++  graph <- getGraph
+   let nid = get nNodeId node
+       nodeType = get nNodeType node
+   case nodeType of
+@@ -362,7 +377,7 @@ graphNodeToJSONGraphNode node nodeColorMap = do
+                 , jgnMetadata = 
+                     Just JSONGraphNodeMetadata 
+                       { jgnPrems = []
+-                      , jgnActs  = map (itemToJSONGraphNodeFact pretty "action") facts 
++                      , jgnActs  = map (\fa -> itemToJSONGraphNodeFact pretty (actionFactId (get gSystem graph) nid fa) fa) facts
+                       , jgnConcs = [] 
+                       }
+                 , jgnColor = Nothing
+@@ -393,7 +408,7 @@ graphNodeToJSONGraphNode node nodeColorMap = do
+               , jgnActs  = []
+               , jgnConcs = 
+                   [ JSONGraphNodeFact 
+-                      { jgnFactId    = show nid ++":c0"
++                      { jgnFactId    = concFactId (nid, ConcIdx 0)
+                       , jgnFactTag   = ""
+                       , jgnFactName  = ""
+                       , jgnFactMult  = ""
+@@ -413,7 +428,7 @@ graphNodeToJSONGraphNode node nodeColorMap = do
+             Just JSONGraphNodeMetadata 
+               { jgnPrems = 
+                   [ JSONGraphNodeFact 
+-                      { jgnFactId    = show nid ++":p0"
++                      { jgnFactId    = premFactId (nid, PremIdx 0)
+                       , jgnFactTag   = ""
+                       , jgnFactName  = ""
+                       , jgnFactMult  = ""
+diff --git a/src/Web/Theory.hs b/src/Web/Theory.hs
+index 700e2d2b44cd3fb75244bc356afde55bfb0167dc..5238a065dd4d6bc526acea56682c53cb4877dc30 100644
+--- a/src/Web/Theory.hs
++++ b/src/Web/Theory.hs
+@@ -71,6 +71,7 @@ import System.Process hiding (system)
+ import Logic.Connectives
+ import Theory hiding (lPlaintext)
+ import Theory.Text.Pretty
++import Theory.Constraint.System.JSON (goalGraphTarget)
+ import ClosedTheory (prettyClosedProtoRule)
+ import TheoryObject (theoryMacros, prettyTactic, diffTheoryMacros, diffTheorySideRules, DiffLemma (..))
+ 
+@@ -213,7 +214,18 @@ linkToPath :: HtmlDocument d
+            -> [String]    -- ^ Additional class
+            -> d           -- ^ Document that carries the link.
+            -> d
+-linkToPath renderUrl route cls = withTag "a" [("class", classes), ("href", linkPath)]
++linkToPath renderUrl route cls = linkToPathWith renderUrl route cls []
++
++-- | Create a link to a given theory path, with additional attributes.
++linkToPathWith :: HtmlDocument d
++               => RenderUrl          -- ^ Url rendering function.
++               -> Route WebUI        -- ^ Route that should be linked.
++               -> [String]           -- ^ Additional class
++               -> [(String, String)] -- ^ Additional attributes
++               -> d                  -- ^ Document that carries the link.
++               -> d
++linkToPathWith renderUrl route cls attrs =
++    withTag "a" ([("class", classes), ("href", linkPath)] ++ attrs)
+   where
+     classes = unwords $ "internal-link" : cls
+     linkPath = T.unpack $ renderUrl route
+@@ -523,6 +535,14 @@ noProofMethodsSnippet ctxt sys = withTag "h3" [] $ text $
+       Just (Contradictory _)  -> "Constraint System is Contradictory"
+       Nothing                -> "No applicable proof methods"
+ 
++-- | The @data-goal@ attribute of a proof method link: the id of the graph
++-- element that the method's goal refers to (see 'goalGraphTarget'). The
++-- interactive graph highlights these elements, and clicking one clicks the
++-- link (see @frontend/src/wcs/dynamicwrapper.ts@).
++graphGoalAttr :: System -> ProofMethod -> [(String, String)]
++graphGoalAttr sys (SolveGoal goal) = [ ("data-goal", target) | Just target <- [goalGraphTarget sys goal] ]
++graphGoalAttr _ _ = []
++
+ -- | A snippet that explains a sub-proof by displaying its proof state, the
+ -- open-goals, and the new cases.
+ subProofSnippet :: HtmlDocument d
+@@ -557,7 +577,7 @@ subProofSnippet renderUrl renderImgUrl tidx ti lemma proofPath ctxt prf =
+         pms ->
+           [ withTag "h3" [] (text "Applicable Proof Methods:" <->
+                              comment_ (goalRankingName ranking))
+-          , preformatted (Just "methods") (numbered' $ zipWith prettyPM [1..] pms)
++          , preformatted (Just "methods") (numbered' $ zipWith (prettyPM sys) [1..] pms)
+           , autoProverLinks 'a' ""         emptyDoc      0
+           , autoProverLinks 'b' "bounded-" boundDesc bound ] ++
+           [ autoProverLinks 'o' "oracle-"  oracleDesc    0
+@@ -604,10 +624,10 @@ subProofSnippet renderUrl renderImgUrl tidx ti lemma proofPath ctxt prf =
+       , nameSuffix
+       ]
+ 
+-    prettyPM i (m, (_cases, expl)) =
+-      linkToPath renderUrl
++    prettyPM sys i (m, (_cases, expl)) =
++      linkToPathWith renderUrl
+         (TheoryPathMR tidx (TheoryMethod lemma proofPath i))
+-        ["proof-method"] (prettyProofMethod m)
++        ["proof-method"] (graphGoalAttr sys m) (prettyProofMethod m)
+       <-> (if null expl then emptyDoc else lineComment_ expl)
+ 
+     nCases                  = show $ M.size $ children prf

@@ -1,1 +1,2 @@
-# No patches: this branch tracks merged upstream changes only.
+# Merged upstream after the pin; drop with a bump past 2d3f4265 (see README.md).
+pr-994-graph-goal-targets.patch

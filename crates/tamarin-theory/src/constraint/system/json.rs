@@ -35,7 +35,7 @@ use tamarin_term::lterm::{LNTerm, LVar, Name};
 use tamarin_term::term::{show_term, Term};
 use tamarin_term::vterm::Lit;
 
-use crate::constraint::constraints::{NodeId, Reason};
+use crate::constraint::constraints::{Goal, NodeConc, NodeId, NodePrem, Reason};
 use crate::fact::{
     fact_tag_multiplicity, is_proto_fact, show_fact_tag, show_fact_tag_derived, LNFact,
     Multiplicity,
@@ -43,7 +43,7 @@ use crate::fact::{
 use crate::pretty_hpj::{fsep, punctuate, Doc, DEFAULT_LINE_LENGTH, DEFAULT_RIBBON};
 use crate::rule::{
     is_constr_rule, is_destr_rule, is_irecv_rule_info, is_isend_rule_info, rule_name_string,
-    ProtoRuleName, RuleACInst, RuleInfo,
+    ConcIdx, PremIdx, ProtoRuleName, RuleACInst, RuleInfo,
 };
 
 use crate::constraint::system::graph::abbreviation::order_abbreviations_for_json;
@@ -297,14 +297,49 @@ fn json_fact(id: String, f: &LNFact) -> Value {
     ])
 }
 
-/// Port of `factToJSONGraphNodeFact` (JSON.hs): premise/conclusion
-/// facts are identified by `<node>:<prefix><index>`, 0-based.
-fn json_indexed_fact(prefix: &str, n: &NodeId, idx: usize, f: &LNFact) -> Value {
-    json_fact(format!("{}:{}{}", n, prefix, idx), f)
+/// Port of `premFactId` (JSON.hs): the JSON id of a premise,
+/// `<node id>:p<premise index>`.
+fn prem_fact_id((n, PremIdx(idx)): &NodePrem) -> String {
+    format!("{n}:p{idx}")
 }
 
-/// `jgnActs` (JSON.hs and JSON.hs): every action fact carries the
-/// constant id "action"; only premise/conclusion facts get a record port.
+/// Port of `concFactId` (JSON.hs): the JSON id of a conclusion,
+/// `<node id>:c<conclusion index>`.
+fn conc_fact_id((n, ConcIdx(idx)): &NodeConc) -> String {
+    format!("{n}:c{idx}")
+}
+
+/// Port of `actionFactId` (JSON.hs): each unsolved action has its own goal
+/// number, even at a shared timepoint, so its id is `<node id>:a<gsNr>`.
+///
+/// HS looks the goal up with `M.!`, which cannot miss here: the graph's
+/// unsolved actions come from the compressed copy of `sys`, and compression
+/// only removes goals (`compress_system`).
+fn action_fact_id(sys: &System, i: &NodeId, fa: &LNFact) -> String {
+    let status = sys
+        .goals
+        .iter()
+        .find_map(|(goal, status)| {
+            matches!(goal, Goal::Action(j, f) if j == i && f == fa).then_some(status)
+        })
+        .expect("HS `sGoals M.! ActionG i fa`: an unsolved action of the graph is a goal");
+    format!("{i}:a{}", status.nr)
+}
+
+/// Port of `goalGraphTarget` (JSON.hs): the JSON id of the premise or
+/// unsolved action that a goal solves, which the web UI puts on the goal's
+/// proof-method link (`data-goal`) for the interactive graph.
+pub fn goal_graph_target(sys: &System, goal: &Goal) -> Option<String> {
+    match goal {
+        Goal::Premise(prem, _) | Goal::Chain(_, prem) => Some(prem_fact_id(prem)),
+        Goal::Action(i, fa) => Some(action_fact_id(sys, i, fa)),
+        Goal::Split(_) | Goal::Disj(_) | Goal::Subterm(_) => None,
+    }
+}
+
+/// `jgnActs` of a rule instance (JSON.hs): every rule action carries the
+/// constant id "action"; only premises, conclusions and unsolved actions get
+/// an id of their own.
 fn json_action_facts(facts: &[LNFact]) -> Value {
     Value::Array(
         facts
@@ -316,27 +351,25 @@ fn json_action_facts(facts: &[LNFact]) -> Value {
 
 /// Port of `nodeToJSONGraphNodeMetadata` (JSON.hs).
 fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
+    // HS `indexedFacts factId facts`: each fact under its 0-based port id.
+    fn indexed_facts(facts: &[LNFact], fact_id: impl Fn(usize) -> String) -> Value {
+        Value::Array(
+            facts
+                .iter()
+                .enumerate()
+                .map(|(i, f)| json_fact(fact_id(i), f))
+                .collect(),
+        )
+    }
     object([
         ("jgnActs", json_action_facts(&ru.actions)),
         (
             "jgnConcs",
-            Value::Array(
-                ru.conclusions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| json_indexed_fact("c", n, i, f))
-                    .collect(),
-            ),
+            indexed_facts(&ru.conclusions, |i| conc_fact_id(&(*n, ConcIdx(i)))),
         ),
         (
             "jgnPrems",
-            Value::Array(
-                ru.premises
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| json_indexed_fact("p", n, i, f))
-                    .collect(),
-            ),
+            indexed_facts(&ru.premises, |i| prem_fact_id(&(*n, PremIdx(i)))),
         ),
     ])
 }
@@ -355,8 +388,9 @@ fn json_stub_fact(id: String) -> Value {
 }
 
 /// Port of `graphNodeToJSONGraphNode` (JSON.hs).  `jgnMetadata` and
-/// `jgnColor` are omitted when absent (JSON.hs).
-fn json_node(node: &GNode, color_map: &NodeColorMap) -> Value {
+/// `jgnColor` are omitted when absent (JSON.hs).  `sys` is the graph's
+/// backing system (HS `get gSystem graph`), the uncompressed one.
+fn json_node(node: &GNode, sys: &System, color_map: &NodeColorMap) -> Value {
     let nid = node.id.to_string();
     match &node.ty {
         NodeType::System(ru) => {
@@ -385,7 +419,15 @@ fn json_node(node: &GNode, color_map: &NodeColorMap) -> Value {
                 (
                     "jgnMetadata",
                     object([
-                        ("jgnActs", json_action_facts(facts)),
+                        (
+                            "jgnActs",
+                            Value::Array(
+                                facts
+                                    .iter()
+                                    .map(|fa| json_fact(action_fact_id(sys, &node.id, fa), fa))
+                                    .collect(),
+                            ),
+                        ),
                         ("jgnConcs", Value::Array(Vec::new())),
                         ("jgnPrems", Value::Array(Vec::new())),
                     ]),
@@ -402,11 +444,18 @@ fn json_node(node: &GNode, color_map: &NodeColorMap) -> Value {
             // HS ignores the recorded conclusion/premise index and always
             // emits `c0` / `p0` here (the two `MissingNode` branches,
             // JSON.hs, and the `a.d. TODO` comment that says so).
-            let stub =
-                |port: char| Value::Array(vec![json_stub_fact(format!("{}:{}0", nid, port))]);
+            let stub = |id: String| Value::Array(vec![json_stub_fact(id)]);
             let (ty, concs, prems) = match hint {
-                MissingHint::Conc(_) => ("missingNodeConc", stub('c'), Value::Array(Vec::new())),
-                MissingHint::Prem(_) => ("missingNodePrem", Value::Array(Vec::new()), stub('p')),
+                MissingHint::Conc(_) => (
+                    "missingNodeConc",
+                    stub(conc_fact_id(&(node.id, ConcIdx(0)))),
+                    Value::Array(Vec::new()),
+                ),
+                MissingHint::Prem(_) => (
+                    "missingNodePrem",
+                    Value::Array(Vec::new()),
+                    stub(prem_fact_id(&(node.id, PremIdx(0)))),
+                ),
             };
             object([
                 ("jgnId", Value::String(nid)),
@@ -435,14 +484,8 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
         GEdge::System(src, tgt) | GEdge::UnsolvedChain(src, tgt) => object([
             ("jgeColor", color),
             ("jgeRelation", relation),
-            (
-                "jgeSource",
-                Value::String(format!("{}:c{}", src.0, src.1 .0)),
-            ),
-            (
-                "jgeTarget",
-                Value::String(format!("{}:p{}", tgt.0, tgt.1 .0)),
-            ),
+            ("jgeSource", Value::String(conc_fact_id(src))),
+            ("jgeTarget", Value::String(prem_fact_id(tgt))),
         ]),
         GEdge::Less(la) => object([
             ("jgeColor", color),
@@ -454,7 +497,12 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
 }
 
 /// Port of `graphClusterToJSONGraphCluster` (JSON.hs).
-fn json_cluster(cluster: &Cluster, rules: &NodeRuleMap<'_>, color_map: &NodeColorMap) -> Value {
+fn json_cluster(
+    cluster: &Cluster,
+    sys: &System,
+    rules: &NodeRuleMap<'_>,
+    color_map: &NodeColorMap,
+) -> Value {
     object([
         (
             "jgcEdges",
@@ -467,7 +515,7 @@ fn json_cluster(cluster: &Cluster, rules: &NodeRuleMap<'_>, color_map: &NodeColo
                 cluster
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, color_map))
+                    .map(|n| json_node(n, sys, color_map))
                     .collect(),
             ),
         ),
@@ -502,7 +550,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .clusters
                     .iter()
-                    .map(|c| json_cluster(c, &rules, color_map))
+                    .map(|c| json_cluster(c, graph.system, &rules, color_map))
                     .collect(),
             ),
         ),
@@ -526,7 +574,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, color_map))
+                    .map(|n| json_node(n, graph.system, color_map))
                     .collect(),
             ),
         ),
@@ -870,10 +918,10 @@ mod tests {
 
     // A single unsolved action atom reproduces the `simplify.json` fixture:
     // node id / label / metadata layout, `jgnFactTag` "ProtoFact", and the
-    // `prettyLNFact` spacing in `jgnFactShow`.
+    // `prettyLNFact` spacing in `jgnFactShow`.  The fact's id is its goal's
+    // `<node>:a<gsNr>` (upstream #994), here `#i:a0` for the default status.
     #[test]
     fn unsolved_action_atom_matches_simplify_fixture() {
-        use crate::constraint::constraints::Goal;
         use crate::constraint::system::GoalStatus;
         let mut sys = System::default();
         let nid = LVar::new("i", LSort::Node, 0);
@@ -899,6 +947,83 @@ mod tests {
             out,
             include_str!("../../../tests/assets/hsjson_simplify.json")
         );
+    }
+
+    fn proto_fact(name: &str, args: &[&str]) -> LNFact {
+        Fact::new(
+            FactTag::Proto(
+                Multiplicity::Linear,
+                tamarin_term::intern::intern_str(name),
+                args.len(),
+            ),
+            args.iter().map(|a| var(a, LSort::Msg)).collect(),
+        )
+    }
+
+    // `goalGraphTarget`: premise and chain goals name the premise they
+    // solve, an action goal names its own `<node>:a<gsNr>` (two actions at
+    // one timepoint get distinct ids), and the case-split goals name nothing.
+    #[test]
+    fn goal_graph_target_names_the_solved_graph_element() {
+        use crate::constraint::system::GoalStatus;
+        use crate::tools::equation_store::SplitId;
+        let i = LVar::new("i", LSort::Node, 0);
+        let j = LVar::new("j", LSort::Node, 1);
+        let (fa, fb) = (proto_fact("A", &["x"]), proto_fact("B", &["y"]));
+        let status = |nr| GoalStatus {
+            nr,
+            ..GoalStatus::default()
+        };
+        let mut sys = System::default();
+        sys.goals_mut()
+            .push((Goal::Action(i, fa.clone()), status(4)));
+        sys.goals_mut()
+            .push((Goal::Action(i, fb.clone()), status(6)));
+        let cases = [
+            (Goal::Action(i, fa), Some("#i:a4")),
+            (Goal::Action(i, fb), Some("#i:a6")),
+            (
+                Goal::Premise((j, PremIdx(2)), proto_fact("C", &[])),
+                Some("#j.1:p2"),
+            ),
+            (
+                Goal::Chain((i, ConcIdx(0)), (j, PremIdx(1))),
+                Some("#j.1:p1"),
+            ),
+            (Goal::Split(SplitId(3)), None),
+            (
+                Goal::Subterm((var("s", LSort::Msg), var("t", LSort::Msg))),
+                None,
+            ),
+        ];
+        for (goal, want) in cases {
+            assert_eq!(goal_graph_target(&sys, &goal).as_deref(), want, "{goal:?}");
+        }
+    }
+
+    // An unsolved-action node lists each fact under its own goal's id
+    // (`actionFactId`, upstream #994), while rule actions keep "action".
+    #[test]
+    fn unsolved_actions_at_one_node_get_their_goal_ids() {
+        use crate::constraint::system::GoalStatus;
+        let i = LVar::new("i", LSort::Node, 0);
+        let mut sys = System::default();
+        for (name, nr) in [("A", 9), ("B", 2)] {
+            sys.goals_mut().push((
+                Goal::Action(i, proto_fact(name, &["x"])),
+                GoalStatus {
+                    nr,
+                    ..GoalStatus::default()
+                },
+            ));
+        }
+        let out = sequents_to_json_pretty(&GraphOptions::default(), &[("L".to_string(), &sys)]);
+        let ids: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("\"jgnFactId\": \""))
+            .map(|l| l.trim_end_matches("\","))
+            .collect();
+        assert_eq!(ids, ["#i:a9", "#i:a2"], "{out}");
     }
 
     /// The label's bytes on the wire, as rows `(label, jgLabel bytes, the

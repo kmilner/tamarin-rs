@@ -1506,7 +1506,8 @@ fn json_graph_response(body: String) -> Response {
 /// (`/interactive-graph-def`).  This `error` is upstream's DELIBERATE answer
 /// to a theory path the route does not draw, so the port reproduces its page
 /// byte-for-byte. Captured HTTP fixtures verify these coordinates against
-/// the pinned oracle.
+/// the oracle; they are lines of its source, so a patch in `patches/series`
+/// that edits `src/Web/Theory.hs` above them moves them.
 #[derive(Clone, Copy)]
 struct GraphCallSites {
     unhandled: &'static str,
@@ -1515,23 +1516,23 @@ struct GraphCallSites {
 }
 
 const JSON_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1321:31",
-    source_index: "1325:108",
-    case_index: "1325:117",
+    unhandled: "1341:31",
+    source_index: "1345:108",
+    case_index: "1345:117",
 };
 
 /// `imgThyPath`'s clauses — see [`GraphCallSites`].
 const GRAPH_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1419:51",
-    source_index: "1425:38",
-    case_index: "1425:47",
+    unhandled: "1439:51",
+    source_index: "1445:38",
+    case_index: "1445:47",
 };
 
 /// `dotGraphString`'s clauses — see [`GraphCallSites`].
 const INTERACTIVE_DOT_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "2326:51",
-    source_index: "2332:38",
-    case_index: "2332:47",
+    unhandled: "2346:51",
+    source_index: "2352:38",
+    case_index: "2352:47",
 };
 
 /// The `error` `thyPathSystem`'s catch-all clause raises for a theory path that

@@ -306,3 +306,12 @@ GET	/thy/trace/1/overview/help	200	text/html; charset=utf-8	load-stamp	duplicate
 # A source case name too long for the ribbon wraps at the HTML line width.
 SERVE	long_source_name.spthy
 GET	/thy/trace/1/main/cases/raw/1/1	200	application/json; charset=utf-8	bytes	long_source_name.json
+
+# Proof methods name the graph element of their goal (`data-goal`), and the
+# JSON graph numbers each unsolved action by its goal (upstream #994).  After
+# `simplify` the step offers a premise goal and an action goal, and its graph
+# holds two unsolved action atoms.
+SERVE	tamarin-prover/examples/Tutorial.spthy
+GET	/thy/trace/1/main/method/Client_session_key_secrecy/1	200	application/json; charset=utf-8	bytes	graph_goal_simplify.json
+GET	/thy/trace/2/main/proof/Client_session_key_secrecy/_	200	application/json; charset=utf-8	bytes	graph_goal_methods.json
+GET	/thy/trace/2/json/proof/Client_session_key_secrecy/_	200	.json	bytes	graph_goal_graph.json

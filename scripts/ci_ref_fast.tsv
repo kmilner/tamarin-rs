@@ -1,13 +1,13 @@
 # rs_ref_check reference — regenerate with: scripts/rs_ref_check.sh generate --certified-by <gate-results>
 # maude: 3.5.1
-# oracle: 2ac1a1e8b711f55e3fc508de9129cbeb536e081b5029e3300067fdccfa196b89
+# oracle: 6ad2a8874675bb5c9187bff14831c1da915c57b243d0e7ee411db3904c18741c
 # oracle-pin: a75fec7ff13cbfcbb0a67813afb16707e981c06e
-# oracle-patch-series: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# oracle-patch-series: 0d4c08c6b57064dd5c5adc8d4a61e849c73a2d238e59617e25687fc9375a2192
 # execution: 6e74ba20726f8db225806f9c535dad06e21157386621e0cec28925bdbeda1f45
 # certified-gate: DONE_CORPUS_FILE_DIFF
 # certified-scope-sha256: 801223ed2724e676a8631d993bf541177eb997f7331a33a51ed45c6d456dc82a
 # certified-proof-outputs-sha256: f659976e6b88b8328941c016ab42556249583baa1e213ae19cfe1cb18b18500f
-# certified-by: /home/kamilner/tamarin-rs/scripts/results/proof.6vj75Y2H/run.log (verdict=OK)
+# certified-by: scripts/results/proof.a7RJTI6I/run.log (verdict=OK)
 ../../crates/tamarin-theory/tests/fixtures/nat_sort_regression.spthy	50bb0c14ecb57f839ed5373234c6ab741df7f46bc933472c57e04ab003dc1e39	73520d97b5ec41a7ac4ee28fc0c6f66af921a02e8987b33716aa3b4f47dc72e7	365
 Tutorial.spthy	ee3d199704de42032182abd4950d4b21fb579f32ddf18a8f73b932d058066733	b9fab5015c9e53842852b10491a2568e4fbfa8d09471cf375cc93df2ff221b43	250
 accountability/csf21-acc-unbounded/previous/ocsps-msr-untrusted.spthy	8bbc3995c2bdd548ae0a50b812e092699bdd00b10f3c6d42a76b6a84173b15f9	d5cc265681006f55b743c3f062ff8d5019ce144e40412fac81bae84d3781c989	573
