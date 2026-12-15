@@ -777,6 +777,34 @@ impl ProverSession {
         &self.template_ctx
     }
 
+    /// Search never needs recorded derivations for concrete traces. Allocate
+    /// them lazily in the replay session, shared by all proofs in the batch.
+    pub fn for_certificate_replay(&self) -> Self {
+        self.replay_with(crate::constraint::solver::cert::CertSession::new())
+    }
+
+    /// Standalone modules only need the fact that a shape clash occurred.
+    /// The Lean checker derives the contradiction from the current system.
+    pub fn for_lean_replay(&self) -> Self {
+        self.replay_with(crate::constraint::solver::cert::CertSession::for_lean())
+    }
+
+    fn replay_with(&self, cert: Arc<crate::constraint::solver::cert::CertSession>) -> Self {
+        let mut ctx = (*self.template_ctx).clone();
+        ctx.cert = Some(cert);
+        ctx.show_saturation_steps = false;
+        Self {
+            template_ctx: Arc::new(ctx),
+            source_cache: SourceCache::default(),
+            ..self.clone()
+        }
+    }
+
+    /// The certificate-export state of the session, when it exports.
+    pub fn cert_session(&self) -> Option<&crate::constraint::solver::cert::CertSession> {
+        self.template_ctx.cert.as_deref()
+    }
+
     /// Prove selected lemmas and replay stored proofs for the rest. A selected
     /// lemma gets the supplied depth bound. Render each completed tree on its
     /// worker and return the rendered results in declaration order.
@@ -1220,6 +1248,37 @@ fn prove_lemma_in_session_mode(
         return Ok(crate::replay::sorry_node(None, sys, []));
     }
     run_proof_search_at_depth(&ctx, sys, proof_bound, 0)
+}
+
+/// The certificate's proof tree for a complete proof of a lemma (see
+/// `constraint::solver::cert::export_proof`).
+pub fn export_certificate_tree_in_session(
+    session: &ProverSession,
+    lemma_name: &str,
+    proof: &ProofNode,
+) -> Result<
+    crate::constraint::solver::cert::ExportedProof,
+    crate::constraint::solver::cert::ExportError,
+> {
+    let (ctx, sys) = lemma_context_and_system(
+        session,
+        session.lemma_and_prepared(lemma_name)?,
+        &session.template_ctx.maude,
+    )?;
+    let mut exported = crate::constraint::solver::cert::export_proof(&ctx, sys, proof)?;
+    // The header's `restrictions` (of a proof by induction): each restriction
+    // with whether `formula_to_system` keeps it as a lemma of the system
+    // (a safety formula) or conjoins it into the lemma's formula.
+    let mut restrictions = Vec::new();
+    for r in session.theory.restrictions() {
+        let g = guarded_or_error(&r.formula)?;
+        restrictions.push(serde_json::json!({
+            "name": r.name,
+            "safety": crate::guarded::is_safety_formula(&g),
+        }));
+    }
+    exported.set_restrictions(serde_json::Value::Array(restrictions));
+    Ok(exported)
 }
 
 /// Replay an interactive proof skeleton against a freshly constructed lemma

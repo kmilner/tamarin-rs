@@ -78,6 +78,19 @@ pub fn rename_precise_system(sys: &mut System) {
     // `bindings.changed()` covers EVERY field (Phase 1 walks them all), so a
     // false value proves the whole rename is the identity — see the
     // invalidation note at the top of this function.
+    if sys.cert_on() {
+        // The substitution that the step leaves in the equation store, then
+        // the renaming: the end of a proof step in the certificate log.
+        sys.cert_store_subst_applied(true);
+        let mut map: Vec<(LVar, LVar)> = bindings.iter().collect();
+        map.sort();
+        let ev = {
+            let store = sys.eq_store();
+            super::cert::rename_event(&map, |a| store.subst.image_of(a).is_some())
+        };
+        sys.cert_emit(|| ev);
+    }
+
     let any_remap = bindings.changed();
     if any_remap {
         sys.invalidate_max_var_idx_cache();
