@@ -1578,10 +1578,10 @@ fn refine_source_case(
             if let (Some((c, case)), Some(base)) = (cert, cert_base) {
                 log.set_app(c.src, case, base);
             }
+            let ev =
+                crate::constraint::solver::cert::rename_event(&map, |v| eliminated.contains(v));
+            log.push_rename(&map, ev);
         }
-        renamed_case.cert_emit(|| {
-            crate::constraint::solver::cert::rename_event(&map, |v| eliminated.contains(v))
-        });
         // the store under the new names, after the renaming
         renamed_case.cert_sync_disj();
     }

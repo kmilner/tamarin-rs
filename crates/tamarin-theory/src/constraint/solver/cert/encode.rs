@@ -36,19 +36,12 @@ pub(super) fn outside_builtin_in(value: &Value) -> bool {
     }
 }
 
-/// An event as format 7 writes it: without the fields that only the
-/// recorder reads (the listing of `eqSimp`, see [`CertLog::note_listing`],
-/// and `variants` of `node`, see [`ChainStage`] and
-/// [`EventText::rule_without_variants`]).
+/// Remove the recorder's flag once the chain and node metadata have read it.
 pub(super) fn shape(ev: &mut Value) {
-    let Some(m) = ev.as_object_mut() else { return };
-    let keys: &[&str] = match m.get("ev").and_then(Value::as_str) {
-        Some("eqSimp") => &["substs", "removed"],
-        Some("node") => &["variants"],
-        _ => return,
-    };
-    for k in keys {
-        m.remove(*k);
+    if let Some(m) = ev.as_object_mut()
+        && m.get("ev").and_then(Value::as_str) == Some("node")
+    {
+        m.remove("variants");
     }
 }
 

@@ -15,6 +15,7 @@ use crate::constraint::solver::context::ProofContext;
 use crate::constraint::system::System;
 use crate::guarded::{bterm_to_lterm, Guarded};
 use crate::rule::RuleACInst;
+use crate::tools::equation_store::SimpStep;
 use tamarin_term::apply::Apply;
 use tamarin_term::lterm::{blterm_node_id, lterm_node_id};
 use tamarin_utils::fresh::{after_index, FastFreshState};
@@ -683,10 +684,8 @@ impl<'ctx> Reduction<'ctx> {
             self.sys.invalidate_max_var_idx_cache();
             let store =
                 store.simp_traced(maude, &mut self.fresh, |_, _| Ok(false), trace.as_mut())?;
-            if let Some(trace) = trace {
-                for ev in cert_simp_events(&trace) {
-                    self.sys.cert_emit(|| ev);
-                }
+            if let (Some(trace), Some(log)) = (trace, self.sys.cert_log_mut()) {
+                log.push_simp(&trace);
             }
             self.sys.set_eq_store(std::sync::Arc::new(store));
             // eq_store simp can rewrite/drop subst entries → max may lower.
@@ -1484,16 +1483,10 @@ impl<'ctx> Reduction<'ctx> {
         // (EquationStore.hs) calls `simpSingleton` as part of the
         // main loop, so by the time the search sees the goal list, a
         // singleton variant subst is already in `subst`.
-        let do_simp =
-            |store,
-             fresh: &mut FastFreshState,
-             trace: Option<&mut Vec<crate::tools::equation_store::SimpStep>>| {
-                simp_store(store, nf_checker.as_ref(), maude, fresh, trace)
-            };
-        let cert_applied = match cert_applied {
-            Some(trace) => cert_simp_events(&trace),
-            None => Vec::new(),
+        let do_simp = |store, fresh: &mut FastFreshState, trace: Option<&mut Vec<SimpStep>>| {
+            simp_store(store, nf_checker.as_ref(), maude, fresh, trace)
         };
+        let applied = cert_applied.as_deref().unwrap_or_default();
 
         match (split, strategy) {
             (Some(id), SplitStrategy::SplitNow) => {
@@ -1550,17 +1543,14 @@ impl<'ctx> Reduction<'ctx> {
                         if live_arms.iter().any(|(a, _, _)| *a == arm) {
                             continue;
                         }
-                        let simp = cert_arm_events(&arm_traces, arm);
+                        let simp = cert_arm_trace(&arm_traces, arm);
                         let k = arm_unifier.get(arm).copied().flatten();
-                        let ev = c.dead_arm(k, &shared, &simp);
-                        let events = std::iter::once(ev).chain(cert_applied.iter().cloned());
-                        let events = events.chain(simp);
+                        let ev = c.dead_arm(k, &shared, simp);
+                        let log = self.sys.cert_log_mut().expect("recording split arms");
                         if all_dead && arm + 1 == arm_count {
-                            for ev in events {
-                                self.sys.cert_emit(|| ev);
-                            }
+                            log.push_equations(ev, applied, simp);
                         } else {
-                            cert_prune_copy(&self.sys, events, "unifier");
+                            cert_prune_copy(log, ev, applied, simp, "unifier");
                         }
                     }
                     // Each eqs event lists the entire family of unifiers. Serialize
@@ -1571,13 +1561,7 @@ impl<'ctx> Reduction<'ctx> {
                         let k = arm_unifier.get(*arm).copied().flatten();
                         let ev = c.live_arm(k, &shared, store);
                         let mut log = prefix.clone();
-                        log.push(ev);
-                        for event in &cert_applied {
-                            log.push(event.clone());
-                        }
-                        for event in cert_arm_events(&arm_traces, *arm) {
-                            log.push(event);
-                        }
+                        log.push_equations(ev, applied, cert_arm_trace(&arm_traces, *arm));
                         arm_logs.push(log);
                     }
                 }
@@ -1629,35 +1613,28 @@ impl<'ctx> Reduction<'ctx> {
                 self.sys.invalidate_max_var_idx_cache();
                 let mut trace = cert_detail.then(Vec::new);
                 let store = do_simp(store, &mut self.fresh, trace.as_mut())?;
-                let cert_simp = match &trace {
-                    Some(trace) => cert_simp_events(trace),
-                    None => Vec::new(),
-                };
-                if store.is_false() {
-                    // Certificate export: the problem and how the store
-                    // became false, for whoever drops the branch.
-                    if let Some(c) = cert {
-                        let ev = c.into_dead(split, &cert_simp);
-                        self.sys.cert_emit(|| ev);
-                        for ev in cert_applied.into_iter().chain(cert_simp) {
-                            self.sys.cert_emit(|| ev);
-                        }
+                let simp = trace.as_deref().unwrap_or_default();
+                if let (Some(c), Some(log)) = (cert, self.sys.cert_log_mut()) {
+                    if let Some(id) = split
+                        && c.detail
+                    {
+                        log.list_disj(id.0, &c.full);
                     }
-                    self.sys.set_eq_store(std::sync::Arc::new(store));
+                    let ev = if store.is_false() {
+                        c.into_dead(split, simp)
+                    } else {
+                        if let Some(id) = split {
+                            log.note_later(id.0);
+                        }
+                        c.into_chosen(split, &store)
+                    };
+                    log.push_equations(ev, applied, simp);
+                }
+                let dead = store.is_false();
+                self.sys.set_eq_store(std::sync::Arc::new(store));
+                if dead {
                     return Ok(SystemOutcome::Contradictory);
                 }
-                if let Some(c) = cert {
-                    let ev = c.into_chosen(split, &store);
-                    // the choice is left to a split of this disjunction
-                    if let (Some(id), Some(log)) = (split, self.sys.cert_log_mut()) {
-                        log.note_later(id.0);
-                    }
-                    self.sys.cert_emit(|| ev);
-                    for ev in cert_applied.into_iter().chain(cert_simp) {
-                        self.sys.cert_emit(|| ev);
-                    }
-                }
-                self.sys.set_eq_store(std::sync::Arc::new(store));
                 if let Some(id) = split {
                     self.insert_goal(crate::constraint::constraints::Goal::Split(id));
                 }
@@ -1964,19 +1941,16 @@ impl<'ctx> Reduction<'ctx> {
             new_split_ids.push(id);
         }
         // Certificate export: the ids the case's disjunctions get here.
-        if !new_split_ids.is_empty() {
-            self.sys.cert_emit(|| {
-                serde_json::json!({
-                    "ev": "disjImport",
-                    "ids": sys
-                        .eq_store()
-                        .conj
-                        .iter()
-                        .zip(&new_split_ids)
-                        .map(|(d, id)| serde_json::json!([d.split_id.0, id.0]))
-                        .collect::<Vec<_>>(),
-                })
-            });
+        if !new_split_ids.is_empty()
+            && let Some(log) = self.sys.cert_log_mut()
+        {
+            log.import_disj(
+                sys.eq_store()
+                    .conj
+                    .iter()
+                    .zip(&new_split_ids)
+                    .map(|(d, id)| (d.split_id.0, id.0)),
+            );
         }
         // 10. conjoinSubtermStores — HS-faithful (SubtermStore.hs).
         // Mirrors HS `modM sSubtermStore (conjoinSubtermStores (get sSubtermStore sys))`
@@ -2494,7 +2468,7 @@ fn simp_store(
     checker: Option<&crate::constraint::solver::contradictions::SubstNfChecker>,
     maude: &tamarin_term::maude_proc::MaudeHandle,
     fresh: &mut FastFreshState,
-    trace: Option<&mut Vec<crate::tools::equation_store::SimpStep>>,
+    trace: Option<&mut Vec<SimpStep>>,
 ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError> {
     Ok(match checker {
         Some(checker) => {
@@ -2505,12 +2479,10 @@ fn simp_store(
 }
 
 /// The simplification steps of one arm of a split, for the certificate.
-type ArmTraces = Option<Vec<Vec<crate::tools::equation_store::SimpStep>>>;
+type ArmTraces = Option<Vec<Vec<SimpStep>>>;
 
-fn cert_arm_events(traces: &ArmTraces, arm: usize) -> Vec<serde_json::Value> {
-    traces
-        .as_ref()
-        .map_or_else(Vec::new, |arms| cert_simp_events(&arms[arm]))
+fn cert_arm_trace(traces: &ArmTraces, arm: usize) -> &[SimpStep] {
+    traces.as_ref().map_or(&[], |arms| &arms[arm])
 }
 
 /// Simplify each arm of an equation-store split. The arms fork DisjT below
@@ -2522,7 +2494,7 @@ fn simp_split_arms(
     simp: impl Fn(
         crate::tools::equation_store::EquationStore,
         &mut FastFreshState,
-        Option<&mut Vec<crate::tools::equation_store::SimpStep>>,
+        Option<&mut Vec<SimpStep>>,
     ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError>,
 ) -> Result<
     (
@@ -2550,102 +2522,39 @@ fn simp_split_arms(
     Ok((live, traces))
 }
 
-/// Certificate export: the `eqSimp` events of the steps of a store
-/// simplification.  (A substitution dropped by the contradiction check is
-/// named with its `why` only: which term it takes out of normal form is for
-/// the consumer to find, if it needs to.)
-fn cert_simp_events(trace: &[crate::tools::equation_store::SimpStep]) -> Vec<serde_json::Value> {
-    let mut out = Vec::with_capacity(trace.len());
-    for step in trace {
-        let mut dropped = Vec::with_capacity(step.dropped.len());
-        for d in &step.dropped {
-            let item = serde_json::json!({"k": d.k, "why": d.why});
-            dropped.push(item);
-        }
-        use serde_json::Value;
-        let mut ev = super::cert::object([
-            ("ev", "eqSimp".into()),
-            ("id", step.id.0.into()),
-            ("rule", step.rule.into()),
-            (
-                "factor",
-                step.factor.as_ref().map(super::cert::subst).into(),
-            ),
-            ("dropped", Value::Array(dropped)),
-            ("from", serde_json::json!(step.from)),
-            (
-                "substs",
-                Value::Array(super::cert::disjunction(&step.substs)),
-            ),
-            (
-                "new",
-                Value::Array(step.new.iter().map(super::cert::var).collect()),
-            ),
-        ]);
-        if !step.removed {
-            let mut kept = step.from.clone();
-            kept.sort_unstable();
-            kept.dedup();
-            ev["kept"] = serde_json::json!(kept);
-        }
-        if step.removed {
-            ev["removed"] = true.into();
-        }
-        out.push(ev);
-    }
-    out
-}
-
-/// Certificate export: an alternative that a step refutes while others
-/// live, recorded as a branch of its own: `sys`'s log with `events`, pruned
-/// for `why`.
+/// Record a refuted arm without extending the surviving branch's log.
 fn cert_prune_copy(
-    sys: &crate::constraint::system::System,
-    events: impl IntoIterator<Item = serde_json::Value>,
+    prefix: &super::cert::CertLog,
+    event: serde_json::Value,
+    applied: &[SimpStep],
+    simp: &[SimpStep],
     why: &str,
 ) {
-    if let Some(log) = sys.cert_log() {
-        let mut log = log.clone();
-        for ev in events {
-            log.push(ev);
-        }
-        log.prune(why);
-    }
+    let mut log = prefix.clone();
+    log.push_equations(event, applied, simp);
+    log.prune(why);
 }
 
-/// Certificate export: why a store became false, read off the `eqSimp`
-/// events of its simplification and written into the event `ev` that
-/// records the dead branch: `reason` and the disjunction `disj` that became
-/// empty.
-fn cert_dead_reason(ev: &mut serde_json::Value, simp: &[serde_json::Value]) {
-    // the step that left a disjunction empty
-    let emptied = simp.iter().rev().find(|e| {
-        e["rule"] != "emptyDisj"
-            && e["removed"] != true
-            && e["substs"].as_array().is_some_and(|s| s.is_empty())
-    });
-    let Some(emptied) = emptied else {
-        match simp.iter().find(|e| e["rule"] == "emptyDisj") {
-            Some(e) => {
-                ev["reason"] = "emptyDisj".into();
-                ev["disj"] = e["id"].clone();
-            }
-            // the unification itself left nothing
-            None => ev["reason"] = "noUnifier".into(),
+/// The last step that emptied a disjunction explains the dead branch.
+fn cert_dead_reason(ev: &mut serde_json::Value, simp: &[SimpStep]) {
+    let emptied = simp
+        .iter()
+        .rev()
+        .find(|s| s.rule != "emptyDisj" && !s.removed && s.substs.is_empty());
+    let reason = if let Some(step) = emptied {
+        ev["disj"] = step.id.0.into();
+        if step.dropped.iter().any(|d| d.why == "nonNormal") {
+            "nonNormal"
+        } else {
+            step.dropped.last().map_or("emptyDisj", |d| d.why)
         }
-        return;
+    } else if let Some(step) = simp.iter().find(|s| s.rule == "emptyDisj") {
+        ev["disj"] = step.id.0.into();
+        "emptyDisj"
+    } else {
+        "noUnifier"
     };
-    ev["disj"] = emptied["id"].clone();
-    let dropped = emptied["dropped"].as_array().map_or(&[][..], |d| d);
-    match dropped.iter().rev().find(|d| d["why"] == "nonNormal") {
-        Some(_) => ev["reason"] = "nonNormal".into(),
-        None => {
-            ev["reason"] = match dropped.last() {
-                Some(d) => d["why"].clone(),
-                None => "emptyDisj".into(),
-            }
-        }
-    }
+    ev["reason"] = reason.into();
 }
 
 /// Certificate export: the equations of a unification step, and the
@@ -2806,7 +2715,7 @@ impl CertEqs {
         &self,
         k: Option<usize>,
         shared: &[(&'static str, serde_json::Value)],
-        simp: &[serde_json::Value],
+        simp: &[SimpStep],
     ) -> serde_json::Value {
         let mut ev = self.arm(k, shared);
         ev["dead"] = true.into();
@@ -2836,7 +2745,7 @@ impl CertEqs {
     fn into_dead(
         self,
         split: Option<crate::tools::equation_store::SplitId>,
-        simp: &[serde_json::Value],
+        simp: &[SimpStep],
     ) -> serde_json::Value {
         let (detail, settled) = (self.detail, !self.full.is_empty());
         let mut ev = Self::event_of(self.eqs, self.posed, self.free, self.unifiers);
@@ -4179,9 +4088,7 @@ impl<'ctx> Reduction<'ctx> {
             crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
         });
         let simplify_picked =
-            |store,
-             fresh: &mut FastFreshState,
-             trace: Option<&mut Vec<crate::tools::equation_store::SimpStep>>| {
+            |store, fresh: &mut FastFreshState, trace: Option<&mut Vec<SimpStep>>| {
                 simp_store(store, nf_checker.as_ref(), maude, fresh, trace)
             };
         if cases.len() == 1 {
@@ -4192,27 +4099,18 @@ impl<'ctx> Reduction<'ctx> {
                 &mut self.fresh,
                 trace.as_mut(),
             )?;
-            let cert_simp = match &trace {
-                Some(trace) => cert_simp_events(trace),
-                None => Vec::new(),
-            };
+            let simp = trace.as_deref().unwrap_or_default();
+            if let (Some(c), Some(log)) = (&cert, self.sys.cert_log_mut()) {
+                log.push(if store.is_false() {
+                    c.dead(0, simp)
+                } else {
+                    c.live(0, &store)
+                });
+                log.push_simp(simp);
+            }
             if store.is_false() {
-                if let Some(c) = &cert {
-                    let ev = c.dead(0, &cert_simp);
-                    self.sys.cert_emit(|| ev);
-                    for ev in cert_simp {
-                        self.sys.cert_emit(|| ev);
-                    }
-                }
                 self.mark_contradictory();
                 return Ok(GoalCases::Contradictory);
-            }
-            if let Some(c) = &cert {
-                let ev = c.live(0, &store);
-                self.sys.cert_emit(|| ev);
-                for ev in cert_simp {
-                    self.sys.cert_emit(|| ev);
-                }
             }
             self.sys.set_eq_store(std::sync::Arc::new(store));
             return Ok(GoalCases::LinearNamed("split".to_string()));
@@ -4223,9 +4121,15 @@ impl<'ctx> Reduction<'ctx> {
         let (live, traces) = simp_split_arms(&self.fresh, cases, cert_detail, simplify_picked)?;
         if let Some(c) = &cert {
             for arm in (0..arm_count).filter(|arm| !live.iter().any(|(a, _, _)| a == arm)) {
-                let simp = cert_arm_events(&traces, arm);
-                let ev = c.dead(arm, &simp);
-                cert_prune_copy(&self.sys, std::iter::once(ev).chain(simp), "split");
+                let simp = cert_arm_trace(&traces, arm);
+                let ev = c.dead(arm, simp);
+                cert_prune_copy(
+                    self.sys.cert_log().expect("recording split"),
+                    ev,
+                    &[],
+                    simp,
+                    "split",
+                );
             }
         }
         let mut out = Vec::with_capacity(live.len());
@@ -4233,11 +4137,9 @@ impl<'ctx> Reduction<'ctx> {
             let mut sys = self.sys.clone();
             sys.invalidate_max_var_idx_cache();
             if let Some(c) = &cert {
-                let ev = c.live(arm, &store);
-                sys.cert_emit(|| ev);
-                for ev in cert_arm_events(&traces, arm) {
-                    sys.cert_emit(|| ev);
-                }
+                let log = sys.cert_log_mut().expect("recording split");
+                log.push(c.live(arm, &store));
+                log.push_simp(cert_arm_trace(&traces, arm));
             }
             sys.set_eq_store(std::sync::Arc::new(store));
             out.push(GoalBranch {
@@ -4291,7 +4193,7 @@ impl CertSplit {
 
     /// The event of `arm`, which the store's simplification refuted by the
     /// events `simp`.
-    fn dead(&self, arm: usize, simp: &[serde_json::Value]) -> serde_json::Value {
+    fn dead(&self, arm: usize, simp: &[SimpStep]) -> serde_json::Value {
         let mut ev = self.event(arm);
         ev["dead"] = true.into();
         if self.detail {
@@ -4414,7 +4316,11 @@ fn cert_node_event(
         let mut v = v.to_vec();
         v.sort();
         v.dedup();
-        (sys.eq_store().next_split.0, v)
+        let id = sys.eq_store().next_split.0;
+        if let Some(log) = sys.cert_log_mut() {
+            log.list_disj(id, &v);
+        }
+        (id, v)
     });
     sys.cert_emit(|| {
         use serde_json::Value;

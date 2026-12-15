@@ -88,7 +88,9 @@ pub fn rename_precise_system(sys: &mut System) {
             let store = sys.eq_store();
             super::cert::rename_event(&map, |a| store.subst.image_of(a).is_some())
         };
-        sys.cert_emit(|| ev);
+        if let Some(log) = sys.cert_log_mut() {
+            log.push_rename(&map, ev);
+        }
     }
 
     let any_remap = bindings.changed();

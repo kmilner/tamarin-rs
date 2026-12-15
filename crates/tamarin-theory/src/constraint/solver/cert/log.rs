@@ -1,6 +1,8 @@
 //! The certificate log of a system and the sink its events go to.
 
 use super::*;
+use crate::tools::equation_store::{EqDisj, SimpStep};
+use tamarin_term::subst_vfresh::LNSubstVFresh;
 
 /// Where dropped branches are recorded.
 #[derive(Debug, Default)]
@@ -170,9 +172,7 @@ pub(crate) struct CertLog {
     dead: bool,
     /// The pending disjunctions of the equation store as last recorded
     /// (`eqDisj`); none recorded means none pending.
-    disj: Arc<Vec<Arc<DisjSnap>>>,
-    /// The disjunctions that `disj` lists, as the store has them.
-    cached_conj: Arc<Vec<crate::tools::equation_store::EqDisj>>,
+    disj: Arc<Vec<(i64, Arc<Listing>)>>,
     /// The substitution of the last `subst` event.
     subst: Option<Arc<crate::tools::equation_store::LNSubst>>,
     /// The domain of the substitution as the `subst` events of this log
@@ -206,86 +206,46 @@ pub(crate) struct CertLog {
     imports: Arc<BTreeMap<i64, Arc<Listing>>>,
 }
 
-/// An alternative of a disjunction as its bindings (the key and the term,
-/// as JSON text), sorted.
-type Alt = Vec<(String, String)>;
+/// A listing preserves alternative order. Bindings within an alternative
+/// are sorted by key, including after a renaming of the domain. Range
+/// variables are local to the alternative and keep their names.
+#[derive(Debug, PartialEq, Eq)]
+struct Listing(Vec<Vec<(LVar, LNTerm)>>);
 
-/// The alternatives of a disjunction in the order of a listing.
-type Listing = Vec<Alt>;
-
-/// The alternative that the JSON substitution `s` writes.
-fn alt_of(s: &Value) -> Option<Alt> {
-    let mut alt = s
-        .as_array()?
-        .iter()
-        .map(|b| Some((encode(b.get("v")?), encode(b.get("t")?))))
-        .collect::<Option<Alt>>()?;
-    alt.sort();
-    Some(alt)
-}
-
-/// A pending disjunction of the equation store as `eqDisj` lists it: its id,
-/// the bindings of each alternative (the variable and the term, as JSON
-/// text) in the store's order, and its [`Listing`].
-#[derive(Debug, PartialEq)]
-pub(super) struct DisjSnap {
-    id: i64,
-    bindings: Vec<Vec<(String, String)>>,
-    listing: Arc<Listing>,
-}
-
-impl DisjSnap {
-    pub(super) fn new(id: i64, bindings: Vec<Vec<(String, String)>>) -> Self {
-        let listing = bindings
-            .iter()
-            .map(|alt| {
-                let mut alt = alt.clone();
-                alt.sort();
-                alt
-            })
-            .collect();
-        DisjSnap {
-            id,
-            bindings,
-            listing: Arc::new(listing),
-        }
+impl Listing {
+    fn new(substs: &[LNSubstVFresh]) -> Arc<Self> {
+        Arc::new(Self(substs.iter().map(LNSubstVFresh::to_list).collect()))
     }
 
-    /// The pending disjunction `d` of the equation store.
-    fn of(d: &crate::tools::equation_store::EqDisj) -> Self {
-        let bindings = d
-            .substs
-            .iter()
-            .map(|s| {
-                s.iter()
-                    .map(|(v, t)| (encode(&var(v)), encode(&term(t))))
-                    .collect()
-            })
-            .collect();
-        Self::new(d.split_id.0, bindings)
-    }
-}
-
-/// The listing that the JSON list of substitutions `l` writes.
-fn listing_of(l: &Value) -> Option<Listing> {
-    l.as_array()?.iter().map(alt_of).collect()
-}
-
-/// `listing` with the keys of its alternatives renamed by `map` (variable
-/// JSON texts): the solver renames the domain of an alternative and keeps
-/// its range (local variables) as it is.
-fn rename_listing(listing: &Listing, map: &FastMap<String, String>) -> Listing {
-    listing
-        .iter()
-        .map(|alt| {
-            let mut alt: Alt = alt
+    fn matches(&self, substs: &[LNSubstVFresh]) -> bool {
+        self.0.len() == substs.len()
+            && self
+                .0
                 .iter()
-                .map(|(v, t)| (map.get(v).cloned().unwrap_or_else(|| v.clone()), t.clone()))
-                .collect();
+                .zip(substs)
+                .all(|(alt, s)| alt.iter().map(|(v, t)| (v, t)).eq(s.iter()))
+    }
+
+    fn renamed(self: &Arc<Self>, map: &FastMap<LVar, LVar>) -> Arc<Self> {
+        if !self
+            .0
+            .iter()
+            .flatten()
+            .any(|(v, _)| map.get(v).is_some_and(|w| w != v))
+        {
+            return self.clone();
+        }
+        let mut alts = self.0.clone();
+        for alt in &mut alts {
+            for (v, _) in &mut *alt {
+                if let Some(w) = map.get(v) {
+                    *v = *w;
+                }
+            }
             alt.sort();
-            alt
-        })
-        .collect()
+        }
+        Arc::new(Self(alts))
+    }
 }
 
 impl CertLog {
@@ -297,7 +257,6 @@ impl CertLog {
             other: None,
             dead: false,
             disj: Arc::default(),
-            cached_conj: Default::default(),
             subst: None,
             subst_dom: Arc::default(),
             outside: false,
@@ -311,77 +270,36 @@ impl CertLog {
         }
     }
 
-    /// Keep the listings of disjunctions that the event `ev` gives (`eqSimp`,
-    /// `node` with `variantsId`, `eqs` with `later`, `disjImport`), and
-    /// rename them by a `rename`.  `eqDisj` is kept by [`sync_disj`].
-    fn note_listing(&mut self, ev: &Value) {
-        match ev.get("ev").and_then(Value::as_str) {
-            Some("eqSimp") => {
-                let Some(id) = ev.get("id").and_then(Value::as_i64) else {
-                    return;
-                };
-                let listing = match ev.get("removed") {
-                    Some(Value::Bool(true)) => None,
-                    _ => ev.get("substs").and_then(listing_of),
-                };
-                let listed = Arc::make_mut(&mut self.listed);
-                match listing {
-                    Some(l) => listed.insert(id, Arc::new(l)),
-                    None => listed.remove(&id),
-                };
+    /// Remember the solver's alternatives directly. Only their positions
+    /// in the preceding listing are needed when writing `eqDisj`.
+    pub fn list_disj(&mut self, id: i64, substs: &[LNSubstVFresh]) {
+        Arc::make_mut(&mut self.listed).insert(id, Listing::new(substs));
+    }
+
+    pub fn push_rename(&mut self, map: &[(LVar, LVar)], event: Value) {
+        if !self.listed.is_empty() && !map.is_empty() {
+            let rename = map.iter().copied().collect();
+            for l in Arc::make_mut(&mut self.listed).values_mut() {
+                *l = l.renamed(&rename);
             }
-            Some("node") => {
-                if let (Some(id), Some(l)) = (
-                    ev.get("variantsId").and_then(Value::as_i64),
-                    ev.get("variantSubsts").and_then(listing_of),
-                ) {
-                    Arc::make_mut(&mut self.listed).insert(id, Arc::new(l));
-                }
-            }
-            Some("eqs") => {
-                if let (Some(id), Some(l)) = (
-                    ev.get("later").and_then(Value::as_i64),
-                    ev.get("unifiers").and_then(listing_of),
-                ) {
-                    Arc::make_mut(&mut self.listed).insert(id, Arc::new(l));
-                }
-            }
-            Some("disjImport") => {
-                let imports = std::mem::take(&mut self.imports);
-                for pair in ev
-                    .get("ids")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let (Some(case_id), Some(id)) = (
-                        pair.get(0).and_then(Value::as_i64),
-                        pair.get(1).and_then(Value::as_i64),
-                    ) else {
-                        continue;
-                    };
-                    if let Some(l) = imports.get(&case_id) {
-                        Arc::make_mut(&mut self.listed).insert(id, l.clone());
-                    }
-                }
-            }
-            Some("rename") if !self.listed.is_empty() => {
-                let map: FastMap<String, String> = ev
-                    .get("map")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| Some((p.get(0)?.to_string(), p.get(1)?.to_string())))
-                    .collect();
-                if map.is_empty() {
-                    return;
-                }
-                for l in Arc::make_mut(&mut self.listed).values_mut() {
-                    *l = Arc::new(rename_listing(l, &map));
-                }
-            }
-            _ => {}
         }
+        self.push(event);
+    }
+
+    pub fn import_disj(&mut self, ids: impl Iterator<Item = (i64, i64)>) {
+        let imports = std::mem::take(&mut self.imports);
+        let ids = ids
+            .map(|(old, new)| {
+                if let Some(l) = imports.get(&old) {
+                    Arc::make_mut(&mut self.listed).insert(new, l.clone());
+                }
+                json!([old, new])
+            })
+            .collect();
+        self.push(object([
+            ("ev", "disjImport".into()),
+            ("ids", Value::Array(ids)),
+        ]));
     }
 
     /// The source case whose log is `case` is applied to this system under
@@ -392,14 +310,11 @@ impl CertLog {
             self.imports = case.listed.clone();
             return;
         }
-        let map: FastMap<String, String> = inst
-            .iter()
-            .map(|(a, b)| (var(a).to_string(), var(b).to_string()))
-            .collect();
+        let map = inst.iter().copied().collect();
         self.imports = Arc::new(
             case.listed
                 .iter()
-                .map(|(id, l)| (*id, Arc::new(rename_listing(l, &map))))
+                .map(|(id, l)| (*id, l.renamed(&map)))
                 .collect(),
         );
     }
@@ -514,7 +429,6 @@ impl CertLog {
         if let Some((stage, prefix)) = self.chain.take() {
             self.chain = stage.advance(ev).map(|next| (next, prefix));
         }
-        self.note_listing(ev);
         shape(ev);
     }
 
@@ -551,67 +465,98 @@ impl CertLog {
         self.app = None;
     }
 
-    /// Unchanged disjunctions share their substitutions across copies of
-    /// the store. Compare them before listing them, and list again only
-    /// those that changed.
-    pub fn sync_store(&mut self, store: &crate::tools::equation_store::EquationStore) {
-        if self.cached_conj.as_ref() == &store.conj {
-            return;
-        }
-        let snaps = store
-            .conj
-            .iter()
-            .map(|d| {
-                self.cached_conj
-                    .iter()
-                    .zip(self.disj.iter())
-                    .find(|(c, _)| c.split_id == d.split_id)
-                    .filter(|(c, _)| *c == d)
-                    .map_or_else(|| Arc::new(DisjSnap::of(d)), |(_, snap)| snap.clone())
-            })
-            .collect();
-        self.cached_conj = Arc::new(store.conj.clone());
-        self.sync_disj(snaps);
+    /// The unification event precedes both the effect of applying its
+    /// substitution and the simplification of the chosen arm.
+    pub fn push_equations(&mut self, event: Value, applied: &[SimpStep], simp: &[SimpStep]) {
+        self.push(event);
+        self.push_simp(applied);
+        self.push_simp(simp);
     }
 
-    /// Record the pending disjunctions of the equation store (`conj`) if
-    /// they are not the ones recorded last.
-    /// An entry of a disjunction listed before gets `from`: for each
-    /// alternative, its index in the last listing of the disjunction (`null`
-    /// if it has none there, which the solver rules out).
-    pub(super) fn sync_disj(&mut self, conj: Vec<Arc<DisjSnap>>) {
+    /// Each step contributes a record. Only the last listing of each
+    /// disjunction can be referenced by the next store snapshot.
+    pub fn push_simp(&mut self, steps: &[SimpStep]) {
+        let mut seen = tamarin_utils::FastSet::default();
+        for step in steps.iter().rev() {
+            if !seen.insert(step.id.0) {
+                continue;
+            }
+            if step.removed {
+                Arc::make_mut(&mut self.listed).remove(&step.id.0);
+            } else {
+                self.list_disj(step.id.0, &step.substs);
+            }
+        }
+        for step in steps {
+            let dropped = step
+                .dropped
+                .iter()
+                .map(|d| json!({"k":d.k, "why":d.why}))
+                .collect();
+            let mut ev = object([
+                ("ev", "eqSimp".into()),
+                ("id", step.id.0.into()),
+                ("rule", step.rule.into()),
+                ("factor", step.factor.as_ref().map(subst).into()),
+                ("dropped", Value::Array(dropped)),
+                ("from", json!(step.from)),
+                ("new", Value::Array(step.new.iter().map(var).collect())),
+            ]);
+            if !step.removed {
+                let mut kept = step.from.clone();
+                kept.sort_unstable();
+                kept.dedup();
+                ev["kept"] = json!(kept);
+            }
+            self.push(ev);
+        }
+    }
+
+    pub fn sync_store(&mut self, store: &crate::tools::equation_store::EquationStore) {
+        self.sync_disj(&store.conj);
+    }
+
+    /// `from` gives the first previous position of each alternative. Compare
+    /// with the last snapshot before consulting any intervening listings.
+    pub(super) fn sync_disj(&mut self, conj: &[EqDisj]) {
         if conj.len() == self.disj.len()
             && conj
                 .iter()
                 .zip(self.disj.iter())
-                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+                .all(|(d, (id, l))| *id == d.split_id.0 && l.matches(&d.substs))
         {
-            self.disj = Arc::new(conj);
             return;
         }
+        let mut snapshot = Vec::with_capacity(conj.len());
         let mut listed = BTreeMap::new();
         let entries = conj
             .iter()
             .map(|d| {
+                let id = d.split_id.0;
                 let mut entry = serde_json::Map::new();
-                entry.insert("id".to_owned(), d.id.into());
-                if let Some(before) = self.listed.get(&d.id) {
-                    // the first place of each alternative
+                entry.insert("id".to_owned(), id.into());
+                let before = self.listed.get(&id);
+                let current = before
+                    .filter(|l| l.matches(&d.substs))
+                    .cloned()
+                    .unwrap_or_else(|| Listing::new(&d.substs));
+                if let Some(before) = before {
                     let mut at = FastMap::default();
-                    for (i, alt) in before.iter().enumerate() {
+                    for (i, alt) in before.0.iter().enumerate() {
                         at.entry(alt).or_insert(i);
                     }
-                    let from = d
-                        .listing
+                    let from = current
+                        .0
                         .iter()
                         .map(|alt| Value::from(at.get(alt).copied()));
                     entry.insert("from".to_owned(), from.collect());
                 }
-                listed.insert(d.id, d.listing.clone());
+                snapshot.push((id, current.clone()));
+                listed.insert(id, current);
                 Value::Object(entry)
             })
             .collect();
-        self.disj = Arc::new(conj);
+        self.disj = Arc::new(snapshot);
         // the snapshot lists every pending disjunction
         self.listed = Arc::new(listed);
         self.push(object([

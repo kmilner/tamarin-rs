@@ -144,7 +144,15 @@ fn eq_disj_from_follows_the_last_listing() {
     let x = LVar::new("x", LSort::Msg, 1);
     let y = LVar::new("y", LSort::Msg, 1);
     let x2 = LVar::new("x", LSort::Msg, 9);
-    let alt = |v: &LVar, c: &str| json!([{"v": var(v), "t": {"c": c, "t": "pub"}}]);
+    use crate::tools::equation_store::{EqDisj, SplitId};
+    use tamarin_term::subst_vfresh::LNSubstVFresh;
+    let alt = |v, c: &str| {
+        LNSubstVFresh::from_list([(v, Term::Lit(Lit::Con(Name::new(NameTag::Pub, c))))])
+    };
+    let disj = |id, substs| EqDisj {
+        split_id: SplitId(id),
+        substs,
+    };
     let last_from = |log: &CertLog| -> Vec<Value> {
         let ev = event_value(log.events().iter().last().unwrap());
         assert_eq!(ev["ev"], "eqDisj");
@@ -155,48 +163,48 @@ fn eq_disj_from_follows_the_last_listing() {
             .map(|c| c.get("from").cloned().unwrap_or(Value::Null))
             .collect()
     };
-    // the disjunctions `conj`, each `{"id", "substs"}`
-    let snaps = |conj: Value| -> Vec<Arc<DisjSnap>> {
-        let text = |v: &Value| encode(v);
-        conj.as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                let bindings = d["substs"].as_array().unwrap().iter().map(|s| {
-                    s.as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|b| (text(&b["v"]), text(&b["t"])))
-                        .collect()
-                });
-                Arc::new(DisjSnap::new(d["id"].as_i64().unwrap(), bindings.collect()))
-            })
-            .collect()
-    };
     let mut log = CertLog::new(None);
-    log.sync_disj(snaps(
-        json!([{"id": 0, "substs": [alt(&x, "a"), alt(&y, "b")]}]),
-    ));
+    log.sync_disj(&[disj(0, vec![alt(x, "a"), alt(y, "b")])]);
     assert_eq!(last_from(&log), vec![Value::Null]);
-    // y < x2 after x -> x2: the store re-sorts the set
-    log.push(rename_event(&[(x, x2)], |_| false));
-    log.sync_disj(snaps(
-        json!([{"id": 0, "substs": [alt(&y, "b"), alt(&x2, "a")]}]),
-    ));
+    let map = [(x, x2)];
+    log.push_rename(&map, rename_event(&map, |_| false));
+    log.sync_disj(&[disj(0, vec![alt(y, "b"), alt(x2, "a")])]);
     assert_eq!(last_from(&log), vec![json!([1, 0])]);
-    // an eqSimp listing in between
-    log.push(json!({"ev": "eqSimp", "id": 0, "rule": "minimize", "substs": [alt(&x2, "a")]}));
-    log.sync_disj(snaps(json!([{"id": 0, "substs": [alt(&x2, "a")]}])));
+    let step = crate::tools::equation_store::SimpStep {
+        id: SplitId(0),
+        rule: "minimize",
+        substs: vec![alt(x2, "a")],
+        from: vec![1],
+        removed: false,
+        factor: None,
+        applied: None,
+        free: None,
+        dropped: vec![],
+        new: vec![],
+        locals: vec![],
+    };
+    log.push_simp(&[
+        crate::tools::equation_store::SimpStep {
+            substs: vec![alt(y, "b")],
+            from: vec![0],
+            ..step.clone()
+        },
+        step,
+    ]);
+    assert_eq!(
+        event_value(log.events().iter().last().unwrap()),
+        json!({"ev":"eqSimp","id":0,"rule":"minimize","factor":null,"dropped":[],"from":[1],"kept":[1],"new":[]})
+    );
+    log.sync_disj(&[disj(0, vec![alt(x2, "a")])]);
     assert_eq!(last_from(&log), vec![json!([0])]);
-    // a case's disjunction 3 comes in as 5 under inst x -> y
     let mut case = CertLog::new(None);
-    case.sync_disj(snaps(
-        json!([{"id": 3, "substs": [alt(&x, "c"), alt(&x, "d")]}]),
-    ));
+    case.sync_disj(&[disj(3, vec![alt(x, "c"), alt(x, "d")])]);
     log.stage_import(&case, &[(x, y)]);
-    log.push(json!({"ev": "disjImport", "ids": [[3, 5]]}));
-    log.sync_disj(snaps(json!([{"id": 0, "substs": [alt(&x2, "a")]},
-                               {"id": 5, "substs": [alt(&y, "c"), alt(&y, "d")]}])));
+    log.import_disj([(3, 5)].into_iter());
+    log.sync_disj(&[
+        disj(0, vec![alt(x2, "a")]),
+        disj(5, vec![alt(y, "c"), alt(y, "d")]),
+    ]);
     assert_eq!(last_from(&log), vec![json!([0]), json!([0, 1])]);
 }
 
