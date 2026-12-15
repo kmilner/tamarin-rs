@@ -19,16 +19,16 @@ lemma secret: "All m #i. Secret(m) @ i ==> not (Ex #j. K(m) @ j)"
 end
 #end_spthy
 
-#tamarin_dylean «Decrypt».deep as «Decrypt».Replay
+#tamarin_dylean «Decrypt».deep as TamarinReplay.«Decrypt»
 
-namespace «Decrypt».Replay
+namespace TamarinReplay.«Decrypt»
 
 #tamarin_model_correspondence
 theorem theoryData_eq : theoryData = _root_.«Decrypt».deep := rfl
 
-end «Decrypt».Replay
+end TamarinReplay.«Decrypt»
 
-namespace «Decrypt».Replay.«secret»
+namespace TamarinReplay.«Decrypt».«secret»
 open DY Tamarin
 
 def s0 : ExecTrace := Trace.empty
@@ -50,10 +50,10 @@ theorem linear : Linear TamarinDyLean.DFact s2 := linear_of_nodup s2 (by native_
 theorem restrictions_hold : theoryData.restrictionsHold s2 := TamarinDyLean.Replay.restrictions _ _ (by native_decide)
 theorem refutation : ¬ _root_.«Decrypt».«secret» := fun h => TamarinDyLean.ev_false (actionAt_iff s2) (by native_decide) (((semantics_iff _root_.«Decrypt».«secret».deep (by repeat (first | exact List.Mem.head _ | apply List.Mem.tail)) (by decide +kernel)).1 h) s2 reachable linear restrictions_hold)
 
-end «Decrypt».Replay.«secret»
+end TamarinReplay.«Decrypt».«secret»
 
 theorem «Decrypt».«secret».attack :
     ¬ Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Decrypt».deep _root_.«Decrypt».«secret».deep :=
-  «Decrypt».Replay.«secret».refutation
+  TamarinReplay.«Decrypt».«secret».refutation
 
 #print axioms «Decrypt».«secret».attack

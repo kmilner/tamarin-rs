@@ -53,7 +53,7 @@ theorem variantChecks : (checkVariants T 100 500 fams).isSome = true ∧ DH.fact
 theorem V_some : (checkVariants T 100 500 fams).isSome = true := variantChecks.1
 theorem facOk : DH.factorRestricted V = true := variantChecks.2
 
-theorem V_eq : checkVariants T 100 500 fams = some V := by
+theorem V_eq : checkVariants T 100 500 fams = .some V := by
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp V_some
   simp [V, hv]
 
@@ -83,7 +83,7 @@ open «DHExp».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«DHExp».«exponent_secret».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 
@@ -97,7 +97,7 @@ open «DHExp».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«DHExp».«gen_unique».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 

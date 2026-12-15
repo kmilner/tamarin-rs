@@ -52,7 +52,7 @@ open «Never».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«Never».«unique».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 
@@ -66,7 +66,7 @@ open «Never».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.Tamarin.Cert.universalNegation _root_.«Never».«twice».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 
@@ -100,14 +100,14 @@ theorem checks1 : batch1 = true := (Bool.and_eq_true_iff.1 checks0).2
 
 end «Never».Certified
 
-#tamarin_dylean «Never».deep as «Never».Replay
+#tamarin_dylean «Never».deep as TamarinReplay.«Never»
 
-namespace «Never».Replay
+namespace TamarinReplay.«Never»
 
 #tamarin_model_correspondence
 theorem theoryData_eq : theoryData = _root_.«Never».deep := rfl
 
-end «Never».Replay
+end TamarinReplay.«Never»
 
 namespace «Never».Certified.«unique»
 open Tamarin.Semantics Tamarin.Cert Tamarin.Cert.Builder Tamarin.Cert.Algebra Tamarin.Cert.NormalForm
@@ -138,7 +138,7 @@ theorem «Never».«unique».certified :
 
 #print axioms «Never».«unique».certified
 
-namespace «Never».Replay.«never_start»
+namespace TamarinReplay.«Never».«never_start»
 open DY Tamarin
 
 def s0 : ExecTrace := Trace.empty
@@ -155,15 +155,15 @@ theorem linear : Linear TamarinDyLean.DFact s1 := linear_of_nodup s1 (by native_
 theorem restrictions_hold : theoryData.restrictionsHold s1 := TamarinDyLean.Replay.restrictions _ _ (by native_decide)
 theorem refutation : ¬ _root_.«Never».«never_start» := fun h => TamarinDyLean.ev_false (actionAt_iff s1) (by native_decide) (((semantics_iff _root_.«Never».«never_start».deep (by repeat (first | exact List.Mem.head _ | apply List.Mem.tail)) (by decide +kernel)).1 h) s1 reachable linear restrictions_hold)
 
-end «Never».Replay.«never_start»
+end TamarinReplay.«Never».«never_start»
 
 theorem «Never».«never_start».attack :
     ¬ Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Never».deep _root_.«Never».«never_start».deep :=
-  «Never».Replay.«never_start».refutation
+  TamarinReplay.«Never».«never_start».refutation
 
 #print axioms «Never».«never_start».attack
 
-namespace «Never».Replay.«some_go»
+namespace TamarinReplay.«Never».«some_go»
 open DY Tamarin
 
 def s0 : ExecTrace := Trace.empty
@@ -180,11 +180,11 @@ theorem linear : Linear TamarinDyLean.DFact s1 := linear_of_nodup s1 (by native_
 theorem restrictions_hold : theoryData.restrictionsHold s1 := TamarinDyLean.Replay.restrictions _ _ (by native_decide)
 theorem proof : _root_.«Never».«some_go» := (semantics_iff _root_.«Never».«some_go».deep (by repeat (first | exact List.Mem.head _ | apply List.Mem.tail)) (by decide +kernel)).2 ⟨s1, reachable, linear, restrictions_hold, TamarinDyLean.ev_true (actionAt_iff s1) (by native_decide)⟩
 
-end «Never».Replay.«some_go»
+end TamarinReplay.«Never».«some_go»
 
 theorem «Never».«some_go».certified :
     Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Never».deep _root_.«Never».«some_go».deep :=
-  «Never».Replay.«some_go».proof
+  TamarinReplay.«Never».«some_go».proof
 
 #print axioms «Never».«some_go».certified
 

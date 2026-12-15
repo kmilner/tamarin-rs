@@ -45,16 +45,16 @@ theorem E {FN PN : Type} [PubConst PN] [DecidableEq FN] [DecidableEq PN] (hci : 
 
 end «KUWitness».Certified
 
-#tamarin_dylean «KUWitness».deep as «KUWitness».Replay
+#tamarin_dylean «KUWitness».deep as TamarinReplay.«KUWitness»
 
-namespace «KUWitness».Replay
+namespace TamarinReplay.«KUWitness»
 
 #tamarin_model_correspondence
 theorem theoryData_eq : theoryData = _root_.«KUWitness».deep := rfl
 
-end «KUWitness».Replay
+end TamarinReplay.«KUWitness»
 
-namespace «KUWitness».Replay.«known»
+namespace TamarinReplay.«KUWitness».«known»
 open DY Tamarin
 
 def s0 : ExecTrace := Trace.empty
@@ -80,7 +80,7 @@ theorem sent : Semantics.Holds Semantics.FV Semantics.PV theoryData sendQuery :=
     (by rw [Semantics.Formula.fragmentIssue_eq]; decide +kernel)).2
   ⟨s2, reachable, linear, restrictions_hold, TamarinDyLean.ev_true (actionAt_iff s2) (by native_decide)⟩
 
-end «KUWitness».Replay.«known»
+end TamarinReplay.«KUWitness».«known»
 
 namespace «KUWitness».Certified.«known»
 open Tamarin.Semantics Tamarin.Cert Tamarin.Cert.NormalForm
@@ -93,7 +93,7 @@ theorem supplied : annotatedKnowledge NDSpec.std (T.withRules V) := by native_de
 set_option maxHeartbeats 0 in
 theorem annotated : WitnessOnAnnotations FV PV T V NDSpec.std _root_.«KUWitness».«known».deep :=
   (E (FN := FV) (PN := PV) (fun _ _ h => String.toByteArray_inj.1 h)).coverage.witness
-    (L := _root_.«KUWitness».«known».deep) supplied rfl (by decide +kernel) (by decide +kernel) «KUWitness».Replay.«known».sent
+    (L := _root_.«KUWitness».«known».deep) supplied rfl (by decide +kernel) (by decide +kernel) TamarinReplay.«KUWitness».«known».sent
 
 end «KUWitness».Certified.«known»
 

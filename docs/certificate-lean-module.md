@@ -124,11 +124,13 @@ is the right conjunct of the previous one. In each lemma's namespace:
 ## 5. Trace replay blocks
 
 Concrete executions are checked against a DyLean model generated from the
-embedded theory: `#tamarin_dylean «T».deep as «T».Replay`, followed by
+embedded theory: `#tamarin_dylean «T».deep as TamarinReplay.«T»`, followed by
 `#tamarin_model_correspondence` and `theoryData_eq`, which identifies the
-model's theory with `«T».deep`.
+model's theory with `«T».deep`. Keeping the replay model outside the
+theory namespace prevents user declarations from shadowing Lean names
+in the generated correspondence proof.
 
-Each trace lemma has a block `namespace «T».Replay.«L»`: states `s0`,
+Each trace lemma has a block `namespace TamarinReplay.«T».«L»`: states `s0`,
 `s1`, … built by `runStep` from inputs `ik` (a protocol rule with its
 variable bindings `bsk`, an attacker send with its deduction recipe, or a
 fresh value), and the theorems `rk` that each state is reachable,

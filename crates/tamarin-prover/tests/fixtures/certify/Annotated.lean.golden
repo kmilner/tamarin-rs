@@ -54,7 +54,7 @@ open «Annotated».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«Annotated».«prior_knowledge».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 
@@ -68,7 +68,7 @@ open «Annotated».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«Annotated».«prior_input».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' [_root_.«Annotated».«prior_knowledge».deep]
 

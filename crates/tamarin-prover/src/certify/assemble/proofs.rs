@@ -139,7 +139,7 @@ def T' : Tamarin.Semantics.Theory := T.withRules W"#
                 m.emit(&format!(
                     r#"def L : Tamarin.Semantics.Lemma := {target}
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl"#
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl"#
                 ))?;
                 m.emit(&format!(
                     "def extra : List GF := _root_.Tamarin.Cert.validExtra T' [{terms}]"

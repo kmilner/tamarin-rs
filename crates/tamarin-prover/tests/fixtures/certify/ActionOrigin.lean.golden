@@ -23,22 +23,22 @@ lemma other_seen: exists-trace "Ex #i. Seen('a') @ i"
 end
 #end_spthy
 
-#tamarin_dylean «ActionOrigin».deep as «ActionOrigin».Replay
+#tamarin_dylean «ActionOrigin».deep as TamarinReplay.«ActionOrigin»
 
-namespace «ActionOrigin».Replay
+namespace TamarinReplay.«ActionOrigin»
 
 #tamarin_model_correspondence
 theorem theoryData_eq : theoryData = _root_.«ActionOrigin».deep := rfl
 
-end «ActionOrigin».Replay
+end TamarinReplay.«ActionOrigin»
 
-namespace «ActionOrigin».Replay
+namespace TamarinReplay.«ActionOrigin»
 
 set_option maxHeartbeats 1000000 in
 theorem _root_.«ActionOrigin».«other_seen».noTrace :
     ¬ Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«ActionOrigin».deep _root_.«ActionOrigin».«other_seen».deep :=
   by certify_origin_no_trace _root_.«ActionOrigin».deep _root_.«ActionOrigin».«other_seen».deep
 
-end «ActionOrigin».Replay
+end TamarinReplay.«ActionOrigin»
 
 #print axioms «ActionOrigin».«other_seen».noTrace

@@ -68,7 +68,7 @@ set_option maxRecDepth 1000000 in
 set_option maxHeartbeats 0 in
 {checks}
 
-theorem V_eq : checkVariants T {budget} {fuel} fams = some V := by
+theorem V_eq : checkVariants T {budget} {fuel} fams = .some V := by
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp V_some
   simp [V, hv]"#
             ))?;

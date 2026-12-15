@@ -987,7 +987,7 @@ theorem sent : Semantics.Holds Semantics.FV Semantics.PV theoryData sendQuery :=
     (by rw [Semantics.Formula.fragmentIssue_eq]; decide +kernel)).2
   ⟨s{k}, reachable, linear, restrictions_hold, TamarinDyLean.ev_true (actionAt_iff s{k}) (by native_decide)⟩"),
         };
-        // The caller opens `«T».Replay.«L»` with `open DY Tamarin`.
+        // The caller opens `TamarinReplay.«T».«L»` with `open DY Tamarin`.
         format!("def s0 : ExecTrace := Trace.empty
 {}
 theorem r0 : s0.Reachable transition := .base

@@ -30,44 +30,44 @@ lemma hash:
 end
 #end_spthy
 
-#tamarin_dylean «Counters».deep as «Counters».Replay
+#tamarin_dylean «Counters».deep as TamarinReplay.«Counters»
 
-namespace «Counters».Replay
+namespace TamarinReplay.«Counters»
 
 #tamarin_model_correspondence
 theorem theoryData_eq : theoryData = _root_.«Counters».deep := rfl
 
-end «Counters».Replay
+end TamarinReplay.«Counters»
 
-namespace «Counters».Replay
+namespace TamarinReplay.«Counters»
 
 set_option maxHeartbeats 1000000 in
 theorem _root_.«Counters».«ordered».certified :
     Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Counters».deep _root_.«Counters».«ordered».deep :=
   by certify_nat_order _root_.«Counters».deep _root_.«Counters».«ordered».deep
 
-end «Counters».Replay
+end TamarinReplay.«Counters»
 
 #print axioms «Counters».«ordered».certified
 
-namespace «Counters».Replay
+namespace TamarinReplay.«Counters»
 
 set_option maxHeartbeats 1000000 in
 theorem _root_.«Counters».«non_numeric».certified :
     Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Counters».deep _root_.«Counters».«non_numeric».deep :=
   by certify_nat_order _root_.«Counters».deep _root_.«Counters».«non_numeric».deep
 
-end «Counters».Replay
+end TamarinReplay.«Counters»
 
 #print axioms «Counters».«non_numeric».certified
 
-namespace «Counters».Replay
+namespace TamarinReplay.«Counters»
 
 set_option maxHeartbeats 1000000 in
 theorem _root_.«Counters».«hash».certified :
     Tamarin.Semantics.Holds Tamarin.Semantics.FV Tamarin.Semantics.PV _root_.«Counters».deep _root_.«Counters».«hash».deep :=
   by certify_nat_order _root_.«Counters».deep _root_.«Counters».«hash».deep
 
-end «Counters».Replay
+end TamarinReplay.«Counters»
 
 #print axioms «Counters».«hash».certified

@@ -84,7 +84,7 @@ open «runningAlgo2».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«runningAlgo2».Certified.GeneratedSources.AUTO_typing.deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' []
 
@@ -98,7 +98,7 @@ open «runningAlgo2».Certified
 
 def L : Tamarin.Semantics.Lemma := _root_.«runningAlgo2».«password_secrecy».deep
 def g : GF := (_root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula).getD _root_.Tamarin.Cert.gfalse
-theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = some g := rfl
+theorem conv : _root_.Tamarin.Cert.convert _root_.Tamarin.Cert.Builder.formulaFuel true L.formula = .some g := rfl
 
 def extra : List GF := _root_.Tamarin.Cert.validExtra T' [_root_.«runningAlgo2».Certified.GeneratedSources.AUTO_typing.deep]
 

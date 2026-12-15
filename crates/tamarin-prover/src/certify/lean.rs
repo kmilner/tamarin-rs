@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 /// The names of a module's declarations. The DSL elaborates the theory into
 /// `«T».deep` and each lemma into `«T».«L»`; the evidence for the lemmas is
-/// in `«T».Certified`, and the trace replays in `«T».Replay`.
+/// in `«T».Certified`, and the trace replays in `TamarinReplay.«T»`.
 #[derive(Clone, Copy)]
 pub(super) struct Names<'a> {
     ns: &'a str,
@@ -30,14 +30,14 @@ impl<'a> Names<'a> {
         format!("{}.Certified.{ident}", self.ns)
     }
 
-    /// `«T».Replay`, the model the trace replays use.
+    /// `TamarinReplay.«T»`, the model the trace replays use.
     pub(super) fn replay(self) -> String {
-        format!("{}.Replay", self.ns)
+        format!("TamarinReplay.{}", self.ns)
     }
 
-    /// `«T».Replay.«L»`, a lemma's trace replay.
+    /// `TamarinReplay.«T».«L»`, a lemma's trace replay.
     pub(super) fn replay_lemma(self, ident: &str) -> String {
-        format!("{}.Replay.{ident}", self.ns)
+        format!("{}.{ident}", self.replay())
     }
 
     /// `_root_.«T».«X»`, an item of the embedded theory (a lemma or rule),
