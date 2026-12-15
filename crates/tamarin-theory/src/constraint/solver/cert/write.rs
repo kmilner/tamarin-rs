@@ -537,12 +537,35 @@ fn source_record(lean: bool, entry: &SourceEntry, digest_of: &dyn Fn(usize) -> S
 
 /// A record of the theory file: `{"digest": "sha256:<hex>", "<key>": text}`,
 /// the digest that of `text` exactly as written.
-fn theory_record(key: &str, mut text: String) -> (String, String) {
+pub(super) fn theory_record(key: &str, mut text: String) -> (String, String) {
     use sha2::{Digest, Sha256};
     let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
     text.insert_str(0, &format!("{{\"digest\":\"{digest}\",\"{key}\":"));
     text.push('}');
     (digest, text)
+}
+
+/// Encode the immutable rule classes once for all lemmas in this replay
+/// session. Publication still checks which records the destination has.
+pub(super) fn rules_record(
+    ctx: &crate::constraint::solver::context::ProofContext,
+) -> Arc<(String, String)> {
+    let build = || {
+        let class = |rules: &[crate::constraint::solver::context::RuleWithConstrs]| -> Value {
+            rules.iter().map(|(r, _)| rule(r)).collect()
+        };
+        let rules = &ctx.classified_rules;
+        let record = object([
+            ("protocol", class(&rules.protocol)),
+            ("construct", class(&rules.construct)),
+            ("destruct", class(&rules.destruct)),
+        ]);
+        Arc::new(theory_record("rules", encode(&record)))
+    };
+    match &ctx.cert {
+        Some(session) => session.rules.get_or_init(build).clone(),
+        None => build(),
+    }
 }
 
 /// The digest of the record of source `k` (computed once per session), and
@@ -763,8 +786,7 @@ fn certificate_into(
         return Ok(Ok(diagnostic));
     }
     let theory_file = theory_file_name(theory);
-    let (rules_digest, rules_line) =
-        theory_record("rules", std::mem::take(&mut ex.rules).to_string());
+    let (rules_digest, rules_line) = ex.rules.as_ref();
     let mut digests = Vec::with_capacity(numbering.order.len());
     {
         // Only source serialization and publication are shared. No proof
@@ -775,7 +797,7 @@ fn certificate_into(
         // the records of the rules and the sources that the file lacks
         let mut records = |have: &std::collections::BTreeSet<String>| {
             let mut new = Vec::new();
-            if !have.contains(&rules_digest) {
+            if !have.contains(rules_digest) {
                 new.push((rules_digest.clone(), rules_line.clone()));
             }
             let mut done = BTreeMap::new();
@@ -863,7 +885,7 @@ fn certificate_into(
     {
         head["restrictions"] = std::mem::take(&mut ex.restrictions);
     }
-    head["rules"] = rules_digest.into();
+    head["rules"] = rules_digest.as_str().into();
     head["sources"] = digests.into();
     let head = head.to_string();
     out.push_str(head.strip_suffix('}').unwrap_or(&head));

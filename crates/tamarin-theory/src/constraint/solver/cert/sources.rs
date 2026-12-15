@@ -92,6 +92,9 @@ pub struct CertSession {
     /// (the raw export keeps both sides for inspection), and a source record leaves out the premise candidates
     /// that Lean checks itself ([`LogTable::implicit_premise`]).
     pub(in crate::constraint::solver) lean: bool,
+    /// Every replay in the session has the same immutable classified rules.
+    /// Retain just the digest and the JSON line for the theory file.
+    pub(super) rules: OnceLock<Arc<(String, String)>>,
     pub(super) table: Mutex<SourceTable>,
     /// Records already flushed to the current theory file. Writers share
     /// these digests only after the referenced records are on disk.

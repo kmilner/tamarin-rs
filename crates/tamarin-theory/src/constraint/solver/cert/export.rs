@@ -34,8 +34,8 @@ pub struct ExportedProof {
     /// For each of `logs`, the number of its first events that are not part
     /// of it.
     pub(super) skips: Vec<usize>,
-    /// The theory's rules, by class (`rules`).
-    pub(super) rules: Value,
+    /// The shared record of the theory's rules (digest and JSON line).
+    pub(super) rules: Arc<(String, String)>,
     /// Whether the lemma's initial system has a `last` atom (in its formula
     /// or its lemmas: the lemma, a restriction or a reused lemma), which the
     /// checker does not have (reason `last atom`).
@@ -112,21 +112,13 @@ pub(crate) fn export_proof(
     let mut logs = ExportLogs::default();
     let root_log = logs.share(&Events::default());
     let proof = export_node(ctx, sys, root, root_log, &sink, &mut step, &mut logs)?;
-    let class = |rules: &[crate::constraint::solver::context::RuleWithConstrs]| -> Value {
-        rules.iter().map(|(r, _)| rule(r)).collect()
-    };
-    let classified = &ctx.classified_rules;
     Ok(ExportedProof {
         proof,
         unfit: other.drain_unfit(),
         used: other.drain_sources(),
         logs: logs.logs,
         skips: logs.skips,
-        rules: json!({
-            "protocol": class(&classified.protocol),
-            "construct": class(&classified.construct),
-            "destruct": class(&classified.destruct),
-        }),
+        rules: rules_record(ctx),
         user_last,
         restrictions: Value::Null,
     })

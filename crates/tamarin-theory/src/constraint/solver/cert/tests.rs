@@ -278,6 +278,27 @@ fn written(table: &LogTable) -> Value {
 }
 
 #[test]
+fn rules_are_encoded_once_per_replay_session() {
+    use crate::constraint::solver::context::ProofContext;
+    use tamarin_term::maude_proc::MaudeHandle;
+
+    let Some(mp) = tamarin_test_support::require_maude_path() else {
+        return;
+    };
+    let h = MaudeHandle::start(&mp, tamarin_term::maude_sig::dh_maude_sig()).unwrap();
+    let mut ctx = ProofContext::new(h, vec![]);
+    let expected = rules_record(&ctx);
+    ctx.cert = Some(CertSession::for_lean());
+    let first = rules_record(&ctx);
+    assert_eq!(first, expected);
+    assert!(Arc::ptr_eq(&first, &rules_record(&ctx.clone())));
+    ctx.cert = Some(CertSession::new());
+    let other = rules_record(&ctx);
+    assert_eq!(first, other);
+    assert!(!Arc::ptr_eq(&first, &other));
+}
+
+#[test]
 fn only_flushed_sources_are_shared_between_lemmas() {
     use std::fs;
     let session = CertSession::default();
@@ -299,7 +320,7 @@ fn only_flushed_sources_are_shared_between_lemmas() {
             used: vec![0],
             logs: vec![],
             skips: vec![],
-            rules: json!({}),
+            rules: Arc::new(theory_record("rules", "{}".to_owned())),
             user_last: false,
             restrictions: Value::Null,
         })
