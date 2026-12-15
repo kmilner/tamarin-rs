@@ -50,7 +50,7 @@ use std::path::Path;
 use tamarin_server::theory_loader::lemma_matches;
 use tamarin_theory::constraint::solver::search::ProofStatus;
 use tamarin_theory::constraint::system::SourceKind;
-use tamarin_theory::theory::Theory;
+use tamarin_theory::theory::{LemmaAttr, Theory};
 
 mod accountability;
 mod assemble;
@@ -200,15 +200,20 @@ fn lean_string(s: &str) -> String {
 }
 
 fn assumptions(theory: &Theory) -> BTreeMap<String, Vec<String>> {
-    let lemmas = theory.lemmas().collect::<Vec<_>>();
-    lemmas
-        .iter()
+    // Preserve declaration order, including source lemmas that follow
+    // their users. Ordinary lemmas can never be dependencies.
+    let candidates = theory
+        .lemmas()
+        .enumerate()
+        .filter(|(_, l)| l.is_source_assumption() || l.attributes.contains(&LemmaAttr::Reuse))
+        .collect::<Vec<_>>();
+    theory
+        .lemmas()
         .enumerate()
         .map(|(i, l)| {
             let refined = l.source_kind() == SourceKind::RefinedSources;
-            let deps = lemmas
+            let deps = candidates
                 .iter()
-                .enumerate()
                 .filter(|(j, d)| {
                     (refined && d.is_source_assumption()) || (*j < i && l.can_reuse(d))
                 })
@@ -391,12 +396,30 @@ fn plan(
     let sig = &theory.signature;
     let generated = source_theory.is_some_and(|t| t.lookup_lemma(AUTO).is_none())
         && theory.lookup_lemma(AUTO).is_some();
+    // map_lemma_proofs returns one result per declaration, in source order.
+    // Check the pairing before selecting lemmas or moving sources forward.
+    let mut lemmas = Vec::with_capacity(selected.len());
+    let mut results = closed.results.iter();
+    for lemma in theory.lemmas() {
+        let Some(result) = results.next().filter(|r| r.name == lemma.name) else {
+            return Err(format!(
+                "missing or out-of-order proof result for {}",
+                lemma.name
+            ));
+        };
+        if selected.contains_key(&lemma.name) {
+            lemmas.push((lemma, result));
+        }
+    }
     // Concrete witnesses are checked against the original rules. Only proof
     // logs need the labelling and the auxiliary source assumption.
     let labelled = generated
-        && closed.results.iter().any(|r| {
-            r.name != AUTO && r.status == ProofStatus::Complete && selected.contains_key(&r.name)
-        });
+        && lemmas
+            .iter()
+            .any(|(_, r)| r.name != AUTO && r.status == ProofStatus::Complete);
+    if generated && !labelled {
+        lemmas.retain(|(l, _)| l.name != AUTO);
+    }
     let ns = lean_ident(&theory.name);
     let subterm_convergent = sig
         .st_rules
@@ -407,43 +430,34 @@ fn plan(
     // discharged directly.
     let vacuous = !subterm_convergent
         && !redundant_ku
-        && closed
-            .results
+        && lemmas
             .iter()
-            .filter(|r| r.status == ProofStatus::Complete && selected.contains_key(&r.name))
-            .all(|r| {
-                theory.lookup_lemma(&r.name).is_some_and(|l| {
-                    !internal_knowledge(&l.formula)
-                        && impossible_guard(input, &l.formula, r.exists_trace)
-                })
+            .filter(|(_, r)| r.status == ProofStatus::Complete)
+            .all(|(l, r)| {
+                !internal_knowledge(&l.formula)
+                    && impossible_guard(input, &l.formula, r.exists_trace)
             });
-    let mut claims = Vec::new();
-    // Source lemmas may follow the lemmas using them in the input. They must
-    // precede them in the generated Lean proof, in declaration order.
-    let mut lemmas = theory
-        .lemmas()
-        .filter(|l| selected.contains_key(&l.name))
-        .filter(|l| !generated || labelled || l.name != AUTO)
-        .collect::<Vec<_>>();
+    let mut claims = Vec::with_capacity(lemmas.len());
+    // Source lemmas must precede the proofs using them in the module.
     if lemmas.is_empty() {
         return Err("no lemma of the input is selected for certification".into());
     }
-    lemmas.sort_by_key(|l| !l.is_source_assumption());
+    lemmas.sort_by_key(|(l, _)| !l.is_source_assumption());
+    let traces = closed
+        .trace_systems
+        .iter()
+        .map(|(name, sys)| (name, sys))
+        .collect::<BTreeMap<_, _>>();
     let mut source_formula = None;
     // The replay rules are shared by every trace of the module.
     let mut replayer = None;
     let new_replayer = || trace::Replayer::new(theory, &ns, &renames, source_theory);
     // Report every lemma that cannot be certified, not only the first.
     let mut failed = Vec::new();
-    for lemma in lemmas {
+    for (lemma, r) in lemmas {
         let name = &lemma.name;
         let ident = lean_ident(name);
         let mut evidence = || -> Result<Evidence, String> {
-            let r = closed
-                .results
-                .iter()
-                .find(|r| r.name == *name)
-                .ok_or("the search returned no result for it")?;
             if labelled && name == AUTO {
                 let formula =
                     tamarin_theory::pretty_formula::lnformula_doc(&lemma.formula).render();
@@ -474,10 +488,8 @@ fn plan(
                     } else {
                         TraceKind::Attack
                     };
-                    let sys = closed
-                        .trace_systems
-                        .iter()
-                        .find(|(n, _)| n == name)
+                    let sys = traces
+                        .get(name)
                         .ok_or("the search kept no solved graph of its trace")?;
                     let graph = tamarin_theory::constraint::system::json::certificate_graph(
                         &tamarin_theory::constraint::system::graph::GraphOptions {
@@ -487,7 +499,7 @@ fn plan(
                             ..Default::default()
                         },
                         name,
-                        &sys.1,
+                        sys,
                     );
                     let code = replayer
                         .get_or_insert_with(new_replayer)
@@ -583,7 +595,9 @@ fn plan(
                 )
             })
         {
-            return Err("Lean requires subterm-convergent equations for Diffie-Hellman graph proofs".into());
+            return Err(
+                "Lean requires subterm-convergent equations for Diffie-Hellman graph proofs".into(),
+            );
         }
         Family::Dh
     } else if simple {

@@ -281,6 +281,30 @@ fn standalone_uses_the_parsed_input_and_all_four_verdicts() {
 }
 
 #[test]
+fn selection_respects_hidden_and_later_reuse_lemmas() {
+    if !common::maude_available() {
+        return;
+    }
+    let dir = input();
+    let theory = THEORY
+        .replace("lemma twice:", "lemma twice [hide_lemma=unique]:")
+        .replace(
+            "\nend",
+            "\nlemma later [reuse]: \"All #i. Go('x') @ i ==> F\"\nend",
+        );
+    fs::write(dir.path().join("T.spthy"), theory).unwrap();
+    let out = export(dir.path(), "out.lean", &["--prove=twice"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = fs::read_to_string(dir.path().join("out.lean")).unwrap();
+    assert!(text.contains("«twice».noTrace"));
+    assert_eq!(text.matches("#print axioms").count(), 1);
+}
+
+#[test]
 fn errors_preserve_the_source_includes_and_previous_output() {
     if !common::maude_available() {
         return;
