@@ -2651,8 +2651,8 @@ fn cert_dead_reason(ev: &mut serde_json::Value, simp: &[serde_json::Value]) {
 /// Certificate export: the equations of a unification step, and the
 /// `eqs` events that record how it ends.
 struct CertEqs {
-    /// As given.
-    eqs: Vec<serde_json::Value>,
+    /// As given, or format 7's reference to the identical `posed` array.
+    eqs: serde_json::Value,
     /// Under the substitution of the store: what is unified.
     posed: Vec<serde_json::Value>,
     /// The variables of `posed`.
@@ -2701,7 +2701,12 @@ impl CertEqs {
             false => serde_json::Value::Null,
         };
         Self {
-            eqs: pending.iter().map(pair).collect(),
+            // Compare the shared terms before building a second JSON tree.
+            eqs: if pending == trace.posed {
+                0.into()
+            } else {
+                pending.iter().map(pair).collect()
+            },
             posed: trace.posed.iter().map(pair).collect(),
             vars,
             free: trace
@@ -2726,7 +2731,7 @@ impl CertEqs {
     }
 
     fn event_of(
-        eqs: Vec<serde_json::Value>,
+        eqs: serde_json::Value,
         posed: Vec<serde_json::Value>,
         free: serde_json::Value,
         unifiers: serde_json::Value,
@@ -2734,7 +2739,7 @@ impl CertEqs {
         use serde_json::Value;
         super::cert::object([
             ("ev", "eqs".into()),
-            ("eqs", Value::Array(eqs)),
+            ("eqs", eqs),
             ("posed", Value::Array(posed)),
             ("free", free),
             ("unifiers", unifiers),

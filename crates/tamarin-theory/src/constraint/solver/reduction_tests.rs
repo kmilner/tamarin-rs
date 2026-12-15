@@ -1231,6 +1231,26 @@ fn cert_events(r: &Reduction) -> Vec<serde_json::Value> {
         .collect()
 }
 
+#[test]
+fn cert_equations_share_the_posed_array_only_when_unchanged() {
+    use crate::tools::equation_store::{EquationStore, EquationTrace};
+    use tamarin_term::lterm::LSort;
+    use tamarin_term::rewriting::Equal;
+    let eq = |name| Equal::new(mkvar_ln(name, LSort::Msg), mkvar_ln("y", LSort::Msg));
+    let event = |name| {
+        let trace = EquationTrace {
+            posed: vec![eq(name)],
+            free: None,
+        };
+        CertEqs::new(&[eq("x")], trace, &EquationStore::empty(), None, true).event()
+    };
+    let same = event("x");
+    let changed = event("z");
+    assert_eq!(same["eqs"], 0);
+    assert_eq!(changed["eqs"], same["posed"]);
+    assert_ne!(changed["eqs"], changed["posed"]);
+}
+
 /// Certificate export (`last`): inserting `last(i)` names the last node
 /// before it; a second `last(j)` is followed by the node equation's `eqs`.
 #[test]

@@ -197,24 +197,20 @@ pub(super) fn write_expanded(
 }
 
 /// Tables local to one proof or source. The numbers reflect first use,
-/// never hash iteration order. Moving each value into the index keeps
-/// large unifier families out of the individual split arms.
+/// never hash iteration order. Borrow the values from the recorded events,
+/// including large unifier families shared by several split arms.
 #[derive(Default)]
-struct FieldTable(tamarin_utils::FastMap<Box<str>, usize>);
+struct FieldTable<'a>(FastMap<&'a str, usize>);
 
-impl FieldTable {
+impl<'a> FieldTable<'a> {
     /// The number of the value with the JSON text `text`.
-    fn index(&mut self, text: &str) -> usize {
-        if let Some(&k) = self.0.get(text) {
-            return k;
-        }
+    fn index(&mut self, text: &'a str) -> usize {
         let k = self.0.len();
-        self.0.insert(text.into(), k);
-        k
+        *self.0.entry(text).or_insert(k)
     }
 
-    pub(super) fn write(self, out: &mut impl TextOut) {
-        let mut ordered = vec![Box::<str>::default(); self.0.len()];
+    fn write(self, out: &mut impl TextOut) {
+        let mut ordered = vec![""; self.0.len()];
         for (text, i) in self.0 {
             ordered[i] = text;
         }
@@ -230,42 +226,42 @@ impl FieldTable {
 }
 
 #[derive(Default)]
-struct LogFields {
-    vars: FieldTable,
-    unifiers: FieldTable,
+struct LogFields<'a> {
+    vars: FieldTable<'a>,
+    unifiers: FieldTable<'a>,
 }
 
-impl LogFields {
-    /// The text of the event `e` with the fields of [`pack_marks`] replaced
-    /// by their numbers; `None` if it has none.
-    fn pack(&mut self, e: &EventText) -> Option<String> {
-        let edits = e.pack();
-        if edits.is_empty() {
-            return None;
-        }
-        // the numbers in the order of the tables, the text in its own
-        let numbers: Vec<usize> = edits
+impl<'a> LogFields<'a> {
+    /// Number fields in table order, then write the event in text order.
+    /// Each edit covers a whole JSON value, so source references in the
+    /// surrounding text (including nested applications) stay intact.
+    fn write_event(
+        &mut self,
+        e: &'a EventText,
+        ids: &BTreeMap<usize, usize>,
+        out: &mut impl TextOut,
+    ) {
+        let mut edits: Vec<_> = e
+            .pack()
             .iter()
             .map(|edit| {
                 let field = &e.text[edit.start as usize..edit.end as usize];
-                match edit.kind {
+                let id = match edit.kind {
                     PackKind::Zero => 0,
                     PackKind::Var => self.vars.index(field),
                     PackKind::Unifiers => self.unifiers.index(field),
-                }
+                };
+                (edit, id)
             })
             .collect();
-        let mut order: Vec<usize> = (0..edits.len()).collect();
-        order.sort_by_key(|&i| edits[i].start);
-        let mut out = String::with_capacity(e.text.len());
+        edits.sort_unstable_by_key(|(edit, _)| edit.start);
         let mut at = 0;
-        for i in order {
-            out.push_str(&e.text[at..edits[i].start as usize]);
-            out.push_str(&numbers[i].to_string());
-            at = edits[i].end as usize;
+        for (edit, id) in edits {
+            write_text(&e.text[at..edit.start as usize], ids, out);
+            out.push_str(&id.to_string());
+            at = edit.end as usize;
         }
-        out.push_str(&e.text[at..]);
-        Some(out)
+        write_text(&e.text[at..], ids, out);
     }
 }
 
@@ -433,12 +429,7 @@ impl LogTable {
             if i != 0 {
                 out.push(',');
             }
-            // Unchanged events go directly to the output. Source numbering
-            // applies to the entire event, including nested applications.
-            match fields.pack(text) {
-                Some(packed) => write_text(&packed, ids, out),
-                None => write_text(text, ids, out),
-            }
+            fields.write_event(text, ids, out);
         }
         out.push_str(r#"],"vars":"#);
         fields.vars.write(out);

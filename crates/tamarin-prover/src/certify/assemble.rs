@@ -2,8 +2,8 @@
 //! module, in the layout of `docs/certificate-lean-module.md`.
 use super::lean::{print_axioms, root, theorem, Block, Names};
 use super::{Claim, Evidence, Family, Plan, TraceKind, Verdict, AUTO, MEMBER};
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
 
 mod evidence;
@@ -49,18 +49,41 @@ impl Module {
 
     /// Stream a file into a raw string literal that no quote in it can end.
     fn export(&mut self, key: &str, path: &Path) -> io::Result<()> {
-        let data = fs::read_to_string(path)?;
-        let longest = data
-            .split('"')
-            .skip(1)
-            .map(|s| s.bytes().take_while(|&b| b == b'#').count())
-            .max()
-            .unwrap_or(0);
-        let hashes = "#".repeat(longest + 1);
+        let mut file = File::open(path)?;
+        let hashes = raw_delimiter(BufReader::new(&file))?;
+        file.rewind()?;
         self.separate()?;
         self.text(&format!("def {key} : String := r{hashes}\""))?;
-        self.text(&data)?;
+        io::copy(&mut file, &mut self.out)?;
         self.text(&format!("\"{hashes}\n"))
+    }
+}
+
+/// Lean closes a raw literal at a quote followed by its delimiter. Scan
+/// the scratch file in bounded space, carrying a partial match across reads.
+fn raw_delimiter(mut input: impl BufRead) -> io::Result<String> {
+    let mut width = 1;
+    let mut matched = 0; // quote plus any following hashes
+    loop {
+        let chunk = input.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok("#".repeat(width));
+        }
+        // Most JSON contains no hashes. Only a final quote can still match.
+        if !chunk.contains(&b'#') {
+            matched = usize::from(chunk.ends_with(b"\""));
+        } else {
+            for b in chunk {
+                matched = match b {
+                    b'"' => 1,
+                    b'#' if matched > 0 => matched + 1,
+                    _ => 0,
+                };
+                width = width.max(matched);
+            }
+        }
+        let len = chunk.len();
+        input.consume(len);
     }
 }
 
@@ -319,7 +342,23 @@ fn comment_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::comment_text;
+    use super::{comment_text, raw_delimiter};
+    use std::io::BufReader;
+
+    #[test]
+    fn raw_delimiter_handles_hashes_across_buffer_boundaries() {
+        for (text, want) in [
+            ("", "#"),
+            ("###\"λ\"", "#"),
+            ("λ\"#\"####", "#####"),
+            ("\"\"###\n#####\"#", "####"),
+        ] {
+            for capacity in 1..=text.len() + 1 {
+                let input = BufReader::with_capacity(capacity, text.as_bytes());
+                assert_eq!(raw_delimiter(input).unwrap(), want);
+            }
+        }
+    }
 
     #[test]
     fn comment_text_neither_opens_nor_closes_a_comment() {
