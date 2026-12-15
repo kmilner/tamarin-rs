@@ -9,7 +9,7 @@ use tamarin_parser::IncludedFile;
 
 fn include_block(files: &[IncludedFile]) -> Result<String, String> {
     let mut sorted = BTreeMap::new();
-    let mut directories = BTreeSet::new();
+    let mut required_dirs = BTreeSet::new();
     for file in files {
         let mut parts = Vec::new();
         for part in file.path.components() {
@@ -21,7 +21,7 @@ fn include_block(files: &[IncludedFile]) -> Result<String, String> {
                 Component::ParentDir if !parts.is_empty() => {
                     // Lean reads the verbatim include. Walking a/../b requires
                     // a to exist even if the snapshot contains no files in it.
-                    directories.insert(parts.join("/"));
+                    required_dirs.insert(parts.join("/"));
                     parts.pop();
                 }
                 _ => {
@@ -39,10 +39,19 @@ fn include_block(files: &[IncludedFile]) -> Result<String, String> {
             return Err(format!("included file {rel} changed during parsing"));
         }
     }
-    let mut body = String::new();
-    for path in directories {
-        write!(body, "\n  ({})", lean_string(&path)).unwrap();
+    // #tamarin_sources creates the parents of the recorded files. A path
+    // through an otherwise empty directory cannot be replayed verbatim.
+    for path in sorted.keys() {
+        for (i, _) in path.match_indices('/') {
+            required_dirs.remove(&path[..i]);
+        }
     }
+    if let Some(dir) = required_dirs.first() {
+        return Err(format!(
+            "cannot embed include through {dir}/..: no included file creates directory {dir} in Lean. Use a direct relative include path"
+        ));
+    }
+    let mut body = String::new();
     for (path, text) in sorted {
         write!(body, "\n  ({}, {})", lean_string(&path), lean_string(text)).unwrap();
     }
@@ -103,8 +112,12 @@ mod tests {
             path: path.into(),
             text: "#define ACTIVE".into(),
         };
-        let block = include_block(&[file("a/b/../../x"), file("a/../x")]).unwrap();
-        assert!(block.ends_with("\n  (\"a\")\n  (\"a/b\")\n  (\"x\", \"#define ACTIVE\")\n"));
+        let block = include_block(&[file("a/b/../../x"), file("a/../x"), file("a/b/y")]).unwrap();
+        assert!(
+            block.ends_with("\n  (\"a/b/y\", \"#define ACTIVE\")\n  (\"x\", \"#define ACTIVE\")\n")
+        );
+        let error = include_block(&[file("a/b/../../x"), file("a/b2/y")]).unwrap_err();
+        assert!(error.contains("through a/b/.."));
         assert!(include_block(&[file("a/../../x")]).is_err());
     }
 }

@@ -44,6 +44,10 @@ The input is embedded as spthy text and read by the Lean DSL:
 - the root file's text, verbatim up to the `end` of the theory, followed
   by `#end_spthy`.
 
+The snapshot creates the parent directories of the included files. Use
+direct relative paths. A path such as `a/../b.splib` works only if another
+included file creates `a/` in the snapshot.
+
 The DSL elaborates this text into `«T».deep`, the theory data, and for
 each lemma a proposition `«T».«L»` and its data `«T».«L».deep`. Every
 statement in the module is about these declarations, so comparing the

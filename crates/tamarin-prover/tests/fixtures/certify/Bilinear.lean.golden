@@ -71,7 +71,7 @@ theorem E {FN PN : Type} [PubConst PN] [DecidableEq FN] [DecidableEq PN] [Nonemp
     Evidence FN PN T V (hybridUnifier T.sig) NDSpec.dh :=
   Evidence.of_dh dhOk chk rulesOk resOk (hvc hci) facOk pair ground hci
 
-def theoryExport : String := r#"<100595 bytes, sha256 9207439a8fba20726c8e6dad054eebcab05539a921034966ce6e05e5f9eac5b9>"#
+def theoryExport : String := r#"<100595 bytes, sha256 54eeb3786dabeed73d5d7d0963d81aa932071946973b2cf72ec89c6eb5ebd10e>"#
 
 end «Bilinear».Certified
 

@@ -70,7 +70,7 @@ theorem E {FN PN : Type} [PubConst PN] [DecidableEq FN] [DecidableEq PN] (hci : 
     Evidence FN PN T V (synUnifier) :=
   Evidence.of_fragment frag (hvc hci) pair ground confC hci
 
-def theoryExport : String := r#"<23193 bytes, sha256 448bc6f84bf51576821b971361cc50c59e44039a38f7d0bf6b55c03671d9b3f9>"#
+def theoryExport : String := r#"<23193 bytes, sha256 484ab25a2038d2388a32344992ed6e6712e66b9e74acfc8e005e32d20afa31bf>"#
 
 def W : List Tamarin.Semantics.Rule :=
   (sourceVariants T V theoryExport (CertReport.renamer [])).toOption.getD V

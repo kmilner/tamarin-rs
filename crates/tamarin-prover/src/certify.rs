@@ -318,7 +318,7 @@ pub(super) fn prepare(
     let model = accountability::embed(input, src, &flags, includes, redundant_ku)?;
     Ok(Prepared {
         dest: dest.into(),
-        renames: renames::renames(theory, src),
+        renames: renames::renames(theory, src, includes),
         model,
         redundant_ku,
         targets: targets(theory, &args.lemma_names)?,

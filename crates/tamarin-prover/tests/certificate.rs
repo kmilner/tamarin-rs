@@ -135,12 +135,22 @@ fn scaffold(module: &str) -> String {
         let close = format!("\"{}", "#".repeat(hashes));
         let len = rest[body..].find(&close).expect("unterminated raw string");
         let text = &rest[body..body + len];
+        // The shared JSONL table has a header and an unordered set of
+        // records (§1.2). Parallel workers can finish in either order.
+        let mut digest = Sha256::new();
+        if rest[..start].ends_with("theoryExport : String ") {
+            let mut lines = text.split_inclusive('\n');
+            digest.update(lines.next().expect("theory header"));
+            let mut records = lines.collect::<Vec<_>>();
+            records.sort_unstable();
+            for line in records {
+                digest.update(line);
+            }
+        } else {
+            digest.update(text);
+        }
         out.push_str(&rest[..body]);
-        out.push_str(&format!(
-            "<{} bytes, sha256 {:x}>",
-            text.len(),
-            Sha256::digest(text.as_bytes())
-        ));
+        out.push_str(&format!("<{len} bytes, sha256 {:x}>", digest.finalize()));
         rest = &rest[body + len..];
     }
     out.push_str(rest);
@@ -302,6 +312,26 @@ fn selection_respects_hidden_and_later_reuse_lemmas() {
     let text = fs::read_to_string(dir.path().join("out.lean")).unwrap();
     assert!(text.contains("«twice».noTrace"));
     assert_eq!(text.matches("#print axioms").count(), 1);
+}
+
+#[test]
+fn symbol_renames_use_the_root_theory_and_full_active_includes() {
+    if !common::maude_available() {
+        return;
+    }
+    let dir = input();
+    fs::write(dir.path().join("T.spthy"), format!("// senc_u_u\n{THEORY}")).unwrap();
+    fs::write(
+        dir.path().join("rules.splib"),
+        "// senc_u\nfunctions: senc/1, unwrap/1\nequations: unwrap(senc(x)) = x\n\
+         rule Go: [ Fr(~x) ] --[ Go(senc(~x)) ]-> [ ]",
+    )
+    .unwrap();
+    let out = export(dir.path(), "out.lean", &["--prove=unique"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let module = fs::read_to_string(dir.path().join("out.lean")).unwrap();
+    assert!(module.contains(r#"CertReport.renamer [("senc", "senc_u_u")]"#));
 }
 
 #[test]

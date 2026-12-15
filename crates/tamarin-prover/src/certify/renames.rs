@@ -4,6 +4,7 @@
 //! A user function sharing a builtin's name is renamed only when its
 //! builtin is absent and it occurs in a non-builtin equation.
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_parser::IncludedFile;
 use tamarin_term::builtin::{
     asym_enc_rules, reveal_signature_rules, signature_rules, sym_enc_rules,
 };
@@ -52,7 +53,11 @@ fn same_equation(a: &CtxtStRule, b: &CtxtStRule) -> bool {
     same(&a.lhs, &b.lhs, &mut vars) && same(&a.rhs.term, &b.rhs.term, &mut vars)
 }
 
-pub(super) fn renames(theory: &Theory, source: &str) -> BTreeMap<String, String> {
+pub(super) fn renames(
+    theory: &Theory,
+    source: &str,
+    includes: &[IncludedFile],
+) -> BTreeMap<String, String> {
     let candidates: BTreeSet<_> = theory
         .function_typing_infos()
         .filter_map(|info| std::str::from_utf8(info.sym.name()).ok())
@@ -75,10 +80,13 @@ pub(super) fn renames(theory: &Theory, source: &str) -> BTreeMap<String, String>
         .filter(|r| !builtins.iter().flatten().any(|b| same_equation(r, b)))
         .collect();
 
-    // Lean reserves every ASCII word in the theory, including variables
-    // and comments. Only the theory text participates, never the proof.
-    let words: BTreeSet<_> = source
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    // Lean reserves words (including those in comments) in the root
+    // syntax from `theory` through `end`, and in each full active include.
+    let mut root = tamarin_parser::lexer::Lexer::new(source);
+    root.skip_ws();
+    let words: BTreeSet<_> = std::iter::once(root.rest())
+        .chain(includes.iter().map(|f| f.text.as_str()))
+        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
         .map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()))
         .collect();
     let mut result = BTreeMap::new();
@@ -106,7 +114,7 @@ mod tests {
         let src = format!("theory Test begin\n{items}\nend");
         let parsed = tamarin_parser::parse_theory(&src, &[]).unwrap();
         let theory = tamarin_theory::elaborate::elaborate(&parsed).unwrap();
-        renames(&theory, &src)
+        renames(&theory, &src, &[])
     }
 
     #[test]
