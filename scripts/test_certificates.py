@@ -14,7 +14,7 @@ CORE = {"propext", "Classical.choice", "Quot.sound"}
 CLAIMS = {
     "Never": ("unique.certified", "never_start.attack", "some_go.certified", "twice.noTrace"),
     "DHExp": ("exponent_secret.certified", "gen_unique.certified"),
-    "Shadow": ("some.certified", "none.certified"),
+    "TamarinReplay": ("some.certified", "none.certified"),
     "CounterGrowth": ("distinct.certified",),
     "Annotated": ("Certified.prior_knowledge.annotated", "prior_input.certified"),
 }
@@ -36,7 +36,7 @@ def check_reports(log, expected):
         for axiom in axioms.split(","):
             axiom = axiom.strip()
             if axiom not in CORE and not re.fullmatch(
-                rf"(?:TamarinReplay\.)?{theory}\.[\w.]+\._native\.native_decide\.ax_[0-9_]+", axiom
+                rf"(?:TamarinReplay_?\.)?{theory}\.[\w.]+\._native\.native_decide\.ax_[0-9_]+", axiom
             ):
                 sys.exit(f"{name} depends on unexpected axiom {axiom}")
 

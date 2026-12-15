@@ -32,7 +32,12 @@ impl<'a> Names<'a> {
 
     /// `TamarinReplay.«T»`, the model the trace replays use.
     pub(super) fn replay(self) -> String {
-        format!("TamarinReplay.{}", self.ns)
+        // The helper root must also be distinct from the theory itself.
+        let mut root = String::from("TamarinReplay");
+        if super::lean_ident(&root) == self.ns {
+            root.push('_');
+        }
+        format!("{root}.{}", self.ns)
     }
 
     /// `TamarinReplay.«T».«L»`, a lemma's trace replay.

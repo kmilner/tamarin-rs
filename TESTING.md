@@ -426,16 +426,15 @@ and the unit tests under `crates/tamarin-prover/src/certify/` check the
 exported text, the exit codes and the files left behind. They cannot tell
 whether Lean accepts a module.
 
-`lean_scaffold_matches_the_golden_files` exports the positive fixtures
-in `crates/tamarin-prover/tests/fixtures/certify/` and compares the
-module with `<Name>.lean.golden` next to it. The header's version lines
+`lean_scaffold_matches_the_golden_files` exports the fixtures listed in `GOLDEN`
+and compares each module with the corresponding `<Name>.lean.golden` in
+`crates/tamarin-prover/tests/fixtures/certify/`. The header's version lines
 (the output of `--version` without the build time) become `<version>`, and
 each embedded raw string (the JSON proof records and theory file) is
 replaced by its length and SHA-256. The test sorts the theory records
 after the header before hashing because parallel workers can write them
 in any order. It preserves the order of proof events. After an intended
-change to the generated text, rewrite them
-and review the diff:
+change to the generated text, regenerate the files and review the diff.
 
 ```bash
 UPDATE_GOLDEN=1 cargo test -p tamarin-prover --test certificate lean_scaffold

@@ -3,10 +3,10 @@
 `tamarin-rs --cert OUT.lean T.spthy` writes one Lean 4 source file. This
 note describes its parts for someone auditing a module. It describes what
 the exporter writes (`crates/tamarin-prover/src/certify/`); what each Lean
-declaration means is defined by the TamarinDyLean checker. The small
-modules in `crates/tamarin-prover/tests/fixtures/certify/*.lean.golden`
-are complete examples, with each embedded JSON record shortened to its
-length and SHA-256.
+declaration means is defined by the TamarinDyLean checker. The golden files in
+`crates/tamarin-prover/tests/fixtures/certify/` show the Lean scaffold.
+They replace each embedded record with its size and digest, so they
+cannot be checked directly in Lean.
 
 Every exported claim must have a verdict from the Rust prover. A
 completed proof verifies an all-traces lemma or refutes an exists-trace
@@ -48,11 +48,11 @@ The snapshot creates the parent directories of the included files. Use
 direct relative paths. A path such as `a/../b.splib` works only if another
 included file creates `a/` in the snapshot.
 
-The DSL elaborates this text into `«T».deep`, the theory data, and for
-each lemma a proposition `«T».«L»` and its data `«T».«L».deep`. Every
-statement in the module is about these declarations, so comparing the
-embedded text, includes and flags with the intended input is the first
-step of an audit.
+The DSL produces theory data `«T».deep` and lemma data `«T».«L».deep`.
+It also defines a proposition `«T».«L»` for each trace claim. Lemmas that
+refer to internal knowledge annotations have data only (section 7).
+Compare the embedded text, includes and flags with the intended input
+before reviewing the proofs.
 
 For an accountability theory the embedded text is instead the translated
 multiset rewriting model with its trace obligations, preceded by comments
@@ -128,7 +128,8 @@ embedded theory: `#tamarin_dylean «T».deep as TamarinReplay.«T»`, followed b
 `#tamarin_model_correspondence` and `theoryData_eq`, which identifies the
 model's theory with `«T».deep`. Keeping the replay model outside the
 theory namespace prevents user declarations from shadowing Lean names
-in the generated correspondence proof.
+in the generated correspondence proof. If the theory name coincides with
+the replay namespace, the exporter appends `_` to the namespace.
 
 Each trace lemma has a block `namespace TamarinReplay.«T».«L»`: states `s0`,
 `s1`, … built by `runStep` from inputs `ik` (a protocol rule with its

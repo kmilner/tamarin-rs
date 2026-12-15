@@ -1,4 +1,4 @@
-theory Shadow begin
+theory TamarinReplay begin
 rule Go: [ Fr(~x) ] --[ Go(~x) ]-> []
 lemma some: all-traces "All x #i #j. Go(x) @ i & Go(x) @ j ==> #i = #j"
 lemma none: exists-trace "Ex x #i. Go(x) @ i"
