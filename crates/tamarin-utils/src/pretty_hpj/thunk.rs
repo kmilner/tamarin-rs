@@ -179,44 +179,62 @@ impl Doc {
     }
 }
 
-/// A HughesPJ list (`[Doc]`) with an O(1) tail: shared storage plus an
-/// offset.  HS shares list tails, and `sep`/`fill` walk their item lists one
-/// tail at a time.  Copying a `Vec` at every step makes an m-item `fsep`
-/// O(m²).
+/// A HughesPJ list (`[Doc]`): a cons list, as in HS.  `sep` and `fill` walk
+/// their item lists one tail at a time, so a tail must cost O(1), and it must
+/// not keep the items before it alive.  Layout drops a cell when it moves
+/// past its item.  That frees the item, with everything it evaluated to,
+/// while the rest of the list is still to print.  A tail that shares one
+/// vector with the whole list also costs O(1), but it holds every printed
+/// item until the last one is printed.
 #[derive(Clone)]
-pub(crate) struct DocList {
-    items: Rc<Vec<Doc>>,
-    start: usize,
+pub(crate) struct DocList(Option<Rc<Cons>>);
+
+struct Cons {
+    head: Doc,
+    tail: DocList,
 }
 
 impl DocList {
     pub(crate) fn new(items: Vec<Doc>) -> DocList {
-        DocList {
-            items: Rc::new(items),
-            start: 0,
-        }
+        items.into_iter().rev().fold(DocList(None), |tail, head| {
+            DocList(Some(Rc::new(Cons { head, tail })))
+        })
     }
 
     /// The first item, or `None` for `[]`.
     pub(crate) fn head(&self) -> Option<&Doc> {
-        self.items.get(self.start)
+        self.0.as_ref().map(|cell| &cell.head)
     }
 
     /// Everything after the first item.  Only called on a non-empty list.
     pub(crate) fn tail(&self) -> DocList {
-        debug_assert!(self.start < self.items.len(), "tail of []");
-        DocList {
-            items: Rc::clone(&self.items),
-            start: self.start + 1,
-        }
+        debug_assert!(self.0.is_some(), "tail of []");
+        let cell = self.0.as_ref();
+        cell.map_or(DocList(None), |cell| cell.tail.clone())
     }
 
-    /// Queue the items for [`Drop`] if this list owns its storage alone.
-    pub(crate) fn release(self, work: &mut Vec<Doc>) {
-        if let Ok(items) = Rc::try_unwrap(self.items) {
-            for d in items {
-                release(work, d);
-            }
+    /// Queue for [`Drop`] the items of the cells this list owns alone, so
+    /// that `Thunk::drop` frees them from its work list.  Dropping the list
+    /// there would free every item in a nested `Thunk::drop`: one native
+    /// frame per level of lists within items.
+    pub(crate) fn release(mut self, work: &mut Vec<Doc>) {
+        let mut next = self.0.take();
+        while let Some(cell) = next.and_then(Rc::into_inner) {
+            let Cons { head, mut tail } = cell;
+            release(work, head);
+            next = tail.0.take();
+        }
+    }
+}
+
+/// Free the cells this list owns alone in a loop.  Without this, dropping a
+/// list would recurse once per cell.
+impl Drop for DocList {
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(mut cell) = next.and_then(Rc::into_inner) {
+            next = cell.tail.0.take();
+            // `cell` drops here with no tail left: one frame deep.
         }
     }
 }

@@ -1,7 +1,10 @@
 // Currently GPL 3.0; see README.md for licensing details.
 // Derived from the upstream tamarin-prover sources referenced below.
 
+use std::rc::Weak;
+
 use super::*;
+use crate::pretty_hpj::layout;
 use crate::pretty_hpj::reduce::{lazy, Susp};
 
 /// An evaluated text document, built without the public API.
@@ -97,5 +100,59 @@ fn dropping_a_long_chain_does_not_recurse() {
             });
         }
         drop(listed);
+        // One long list, owned by a thunk.
+        let items = || (0..LEN).map(|_| text("x")).collect::<Vec<_>>();
+        drop(lazy(Susp::Vert {
+            ds: DocList::new(items()),
+        }));
+        // One long list on its own, and one whose first cell is gone already.
+        drop(DocList::new(items()));
+        let whole = DocList::new(items());
+        let rest = whole.tail();
+        drop(whole);
+        drop(rest);
     });
+}
+
+// Layout must free a list item once it has printed it.  In a large term an
+// item is a whole subterm.  A tail of the item list that kept the items
+// before it alive would hold every printed subterm, with everything it
+// evaluated to, until the last item of the list is printed.
+#[test]
+fn layout_frees_the_list_items_it_has_passed() {
+    const ITEMS: usize = 40;
+    let lists: [(&str, fn(DocList) -> Susp); 4] = [
+        ("fsep", |ds| Susp::Fill { g: true, ds }),
+        ("sep", |ds| Susp::SepX { g: true, ds }),
+        ("vcat", |ds| Susp::Vert { ds }),
+        ("hsep", |ds| Susp::Horiz { g: true, ds }),
+    ];
+    for (name, list) in lists {
+        let items: Vec<Doc> = (0..ITEMS).map(|i| text(&format!("item{i}"))).collect();
+        let alive: Vec<Weak<Thunk>> = items.iter().map(|d| Rc::downgrade(&d.0)).collect();
+        // Walk the chosen layout as `lay` does, holding only the part still
+        // to print.
+        let mut cur = layout::best(30, 30, lazy(list(DocList::new(items))));
+        let mut reached = 0;
+        loop {
+            cur = match whnf(&cur) {
+                Head::Empty => break,
+                Head::Nest(_, p) | Head::NilAbove(p) => p,
+                Head::TextBeside(s, p) => {
+                    if s.s.starts_with("item") {
+                        assert_eq!(&*s.s, format!("item{reached}"), "{name}");
+                        let kept = alive[..reached]
+                            .iter()
+                            .filter(|item| item.strong_count() > 0)
+                            .count();
+                        assert_eq!(kept, 0, "{name}: items kept at item {reached}");
+                        reached += 1;
+                    }
+                    p
+                }
+                _ => panic!("{name}: best returned an unresolved layout"),
+            };
+        }
+        assert_eq!(reached, ITEMS, "{name}");
+    }
 }

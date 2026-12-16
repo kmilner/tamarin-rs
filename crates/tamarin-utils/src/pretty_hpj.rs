@@ -20,11 +20,12 @@
 //!   printers.
 //!
 //! This file is the public API: the combinators, rendering, and the
-//! HtmlDoc/highlight layer.  Every combinator is O(1): it allocates one
-//! suspended thunk and evaluates nothing.  Rendering evaluates each part of a
-//! document at most once, and each layout decision looks at no more than a
-//! ribbon's width of output, as in HS.  No native recursion grows with the
-//! size of a document.
+//! HtmlDoc/highlight layer.  No combinator evaluates anything.  Each
+//! allocates one suspended thunk, and a list combinator one list cell per
+//! item as well, so a combinator costs O(1) for each document it is given.
+//! Rendering evaluates each part of a document at most once, and each layout
+//! decision looks at no more than a ribbon's width of output, as in HS.  No
+//! native recursion grows with the size of a document.
 //!
 //! Defaults: `lineWidth = 110` (HS src/Main/Console.hs), threaded into
 //! HughesPJ's `lineLength` field, `ribbonsPerLine = 1.5` (HS HughesPJ.hs),
