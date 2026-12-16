@@ -677,16 +677,7 @@ impl<'ctx> Reduction<'ctx> {
                 self.changed = ChangeIndicator::Changed;
             }
             for sub in sub_terms {
-                let sub_node = self.fresh_lvar("vk", tamarin_term::lterm::LSort::Node);
-                // requiresKU draws from the enclosing FreshT counter, which
-                // also reserves variables no longer visible in this system.
-                let sub_fa = crate::fact::ku_fact(sub);
-                self.insert_goal_with_loop_flag(Goal::Action(sub_node, sub_fa), looping);
-                self.insert_less(crate::constraint::constraints::LessAtom::new(
-                    sub_node,
-                    outer_node,
-                    crate::constraint::constraints::Reason::Adversary,
-                ));
+                self.require_ku_before(outer_node, sub, looping);
             }
             return;
         }
@@ -695,6 +686,25 @@ impl<'ctx> Reduction<'ctx> {
         if self.sys.goals.len() != before {
             self.changed = ChangeIndicator::Changed;
         }
+    }
+
+    /// Witness a constructor argument at a fresh, strictly earlier KU node.
+    pub(super) fn require_ku_before(
+        &mut self,
+        outer_node: NodeId,
+        sub: tamarin_term::lterm::LNTerm,
+        looping: bool,
+    ) {
+        let sub_node = self.fresh_lvar("vk", tamarin_term::lterm::LSort::Node);
+        // requiresKU draws from the enclosing FreshT counter, which
+        // also reserves variables no longer visible in this system.
+        let sub_fa = crate::fact::ku_fact(sub);
+        self.insert_goal_with_loop_flag(Goal::Action(sub_node, sub_fa), looping);
+        self.insert_less(crate::constraint::constraints::LessAtom::new(
+            sub_node,
+            outer_node,
+            crate::constraint::constraints::Reason::Adversary,
+        ));
     }
 
     /// HS `insertAtom` (Reduction.hs):

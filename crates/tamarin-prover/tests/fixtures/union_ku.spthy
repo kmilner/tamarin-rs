@@ -1,0 +1,28 @@
+theory UnionKUSame begin
+builtins: multiset
+
+lemma C_before: all-traces
+  "All #i. KU('x' ++ 'y' ++ 'z') @ i ==> Ex #j. KU('x' ++ 'y') @ j & j < i"
+
+lemma B_before: exists-trace
+  "Ex #i. KU('x' ++ 'y' ++ 'z') @ i & not (Ex #j. KU('x' ++ 'y') @ j & j < i)"
+
+lemma no_extra_copy:
+  "All #i. KU('x' ++ 'y' ++ 'z') @ i ==> Ex #j. KU('x' ++ 'x') @ j & j < i"
+
+lemma pair_grouping:
+  "All #i. KU(<'a', 'b', 'c'>) @ i
+   ==> Ex #j. KU(<'a', 'b'>) @ j & j < i"
+
+lemma strict:
+  "All #i. KU('x' ++ 'y' ++ 'z') @ i ==> Ex #j. KU('z' ++ 'x' ++ 'y') @ j & j < i"
+
+lemma A [reuse]:
+  "All x y #i. KU(x ++ y) @ i ==> Ex #j. KU(x) @ j & j < i"
+
+lemma C_after: all-traces
+  "All #i. KU('x' ++ 'y' ++ 'z') @ i ==> Ex #j. KU('x' ++ 'y') @ j & j < i"
+
+lemma B_after: exists-trace
+  "Ex #i. KU('x' ++ 'y' ++ 'z') @ i & not (Ex #j. KU('x' ++ 'y') @ j & j < i)"
+end

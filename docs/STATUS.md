@@ -140,6 +140,18 @@ all other text is ignored, including incomplete declarations, quotes, and bracke
   U+24D0), treats U+0085 and U+2028/2029 as whitespace, and uses full rather
   than single-character case mappings (`İ` lowercases to `i` plus U+0307).
   ASCII input is unaffected.
+- **Constructor KU annotations.** On a normal dependency graph, KU of a
+  pair or inverse requires earlier KU of its arguments. For multiset
+  union and Diffie–Hellman products, each nonempty proper group of
+  operands is also an argument under associativity and commutativity.
+  Multiplicities matter. Haskell visits only the individual flattened
+  operands, so substitution or lemma reuse can change the verdict
+  ([#59](https://github.com/kmilner/tamarin-rs/issues/59)).
+  Rust adds larger groups on demand for KU guards, existing actions and
+  KD ordering. An unconstrained guard can still match exponentially many
+  groups. These are annotations on normal graphs, separate from protocol
+  trace events. The input restriction on products outside exponents
+  still applies.
 
 ## Not yet ported
 

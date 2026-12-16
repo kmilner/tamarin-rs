@@ -1,0 +1,38 @@
+theory UnionKU begin
+builtins: multiset
+
+rule select:
+  [] --[ Selected('c' ++ 'i') ]-> []
+
+lemma via_variable:
+  "All x #i. KU(x ++ 'c') @ i & x = ('a' ++ 'b')
+   ==> Ex #j. KU(x) @ j & j < i"
+
+lemma via_constant:
+  "All #i. KU('a' ++ 'b' ++ 'c') @ i
+   ==> Ex #j. KU('a' ++ 'b') @ j & j < i"
+
+lemma shared:
+  "All #i #j. KU('a' ++ 'b' ++ 'c') @ i & KU('a' ++ 'b' ++ 'd') @ j
+   ==> Ex #k. KU('a' ++ 'b') @ k & k < i & k < j"
+
+lemma repeated:
+  "All #i. KU('a' ++ 'b' ++ 'a' ++ 'c') @ i
+   ==> Ex #j. KU('a' ++ 'a' ++ 'c') @ j & j < i"
+
+lemma pattern:
+  "All #i. KU('a' ++ 'b' ++ 'c' ++ 'd') @ i
+   ==> Ex x #j. KU('a' ++ x) @ j & j < i & x = ('c' ++ 'd')"
+
+lemma selected:
+  "All #i #k. KU('a' ++ 'b' ++ 'c' ++ 'd' ++ 'e' ++ 'f' ++
+                  'g' ++ 'h' ++ 'i' ++ 'j' ++ 'k' ++ 'l') @ i
+            & Selected('c' ++ 'i') @ k
+   ==> Ex x #j. KU(x) @ j & Selected(x) @ k & j < i"
+
+lemma distinct:
+  "All #i. KU('a' ++ 'b' ++ 'c') @ i & KU('a' ++ 'b') @ i ==> F"
+
+lemma repeated_witness: exists-trace
+  "Ex #i. KU('a' ++ 'b' ++ 'a' ++ 'c') @ i"
+end

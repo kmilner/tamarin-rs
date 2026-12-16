@@ -826,6 +826,189 @@ fn plain_route_does_not_truncate_long_linear_chains() {
     );
 }
 
+/// The guard KU(x) & x = a ++ c observes one group, even though
+/// matching KU(x) on its own would observe every group.
+#[test]
+fn equality_narrows_ku_before_ac_matching() {
+    use crate::atom::ProtoAtom;
+    use crate::constraint::constraints::Goal;
+    use crate::fact::ku_fact;
+    use crate::formula::Quantifier;
+    use crate::guarded::{close_guarded, gfalse};
+    use tamarin_term::function_symbols::AcSym;
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::maude_sig::{dh_maude_sig, mset_maude_sig};
+    use tamarin_term::term::f_app_ac;
+    use tamarin_term::vterm::var_term;
+
+    for (sym, sig) in [
+        (AcSym::Union, mset_maude_sig()),
+        (AcSym::Mult, dh_maude_sig()),
+    ] {
+        let Some(maude) = maude_with_sig(sig) else {
+            return;
+        };
+        let ctx = ProofContext::new(maude, Vec::new());
+        let mut red = Reduction::new(&ctx, System::empty());
+        let part = f_app_ac(sym, vec![pub_term("a"), pub_term("c")]);
+        let whole = f_app_ac(sym, vec![part.clone(), pub_term("b")]);
+        red.insert_goal(Goal::Action(
+            LVar::new("i", LSort::Node, 0),
+            ku_fact(whole.clone()),
+        ));
+        let x = LVar::new("x", LSort::Msg, 0);
+        let j = LVar::new("j", LSort::Node, 1);
+        red.sys.insert_lemmas([std::sync::Arc::new(close_guarded(
+            Quantifier::All,
+            vec![x, j],
+            vec![
+                ProtoAtom::Action(var_term(j), ku_fact(var_term(x))),
+                ProtoAtom::EqE(var_term(x), part.clone()),
+            ],
+            gfalse(),
+        ))]);
+        red.changed = ChangeIndicator::Unchanged;
+        assert!(matches!(
+            insert_implied_formulas_pass(&mut red).unwrap(),
+            SystemOutcome::Linear
+        ));
+        let groups: Vec<_> = red
+            .sys
+            .ku_actions()
+            .filter_map(|(_, _, t)| {
+                (t != &whole && crate::constraint::solver::reduction::ku_decomp_args(t).is_some())
+                    .then_some(t)
+            })
+            .collect();
+        assert_eq!(groups, [&part]);
+    }
+}
+
+/// Compare a guard that observes every KU with the eager construction in
+/// Lean's ku_union. Enumerate positions so equal operands can occur twice.
+#[test]
+fn ku_closure_matches_all_nonempty_submultisets() {
+    use crate::atom::ProtoAtom;
+    use crate::constraint::constraints::Goal;
+    use crate::fact::ku_fact;
+    use crate::formula::Quantifier;
+    use crate::guarded::{close_guarded, lift_free_atom, Guarded};
+    use std::collections::BTreeSet;
+    use tamarin_term::function_symbols::AcSym;
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::maude_sig::{dh_maude_sig, mset_maude_sig};
+    use tamarin_term::term::f_app_ac;
+    use tamarin_term::vterm::var_term;
+
+    for (op, sig) in [
+        (AcSym::Union, mset_maude_sig()),
+        (AcSym::Mult, dh_maude_sig()),
+    ] {
+        let Some(maude) = maude_with_sig(sig) else {
+            return;
+        };
+        let ctx = ProofContext::new(maude, Vec::new());
+        let mut red = Reduction::new(&ctx, System::empty());
+        let args = ["a", "b", "c", "a"].map(pub_term);
+        let full = (1 << args.len()) - 1;
+        let term = |mask: usize| {
+            f_app_ac(
+                op,
+                args.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, t)| t.clone())
+                    .collect(),
+            )
+        };
+        let i = red.fresh_lvar("i", LSort::Node);
+        red.insert_goal(Goal::Action(i, ku_fact(term(full))));
+        // All x #j. KU(x) @ j ==> x = x
+        let x = LVar::new("x", LSort::Msg, 0);
+        let j = LVar::new("j", LSort::Node, 1);
+        red.sys.insert_lemmas([std::sync::Arc::new(close_guarded(
+            Quantifier::All,
+            vec![x, j],
+            vec![ProtoAtom::Action(var_term(j), ku_fact(var_term(x)))],
+            Guarded::Atom(lift_free_atom(&ProtoAtom::EqE(var_term(x), var_term(x)))),
+        ))]);
+        let systems = simplify_system_with_fanout(&ctx, red.sys).unwrap();
+        let [sys] = systems.as_slice() else {
+            panic!("expected one system")
+        };
+        let expected: BTreeSet<_> = (1..=full).map(term).collect();
+        let actions = sys.all_ku_actions();
+        assert_eq!(actions.len(), expected.len());
+        assert_eq!(
+            actions
+                .iter()
+                .map(|(_, _, t)| (*t).clone())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+
+        let mut before = BTreeSet::new();
+        for a in 1..=full {
+            for b in 1..=full {
+                if a != b && a & b == a {
+                    before.insert((term(a), term(b)));
+                }
+            }
+        }
+        let adj = sys.build_always_before_adj();
+        for &(i, _, a) in &actions {
+            for &(j, _, b) in &actions {
+                assert_eq!(
+                    i != j && sys.always_before_with(&adj, &i, &j),
+                    before.contains(&(a.clone(), b.clone())),
+                    "{a:?} before {b:?}"
+                );
+            }
+        }
+    }
+}
+
+/// KD of a proper part is observable by N6 even without a KU guard.
+/// Only that part, the individual operands and the whole are required.
+#[test]
+fn kd_orders_a_single_demanded_subunion() {
+    use crate::constraint::constraints::Goal;
+    use crate::fact::{kd_fact, ku_fact};
+    use crate::rule::{IntrRuleACInfo, Rule, RuleInfo};
+    use tamarin_term::builtin::union;
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+
+    let Some(maude) = maude_with_sig(tamarin_term::maude_sig::mset_maude_sig()) else {
+        return;
+    };
+    let ctx = ProofContext::new(maude, Vec::new());
+    let kd = LVar::new("kd", LSort::Node, 0);
+    let ku = LVar::new("ku", LSort::Node, 1);
+    let part = union(pub_term("a"), pub_term("c"));
+    let whole = union(part.clone(), union(pub_term("b"), pub_term("d")));
+    let mut sys = System::empty();
+    sys.add_node(
+        kd,
+        Rule::new(
+            RuleInfo::Intr(IntrRuleACInfo::IRecv),
+            vec![],
+            vec![kd_fact(part.clone())],
+            vec![],
+        ),
+    );
+    let mut red = Reduction::new(&ctx, sys);
+    red.insert_goal(Goal::Action(ku, ku_fact(whole)));
+    let systems = simplify_system_with_fanout(&ctx, red.sys).unwrap();
+    let [sys] = systems.as_slice() else {
+        panic!("expected one system")
+    };
+    assert_eq!(sys.ku_actions().count(), 6);
+    let (i, _, _) = sys.ku_actions().find(|(_, _, t)| *t == &part).unwrap();
+    let adj = sys.build_always_before_adj();
+    assert!(sys.always_before_with(&adj, &kd, &i));
+    assert!(sys.always_before_with(&adj, &i, &ku));
+}
+
 /// CR-rule *N6* `exploitUniqueMsgOrder` (Simplify.hs) inserts
 /// `i_kd < i_ku` for every message that is both a KD conclusion and a KU
 /// action.  HS's `F.mapM_ insertLess … M.intersectionWith` has no condition.

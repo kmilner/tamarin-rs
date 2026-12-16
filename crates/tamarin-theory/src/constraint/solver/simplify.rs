@@ -599,6 +599,14 @@ fn eq_node_id(t: &tamarin_term::lterm::LNTerm) -> Option<crate::constraint::cons
     ))
 }
 
+mod ku;
+
+#[derive(Default)]
+pub(crate) struct GuardResults {
+    pub(crate) formulas: Vec<crate::guarded::Guarded>,
+    ku: Option<ku::Demands>,
+}
+
 /// CR-rule *S_∀*, HS `insertImpliedFormulas` (Simplify.hs) over
 /// `impliedFormulas` (System.hs): instantiate each universal formula and
 /// lemma at every matching assignment of the system's actions.
@@ -657,7 +665,11 @@ fn insert_implied_formulas_pass(
                 _ => None,
             })
             .collect();
-    if universals.is_empty() {
+    let mut results = GuardResults {
+        formulas: Vec::new(),
+        ku: (stable && ku::needed(&red.sys)).then(ku::Demands::default),
+    };
+    if universals.is_empty() && results.ku.is_none() {
         return Ok(SystemOutcome::Linear);
     }
 
@@ -674,7 +686,6 @@ fn insert_implied_formulas_pass(
     }
 
     let maude = red.ctx.maude.clone();
-    let mut new_formulas: Vec<Guarded> = Vec::new();
     // Stored formulas are kept in stored normal form, so a normalised
     // candidate is compared structurally, as `Stored.notMember` does.
     debug_assert!(red
@@ -684,49 +695,65 @@ fn insert_implied_formulas_pass(
         .chain(red.sys.solved_formulas.iter())
         .all(|f| crate::guarded::normalise_stored_formula_cow(f).is_none()));
     for (vars, guards, body) in &universals {
-        // HS `prepare` / `sortGAtoms` (System.hs, Guarded.hs): actions, then
-        // equalities, drive matching in that order; the remaining atoms
-        // become preconditions of the instance.
-        let action_guards: Vec<&AAtom<LNTerm>> = guards
-            .iter()
-            .filter(|a| matches!(a, ProtoAtom::Action(_, _)))
-            .collect();
-        let eq_guards: Vec<&AAtom<LNTerm>> = guards
-            .iter()
-            .filter(|a| matches!(a, ProtoAtom::EqE(_, _)))
-            .collect();
-        let mut driving_guards: Vec<&AAtom<LNTerm>> = Vec::new();
-        driving_guards.extend(action_guards);
-        driving_guards.extend(eq_guards);
-        let other_guards: Vec<&AAtom<LNTerm>> = guards
-            .iter()
-            .filter(|a| !matches!(a, ProtoAtom::Action(_, _) | ProtoAtom::EqE(_, _)))
-            .collect();
-
+        let mut driving = Vec::new();
+        let mut other_guards = Vec::new();
+        for a in guards {
+            match a {
+                ProtoAtom::Action(_, _) | ProtoAtom::EqE(_, _) => driving.push(a),
+                _ => other_guards.push(a),
+            }
+        }
+        // HS prepare / sortGAtoms visits actions before equalities. When
+        // KU can match hidden AC groups, first bind variables from other
+        // actions and equalities with a rigid side. Equalities with two
+        // open sides still need the action bindings.
+        let narrow_ku = results.ku.is_some()
+            && driving
+                .iter()
+                .any(|a| matches!(a, ProtoAtom::Action(_, fa) if fa.is_ku()));
+        driving.sort_by_key(|a| match a {
+            ProtoAtom::Action(_, fa) if narrow_ku && fa.is_ku() => 2,
+            ProtoAtom::EqE(s, t)
+                if narrow_ku
+                    && (!atom_has_unbound_pattern_var(s, vars)
+                        || !atom_has_unbound_pattern_var(t, vars)) =>
+            {
+                1
+            }
+            ProtoAtom::EqE(_, _) => 3,
+            _ => 0,
+        });
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
         try_match_all_guards(
             &maude,
             vars,
-            &driving_guards,
+            &driving,
             &sys_actions,
             &actions_by_tag,
             body,
             &red.sys,
             &other_guards,
-            &mut new_formulas,
+            &mut results,
         )?;
     }
-    if new_formulas.is_empty() {
-        return Ok(SystemOutcome::Linear);
+    // An implication can itself supply a requested KU action. Let the
+    // ordinary fixpoint settle before adding any missing witnesses.
+    if !results.formulas.is_empty() {
+        red.changed = ChangeIndicator::Changed;
+        return red.insert_formulas(results.formulas);
     }
-    red.changed = ChangeIndicator::Changed;
-    red.insert_formulas(new_formulas)
+    if let Some(demands) = results.ku {
+        for (outer, part) in demands.missing(red, fresh.next_index())? {
+            red.require_ku_before(outer, part, false);
+        }
+    }
+    Ok(SystemOutcome::Linear)
 }
 
 /// Try every assignment of system actions to the universal's action
 /// guards. For each consistent assignment that binds all universal
-/// vars, instantiate the body and add to `new_formulas`.
+/// vars, instantiate the body and add to `out.formulas`.
 pub(crate) fn try_match_all_guards(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     vars: &[tamarin_term::lterm::LVar],
@@ -739,7 +766,7 @@ pub(crate) fn try_match_all_guards(
     body: &crate::guarded::Guarded,
     sys: &crate::constraint::system::System,
     other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
-    out: &mut Vec<crate::guarded::Guarded>,
+    out: &mut GuardResults,
 ) -> Result<(), crate::prove::ProveError> {
     use crate::atom::ProtoAtom;
     use crate::guarded::subst_guarded;
@@ -760,7 +787,7 @@ pub(crate) fn try_match_all_guards(
         body: &crate::guarded::Guarded,
         sys: &crate::constraint::system::System,
         other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
-        out: &mut Vec<crate::guarded::Guarded>,
+        out: &mut GuardResults,
     ) -> Result<(), crate::prove::ProveError> {
         if guard_idx == guards.len() {
             // Every driving guard matched: the instance is
@@ -784,9 +811,9 @@ pub(crate) fn try_match_all_guards(
             ));
             if !crate::guarded::stores_contains(&sys.formulas, &implied)
                 && !crate::guarded::stores_contains(&sys.solved_formulas, &implied)
-                && !out.contains(&implied)
+                && !out.formulas.contains(&implied)
             {
-                out.push(implied);
+                out.formulas.push(implied);
             }
             return Ok(());
         }
@@ -795,6 +822,12 @@ pub(crate) fn try_match_all_guards(
                 // `applySkAction subst (a, fa)` (System.hs).
                 let g_fact_subst = tamarin_term::apply::Apply::apply(g_fact.clone(), acc);
                 let g_time_subst = tamarin_term::subst::apply_vterm(acc, g_time.clone());
+                if let Some(demands) = &mut out.ku
+                    && g_fact_subst.is_ku()
+                    && let Some(pattern) = g_fact_subst.terms().first()
+                {
+                    demands.observe(pattern, vars);
+                }
                 let tag_group = actions_by_tag
                     .get(&g_fact_subst.tag)
                     .map(|v| v.as_slice())
