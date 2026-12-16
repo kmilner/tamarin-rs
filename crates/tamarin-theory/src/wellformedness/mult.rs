@@ -51,9 +51,8 @@ use crate::theory::Theory;
 
 use super::{pretty_lnterm_list, pretty_var_list, WfError};
 
-/// HS `underlineTopic "Multiplication restriction of rules"`
-/// (Wellformedness.hs) — stored bare here because
-/// `render_wf_error_report` applies `underline_topic` once per group.
+pub(super) const UNSUPPORTED_MULTIPLICATION_TOPIC: &str =
+    "Unsupported multiplication outside exponents";
 const TOPIC: &str = "Multiplication restriction of rules";
 
 /// Port of HS `multRestrictedReport` (Wellformedness.hs):
@@ -114,7 +113,7 @@ pub(crate) fn unsupported_products_report<'a>(
         if !mults.is_empty() {
             let list = pretty_lnterm_list(&mults);
             out.push(WfError::underlined_block(
-                "Unsupported multiplication outside exponents",
+                UNSUPPORTED_MULTIPLICATION_TOPIC,
                 Doc::text(format!(
                     "Rule {} has products outside exponents:",
                     crate::rule::pretty_proto_rule_name(&rule.info.name).render()

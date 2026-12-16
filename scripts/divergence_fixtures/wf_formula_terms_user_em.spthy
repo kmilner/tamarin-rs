@@ -1,11 +1,5 @@
-// Category: the Formula terms check (`checkTerms`, Theory/Tools/
-// Wellformedness.hs) — a user-declared `em` without bilinear pairing.
-//
-// Without the `bilinear-pairing` builtin, `em/2` is an ordinary NoEq symbol
-// and the product with it is allowed: the lemma has no offender, so the
-// block is the success line.  With the builtin (wf_formula_terms_shapes,
-// formula_terms_offenders) the same `em` is the reducible bilinear map.  No
-// corpus theory declares its own `em`.
+// A user-declared em/2 is irreducible. The formula has no Formula terms
+// finding, but the outer DH product triggers the separate multiplication check.
 
 theory WfFormulaTermsUserEm
 begin

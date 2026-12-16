@@ -72,7 +72,7 @@ const ALLOWED_PARAGRAPH: &str = "The only allowed terms are public constants \
 /// HS `checkTerms header maudeSig fm` (Wellformedness.hs), the
 /// `checkTerms` arm of HS `formulaReports` (Wellformedness.hs), so the
 /// combined per-formula pass in [`super::formulas`] interleaves it with the
-/// other two arms.  `header` is HS's `"Lemma `n'"` / `"Restriction `n'"`;
+/// other formula checks.  `header` is HS's `"Lemma `n'"` / `"Restriction `n'"`;
 /// `sig` is the signature the `allowed` predicate classifies against
 /// (Wellformedness.hs).
 pub fn check_terms(sig: &MaudeSig, header: &str, fm: &LNFormula) -> Option<WfError> {

@@ -11,8 +11,6 @@ equations: fst(<x.1, x.2>) = x.1, snd(<x.1, x.2>) = x.2
 rule (modulo E) R:
    [ Fr( ~a ), Fr( ~b ) ] --[ Test( ~a ), Test2( ~b ) ]-> [ ]
 
-  /* has exactly the trivial AC variant */
-
 lemma OneOffenderGround:
   all-traces "∀ #i. (Test( (f('g', 'h')*em('g', 'h')) ) @ #i) ⇒ (⊥)"
 /*

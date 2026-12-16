@@ -773,25 +773,30 @@ pub fn equal_up_to_terms(ru_ac: &ProtoRuleAC, ru_e: &ProtoRuleE) -> bool {
         && same_tags(&ru_ac.actions, &ru_e.actions)
 }
 
+/// Collect outermost DH products, skipping the exponent of each power.
+pub(crate) fn products_outside_exponents<'a, A>(
+    term: &'a tamarin_term::term::Term<A>,
+    out: &mut Vec<&'a tamarin_term::term::Term<A>>,
+) {
+    use tamarin_term::function_symbols::{AcSym, FunSym};
+    use tamarin_term::term::Term;
+    match term {
+        Term::App(FunSym::Ac(AcSym::Mult), _) => out.push(term),
+        Term::App(FunSym::NoEq(sym), args) if sym.is_exp_sym() && args.len() == 2 => {
+            products_outside_exponents(&args[0], out);
+        }
+        Term::App(_, args) => {
+            for arg in args.iter() {
+                products_outside_exponents(arg, out);
+            }
+        }
+        Term::Lit(_) => {}
+    }
+}
+
 /// Products in premises, actions or conclusions outside exponent positions
 /// cannot be exported as original E rules.
 pub fn rule_products_outside_exponents<I>(rule: &Rule<I>) -> Vec<LNTerm> {
-    fn products(term: &LNTerm, out: &mut Vec<LNTerm>) {
-        use tamarin_term::function_symbols::{AcSym, FunSym};
-        use tamarin_term::term::Term;
-        match term {
-            Term::App(FunSym::Ac(AcSym::Mult), _) => out.push(term.clone()),
-            Term::App(FunSym::NoEq(sym), args) if sym.is_exp_sym() && args.len() == 2 => {
-                products(&args[0], out);
-            }
-            Term::App(_, args) => {
-                for arg in args.iter() {
-                    products(arg, out);
-                }
-            }
-            Term::Lit(_) => {}
-        }
-    }
     let mut out = Vec::new();
     for term in rule
         .premises
@@ -800,9 +805,9 @@ pub fn rule_products_outside_exponents<I>(rule: &Rule<I>) -> Vec<LNTerm> {
         .chain(&rule.conclusions)
         .flat_map(|f| f.terms().iter())
     {
-        products(term, &mut out);
+        products_outside_exponents(term, &mut out);
     }
-    out
+    out.into_iter().cloned().collect()
 }
 
 /// Name of the numbered member of a protocol rule family.

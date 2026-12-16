@@ -1,1 +1,8 @@
-/* All wellformedness checks were successful. */
+WARNING: the following wellformedness checks failed!
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `L1' has products outside exponents:
+    ∀ #i. (Test( (em('g', 'h')*f('g', 'h')) ) @ #i) ⇒ (⊥)
+*/
