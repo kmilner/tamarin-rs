@@ -110,7 +110,7 @@ fn pretty_last(sys: &System) -> Doc {
 /// by a blank line (`vsep` = fold `$--$`).
 fn pretty_formula_set(items: &[std::sync::Arc<Guarded>]) -> Doc {
     if items.is_empty() {
-        return Doc::Empty;
+        return Doc::empty();
     }
     let mut sorted = formulas_in_set_order(items);
     sorted.dedup();

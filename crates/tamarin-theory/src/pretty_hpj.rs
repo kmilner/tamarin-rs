@@ -15,7 +15,7 @@ pub use tamarin_utils::pretty_hpj::*;
 /// right-folds [`above_blank`] over `ds`, separating the documents with empty
 /// lines.
 pub fn vsep(ds: Vec<Doc>) -> Doc {
-    let mut acc = Doc::Empty;
+    let mut acc = Doc::empty();
     for d in ds.into_iter().rev() {
         acc = above_blank(d, acc);
     }

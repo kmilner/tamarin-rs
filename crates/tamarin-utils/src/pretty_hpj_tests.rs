@@ -34,9 +34,9 @@ impl Val {
 
 /// A recursive-descent reader of HughesPJ expressions: string and char
 /// literals, integers, lists, parentheses, the combinators `text`, `char`,
-/// `empty`, `nest`, `sep`, `fsep`, `fcat`, `hcat`, `hsep`, `vcat` and
-/// `punctuate`, and the operators `<>`/`<+>` (infixl 6) and `$$`/`$+$`
-/// (infixl 5).  `text ""` is HS's zero-width text, not `empty`.
+/// `zeroWidthText`, `empty`, `nest`, `sep`, `fsep`, `fcat`, `hcat`, `hsep`,
+/// `vcat` and `punctuate`, and the operators `<>`/`<+>` (infixl 6) and
+/// `$$`/`$+$` (infixl 5).  `text ""` is HS's zero-width text, not `empty`.
 struct Expr<'a> {
     src: &'a str,
     pos: usize,
@@ -110,6 +110,12 @@ impl<'a> Expr<'a> {
             "char" => match self.atom() {
                 Val::Str(s) => Val::Doc(Doc::char(s.chars().next().unwrap())),
                 _ => panic!("char takes a char"),
+            },
+            // HS `zeroWidthText`, the markup run `with_tag` builds.  The port
+            // never builds an empty one, so the tables do not use it either.
+            "zeroWidthText" => match self.atom() {
+                Val::Str(s) if !s.is_empty() => Val::Doc(Doc::text_w(&s, 0)),
+                _ => panic!("zeroWidthText takes a non-empty string"),
             },
             "nest" => match self.atom() {
                 Val::Int(k) => Val::Doc(self.atom().doc().nest(k)),
@@ -211,6 +217,174 @@ fn every_hpj_layout_row_renders_as_hughes_pj() {
         rows += 1;
     }
     assert!(rows > 0);
+}
+
+/// The differential fuzz table: seeded random documents with the bytes the
+/// real pretty-1.1.3.6 renders, from `scripts/capture_hpj_fuzz.py`.
+/// Columns: `name, mode, width, ribbon, doc, expected`; `mode` is `page`
+/// ([`Doc::render_with`]) or `oneline` ([`Doc::one_line_render`]).
+const HPJ_FUZZ_CASES: &str = include_str!("hpj_fuzz_cases.tsv");
+
+#[test]
+fn every_hpj_fuzz_row_renders_as_hughes_pj() {
+    let mut rows = 0;
+    let mut failures = Vec::new();
+    for line in HPJ_FUZZ_CASES.lines() {
+        if line.starts_with('#') || line.starts_with("name\t") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [name, mode, width, ribbon, doc, expected] = cols[..] else {
+            panic!("malformed row: {line:?}");
+        };
+        let d = Expr::parse(doc);
+        let out = match mode {
+            "page" => d.render_with(width.parse().unwrap(), ribbon.parse().unwrap()),
+            "oneline" => d.one_line_render(),
+            other => panic!("{name}: unknown mode {other:?}"),
+        };
+        if out != unescape(expected) {
+            failures.push(format!(
+                "{name} ({mode} {width}/{ribbon}): {doc}\n  want {expected:?}\n  got  {out:?}"
+            ));
+        }
+        rows += 1;
+    }
+    assert!(rows > 1000, "fuzz table too small: {rows} rows");
+    assert!(
+        failures.is_empty(),
+        "{} of {rows} fuzz rows differ from pretty-1.1.3.6; first ones:\n{}",
+        failures.len(),
+        failures[..failures.len().min(8)].join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scaling: rendering work is linear in the output, and nothing recurses
+// natively in proportion to the document.
+// ---------------------------------------------------------------------------
+
+/// `f(a, b, …)` the way `pp_fun` (`tamarin-term` `pretty.rs`) prints an
+/// application: `text "f(" <> fsep (punctuate comma args) <> text ")"`.
+fn fun(f: &str, args: Vec<Doc>) -> Doc {
+    Doc::text(format!("{f}("))
+        .beside(fsep(punctuate(Doc::char(','), args)))
+        .beside(Doc::text(")"))
+}
+
+/// A balanced binary term of the given depth, built without sharing.
+fn tree(depth: u32) -> Doc {
+    if depth == 0 {
+        Doc::text("~k")
+    } else {
+        fun("f", vec![tree(depth - 1), tree(depth - 1)])
+    }
+}
+
+/// `g(~k, …, ~k)` with `n` arguments: one `fsep` of `n` items.
+fn wide(n: usize) -> Doc {
+    fun("g", (0..n).map(|_| Doc::text("~k")).collect())
+}
+
+/// A formula-like nest of `sep`s, the shape `nest_short_doc` and the formula
+/// printers build.
+fn nested_sep(depth: u32) -> Doc {
+    if depth == 0 {
+        Doc::text("A(x)")
+    } else {
+        sep(vec![
+            Doc::text("All x."),
+            nested_sep(depth - 1).nest(2),
+            Doc::text("==>"),
+            nested_sep(depth - 1).nest(2),
+        ])
+    }
+}
+
+/// `vcat` of `n` lines, each a short `fsep`.
+fn lines(n: usize) -> Doc {
+    vcat(
+        (0..n)
+            .map(|i| fsep(vec![Doc::text(format!("line{i}")), Doc::text("=")]).nest(2))
+            .collect(),
+    )
+}
+
+/// Render `d` at the CLI width; the output and the number of suspensions
+/// the evaluator applied.
+fn measured(d: Doc) -> (String, u64) {
+    let before = thunk::applies();
+    let out = d.render_with(LINE_LENGTH, RIBBON);
+    (out, thunk::applies() - before)
+}
+
+/// The evaluator's work per output byte stays flat as a document grows 16×.
+/// The eager engine this replaced did about 5× the work per doubling of a
+/// term (an f(·,·) tree of depth 14 took 24 s to render).  The bounds leave
+/// room for the mild logarithmic factor of nested layout choices: a tree
+/// measured 17.6 steps/byte at depth 8, 21.3 at depth 12 and 24.2 at depth 16.
+#[test]
+fn rendering_work_is_linear_in_the_output() {
+    let shapes: [(&str, fn(u32) -> Doc, u32, u32); 4] = [
+        ("tree", tree, 8, 12),
+        ("wide", |e| wide(1 << e), 8, 12),
+        ("nested_sep", nested_sep, 6, 10),
+        ("lines", |e| lines(1 << e), 8, 12),
+    ];
+    for (name, build, small, large) in shapes {
+        let (s_out, s_work) = measured(build(small));
+        let (l_out, l_work) = measured(build(large));
+        assert!(
+            l_out.len() >= 12 * s_out.len(),
+            "{name}: inputs too close in size"
+        );
+        let s_rate = s_work as f64 / s_out.len() as f64;
+        let l_rate = l_work as f64 / l_out.len() as f64;
+        assert!(
+            l_rate <= 1.5 * s_rate && l_rate <= 32.0,
+            "{name}: {s_rate:.2} steps/byte at {} bytes, {l_rate:.2} at {} bytes",
+            s_out.len(),
+            l_out.len()
+        );
+    }
+}
+
+/// Rendering a large document needs no stack in proportion to it: the
+/// eager engine overflowed the 8 MiB main stack on a term of depth 12.
+#[test]
+fn rendering_a_large_document_runs_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let deep = tree(14).render_with(LINE_LENGTH, RIBBON);
+            assert_eq!(deep.matches("~k").count(), 1 << 14);
+            let broad = wide(100_000).render_with(LINE_LENGTH, RIBBON);
+            assert_eq!(broad.matches("~k").count(), 100_000);
+            let flat = tree(14).one_line_render();
+            assert!(!flat.contains('\n'));
+        })
+        .expect("spawn the small-stack thread")
+        .join()
+        .expect("rendering on a 256 KiB stack");
+}
+
+#[test]
+fn fits_uses_the_frame_stack_for_long_lines() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            const N: usize = 512;
+            let flat = fun("LIST", vec![Doc::text("x"); N]);
+            assert_eq!(
+                flat.render_with(FLAT_WIDTH, FLAT_WIDTH),
+                format!("LIST({})", vec!["x"; N].join(", "))
+            );
+            let markup = fcat(vec![Doc::text_w("<b>", 0); N]);
+            assert_eq!(markup.render_with(LINE_LENGTH, RIBBON), "<b>".repeat(N));
+        })
+        .expect("spawn the small-stack thread")
+        .join()
+        .expect("layout choices fit a 256 KiB stack");
 }
 
 #[test]

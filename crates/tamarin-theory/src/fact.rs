@@ -661,7 +661,7 @@ fn pp_fact<T>(pp_term: &dyn Fn(&T) -> Doc, n: &str, ts: &[T]) -> Doc {
 /// the order a `BTreeSet` iterates in.
 fn pp_ann(ann: &BTreeSet<FactAnnotation>) -> Doc {
     if ann.is_empty() {
-        return Doc::Empty;
+        return Doc::empty();
     }
     let items: Vec<Doc> = ann
         .iter()
