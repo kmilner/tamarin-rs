@@ -126,7 +126,7 @@ pub(super) fn dot_graph_compact(
             .edges
             .iter()
             .filter_map(|e| match e {
-                GEdge::System(src, _) => Some(src.0),
+                GEdge::System(src, _) | GEdge::Collapsed(src, _, _) => Some(src.0),
                 _ => None,
             })
             .collect(),
@@ -366,7 +366,7 @@ fn mk_node(
     env: &Env<'_>,
     v: &NodeId,
     ru: &RuleACInst,
-    node_attrs: Vec<(String, String)>,
+    mut node_attrs: Vec<(String, String)>,
 ) -> Vec<(RowKey, DotNodeId)> {
     let ps = render_row(
         ru.premises
@@ -383,15 +383,27 @@ fn mk_node(
             .map(|(i, fa)| (RowKey::Conc(i), fact_doc_of(fa)))
             .collect(),
     );
+    let collapsed = env.graph.repr.collapsed.contains(v);
+    let mut extra = Vec::new();
+    if collapsed {
+        extra.push(("peripheries".to_string(), "2".to_string()));
+    }
     if env.opts.compact && is_intruder_or_fresh(ru) {
         // `CompactBoringNodes`: one ellipse, and EVERY prem/act/conc key maps
         // to its bare id (no ports).
-        let lbl = if env.has_outgoing.contains(v) {
+        let derived = match &ru.info {
+            RuleInfo::Intr(info) if crate::rule::is_isend_rule_info(info) => ru.actions.first(),
+            _ => ru.conclusions.first(),
+        };
+        let lbl = if let (true, Some(fact)) = (collapsed, derived) {
+            let label = fact_doc_of(fact).render_with(DEFAULT_LINE_LENGTH, DEFAULT_RIBBON);
+            format!("{v} : {label}")
+        } else if env.has_outgoing.contains(v) {
             format!("{} : {}", v, rule_case_name(ru))
         } else {
             as_.iter().map(|(_, s)| s.as_str()).collect::<String>()
         };
-        let nid = mk_simple_node(g, &lbl, Vec::new());
+        let nid = mk_simple_node(g, &lbl, extra);
         ps.iter()
             .chain(as_.iter())
             .chain(cs.iter())
@@ -411,6 +423,7 @@ fn mk_node(
                 )
             })
             .collect();
+        node_attrs.extend(extra);
         record(g, &vcat_records(rows), node_attrs).1
     }
 }
@@ -479,7 +492,7 @@ fn all_rto_colors(mut reasons: Vec<Reason>) -> String {
 /// Port of `dotEdge`'s non-less arms (System/Dot.hs).
 fn dot_edge(g: &mut DotGraph, st: &DotState, env: &Env<'_>, edge: &GEdge) {
     let (src, tgt, style) = match edge {
-        GEdge::System(src, tgt) => {
+        GEdge::System(src, tgt) | GEdge::Collapsed(src, tgt, _) => {
             // `[("style","bold"),("weight","10.0")]` — HS spells the weight as
             // a Double, so `showAttr` quotes `"10.0"`.
             let style = match classify_edge(&env.orig_node_map, src, tgt) {
@@ -503,7 +516,11 @@ fn dot_edge(g: &mut DotGraph, st: &DotState, env: &Env<'_>, edge: &GEdge) {
     // HS `getState` `error`s on an endpoint that was never emitted, killing the
     // run; drop the edge instead so a repr divergence shows up as a missing
     // line rather than a crash.
-    let (Some(s), Some(t)) = (st.ds_concs.get(src), st.ds_prems.get(tgt)) else {
+    let dest = match edge {
+        GEdge::Collapsed(_, _, id) => st.ds_nodes.get(id),
+        _ => st.ds_prems.get(tgt),
+    };
+    let (Some(s), Some(t)) = (st.ds_concs.get(src), dest) else {
         return;
     };
     g.edge(s.clone(), t.clone(), style);
@@ -630,10 +647,7 @@ fn graph_sinks(repr: &GraphRepr) -> Vec<NodeId> {
         .edges
         .iter()
         .chain(repr.clusters.iter().flat_map(|c| c.edges.iter()))
-        .map(|e| match e {
-            GEdge::System(src, _) | GEdge::UnsolvedChain(src, _) => src.0,
-            GEdge::Less(la) => la.smaller,
-        })
+        .map(|e| e.endpoints().0)
         .collect();
     repr.nodes
         .iter()

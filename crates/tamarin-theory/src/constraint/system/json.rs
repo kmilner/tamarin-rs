@@ -195,8 +195,8 @@ impl EdgeClass {
         }
     }
 
-    /// `jgeRelation` (JSON.hs): `getRelationType` for a `SystemEdge`,
-    /// a literal for the other two edge kinds.
+    /// System and collapsed edges derive their relation from the fact.
+    /// Chains and ordering edges use a fixed relation.
     fn relation(&self) -> &'static str {
         match self {
             EdgeClass::SystemK => "KFact",
@@ -211,7 +211,7 @@ impl EdgeClass {
 
 fn classify_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> EdgeClass {
     match edge {
-        GEdge::System(src, tgt) => {
+        GEdge::System(src, tgt) | GEdge::Collapsed(src, tgt, _) => {
             let prem = resolve_node_prem_fact(tgt, rules);
             let conc = resolve_node_conc_fact(src, rules);
             if edge_fact_check(prem, conc, LNFact::is_k_fact) {
@@ -356,11 +356,14 @@ fn json_stub_fact(id: String) -> Value {
 
 /// Port of `graphNodeToJSONGraphNode` (JSON.hs).  `jgnMetadata` and
 /// `jgnColor` are omitted when absent (JSON.hs).
-fn json_node(node: &GNode, color_map: &NodeColorMap) -> Value {
+fn json_node(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value {
     let nid = node.id.to_string();
     match &node.ty {
         NodeType::System(ru) => {
             let mut fields: Vec<(&str, Value)> = Vec::with_capacity(5);
+            if graph.repr.collapsed.contains(&node.id) {
+                fields.push(("jgnCollapsed", Value::Bool(true)));
+            }
             if let Some(rgb) = color_map.lookup_node(&node.id) {
                 fields.push((
                     "jgnColor",
@@ -425,8 +428,8 @@ fn json_node(node: &GNode, color_map: &NodeColorMap) -> Value {
     }
 }
 
-/// Port of `graphEdgeToJSONGraphEdge` (JSON.hs).  Less-edges address
-/// their endpoints by bare node id; the other two kinds use record ports.
+/// System and chain edges join record ports. Collapsed edges target a
+/// visible node directly, and ordering edges use node IDs at both ends.
 fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
     let class = classify_edge(edge, rules);
     let color = Value::String(class.color().to_string());
@@ -444,6 +447,16 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
                 Value::String(format!("{}:p{}", tgt.0, tgt.1 .0)),
             ),
         ]),
+        GEdge::Collapsed(src, _, target) => object([
+            ("jgeCollapsed", Value::Bool(true)),
+            ("jgeColor", color),
+            ("jgeRelation", relation),
+            (
+                "jgeSource",
+                Value::String(format!("{}:c{}", src.0, src.1 .0)),
+            ),
+            ("jgeTarget", Value::String(target.to_string())),
+        ]),
         GEdge::Less(la) => object([
             ("jgeColor", color),
             ("jgeRelation", relation),
@@ -454,7 +467,12 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
 }
 
 /// Port of `graphClusterToJSONGraphCluster` (JSON.hs).
-fn json_cluster(cluster: &Cluster, rules: &NodeRuleMap<'_>, color_map: &NodeColorMap) -> Value {
+fn json_cluster(
+    cluster: &Cluster,
+    graph: &Graph<'_>,
+    rules: &NodeRuleMap<'_>,
+    color_map: &NodeColorMap,
+) -> Value {
     object([
         (
             "jgcEdges",
@@ -467,7 +485,7 @@ fn json_cluster(cluster: &Cluster, rules: &NodeRuleMap<'_>, color_map: &NodeColo
                 cluster
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, color_map))
+                    .map(|n| json_node(n, graph, color_map))
                     .collect(),
             ),
         ),
@@ -502,7 +520,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .clusters
                     .iter()
-                    .map(|c| json_cluster(c, &rules, color_map))
+                    .map(|c| json_cluster(c, graph, &rules, color_map))
                     .collect(),
             ),
         ),
@@ -526,7 +544,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, color_map))
+                    .map(|n| json_node(n, graph, color_map))
                     .collect(),
             ),
         ),
