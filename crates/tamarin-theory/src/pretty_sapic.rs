@@ -157,10 +157,19 @@ fn render_msr(
         MsrPrinter::Sapic => Some(match_vars),
         MsrPrinter::Attribute => None,
     };
+    // Rule attributes render MSR facts through toLNFact: types affect the
+    // generated rule name, but are erased from this diagnostic process text.
+    let pp_fact = |f: &SapicLNFact, mv: Option<&BTreeSet<SapicLVar>>| {
+        if printer == MsrPrinter::Attribute {
+            crate::fact::pretty_lnfact(&crate::sapic::to_ln_fact(f))
+        } else {
+            sapic_fact_doc(f, mv)
+        }
+    };
 
     // `ppFactsList list = fsep [ "[", fsep (punctuate "," (map ppFact list)), "]" ]`.
     let pp_facts_list = |facts: &[SapicLNFact], mv: Option<&BTreeSet<SapicLVar>>| -> Doc {
-        let inner: Vec<Doc> = facts.iter().map(|f| sapic_fact_doc(f, mv)).collect();
+        let inner: Vec<Doc> = facts.iter().map(|f| pp_fact(f, mv)).collect();
         hpj::fsep(vec![
             Doc::char('['),
             hpj::fsep(hpj::punctuate(Doc::char(','), inner)),
@@ -173,7 +182,7 @@ fn render_msr(
         Doc::text("-->")
     } else {
         // map ppFact acts ++ map ppRestr' restr
-        let mut items: Vec<Doc> = acts.iter().map(|f| sapic_fact_doc(f, None)).collect();
+        let mut items: Vec<Doc> = acts.iter().map(|f| pp_fact(f, None)).collect();
         for phi in rest {
             // `ppRestr' fact = operator_ "_restrict(" <> ppRestr fact <>
             // operator_ ")"` (Theory/Model/Rule.hs#ppRestr') with
@@ -290,10 +299,7 @@ fn pretty_sapic_comb(c: &ProcessCombinator<SapicLVar>) -> String {
                 ))
             )
         }
-        // HS `prettySapicComb (Lookup t v) = "lookup "++ p t ++ " as " ++ show v`
-        // (Theory/Sapic/Process.hs).  `show v` on an (untyped) `SapicLVar` is just the
-        // LVar display name (`x.1`); a typed var would append `:type`, but
-        // lookup binders are never typed by inference (`typeWithVar`).
+        // `show v` includes the binder's inferred type when present.
         ProcessCombinator::Lookup(t, v) => {
             format!("lookup {} as {v}", pretty_sapic_term(t))
         }

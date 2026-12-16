@@ -13,7 +13,7 @@
 //! - `exceptions` ← `Sapic.Exceptions` (the `WFerror` texts)
 //! - [`facts`] ← `Sapic.Facts`
 //! - [`let_destructors`] ← `Sapic.LetDestructors`
-//! - [`locks`] ← `Sapic.Locks` (lock annotation; `checkLocks` not ported)
+//! - [`locks`] ← `Sapic.Locks` (lock annotation and matching)
 //! - [`progress_function`] ← `Sapic.ProgressFunction`
 //! - [`progress_translation`] ← `Sapic.ProgressTranslation`
 //! - [`reliable_channel`] ← `Sapic.ReliableChannelTranslation`
@@ -23,8 +23,7 @@
 //!   gated on `options: translation-state-optimisation` / `_stateChannelOpt`)
 //! - [`translate`] / [`apply`] ← top-level `Sapic`
 //! - [`typing`] / [`type_theory`] ← `Sapic.Typing`
-//! - [`warnings`] ← `Sapic.Warnings` (SAPIC-process wellformedness report;
-//!   bound-twice / `WFBoundTwice` arm — `checkLocks` arm deferred)
+//! - [`warnings`] ← `Sapic.Warnings` (repeated bindings and lock warnings)
 //!
 //! The parser-AST → `PlainProcess` conversion, with the process-call
 //! inlining HS performs in its parser, lives in

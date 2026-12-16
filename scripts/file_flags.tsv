@@ -158,3 +158,16 @@ regression/trace/soundness-sapic-state-parallel-independent.spthy	--quit-on-warn
 regression/trace/soundness-sapic-state-phases.spthy	--quit-on-warning
 regression/trace/soundness-sapic-state-supported.spthy	--quit-on-warning
 regression/trace/subterm-witness-public.spthy	--quit-on-warning
+regression/sapic/sapic-nested-closed-scope.spthy	--quit-on-warning
+regression/sapic/sapic-nested-local-pattern-name.spthy	--quit-on-warning
+regression/trace/sapic-else-binding-scope.spthy	--quit-on-warning
+regression/trace/sapic-embedded-msr-binding.spthy	--quit-on-warning
+regression/trace/sapic-empty-parameter-scope.spthy	--quit-on-warning
+regression/trace/sapic-inferred-location-types.spthy	--quit-on-warning
+regression/trace/sapic-inferred-lock-types.spthy	--quit-on-warning
+regression/trace/sapic-nested-call-caller-scope.spthy	--quit-on-warning
+regression/trace/sapic-nested-call-parameter-scope.spthy	--quit-on-warning
+regression/trace/sapic-nested-parameter-capture.spthy	--quit-on-warning
+regression/trace/sapic-process-call-caller-scope.spthy	--quit-on-warning
+regression/trace/sapic-process-call-location-scope.spthy	--quit-on-warning
+regression/trace/sapic-variant-action-control.spthy	--quit-on-warning

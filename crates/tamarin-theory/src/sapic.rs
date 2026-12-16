@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 use tamarin_term::lterm::{lift_free, BVar, LNTerm, LVar, Name};
 use tamarin_term::subst::Subst;
-use tamarin_term::term::{f_app, map_lits};
+use tamarin_term::term::f_app;
 use tamarin_term::vterm::{Lit, VTerm};
 
 use crate::atom::map_atom;
@@ -98,12 +98,21 @@ pub type SapicNFormula<V> = SyntacticNFormula<V>;
 /// HS `SapicFormula` (Theory/Sapic/Term.hs).
 pub type SapicFormula = SapicNFormula<SapicLVar>;
 
+/// Change variable annotations without changing operand order, like SAPIC's
+/// `fmap`. Re-sorting AC terms here would change rule names and lock matching.
+pub fn map_term_vars<V, W>(t: &SapicNTerm<V>, f: &impl Fn(&V) -> W) -> SapicNTerm<W> {
+    match t {
+        VTerm::Lit(Lit::Var(v)) => VTerm::Lit(Lit::Var(f(v))),
+        VTerm::Lit(Lit::Con(c)) => VTerm::Lit(Lit::Con(*c)),
+        VTerm::App(sym, args) => {
+            VTerm::App(*sym, args.iter().map(|a| map_term_vars(a, f)).collect())
+        }
+    }
+}
+
 /// HS `toLNTerm` (Theory/Sapic/Term.hs): drop every variable's type tag.
 pub fn to_ln_term(t: &SapicTerm) -> LNTerm {
-    map_lits(t, &mut |lit| match lit {
-        Lit::Var(sv) => Lit::Var(sv.var),
-        Lit::Con(c) => Lit::Con(*c),
-    })
+    map_term_vars(t, &|sv| sv.var)
 }
 
 /// HS `toLNFact` (Theory/Sapic/Term.hs).
@@ -111,21 +120,9 @@ pub fn to_ln_fact(f: &SapicLNFact) -> LNFact {
     f.map_ref(to_ln_term)
 }
 
-/// HS `toLFormula` (Theory/Sapic/Term.hs): replace each free
-/// variable by its `LVar`, dropping the type tag.  The four nested `fmap`s
-/// under `mapAtoms` reach the atom's terms, each term's literals, each
-/// literal's variable and the `BVar` inside it, so a bound De Bruijn index
-/// and the binder hints cross unchanged.
+/// HS `toLFormula` drops the type tag on each free variable.
 pub fn to_lformula(f: &SapicFormula) -> SyntacticLNFormula {
-    map_atoms(f.clone(), &mut |_, a| {
-        map_atom(a, &mut |t| {
-            map_lits(t, &mut |l| match l {
-                Lit::Con(c) => Lit::Con(*c),
-                Lit::Var(BVar::Bound(i)) => Lit::Var(BVar::Bound(*i)),
-                Lit::Var(BVar::Free(v)) => Lit::Var(BVar::Free(v.to_lvar())),
-            })
-        })
-    })
+    crate::formula::map_free_vars(f.clone(), |v| v.to_lvar())
 }
 
 // =============================================================================
@@ -141,6 +138,8 @@ pub struct ProcessParsedAnnotation {
     /// Substitution that maps renamed variables back to the user's
     /// original names. Empty until uniqueness renaming has run.
     pub back_substitution: Subst<Name, LVar>,
+    /// Binders freshened or owned by a closed call, at this node only.
+    pub generated_binders: Vec<SapicLVar>,
 }
 
 impl ProcessParsedAnnotation {
@@ -148,8 +147,16 @@ impl ProcessParsedAnnotation {
         Self::default()
     }
 
-    pub fn map_location(mut self, f: impl FnOnce(SapicTerm) -> SapicTerm) -> Self {
-        self.location = self.location.map(f);
+    pub fn map_terms(mut self, mut f: impl FnMut(SapicTerm) -> SapicTerm) -> Self {
+        self.location = self.location.map(&mut f);
+        self.generated_binders = self
+            .generated_binders
+            .into_iter()
+            .filter_map(|v| match f(tamarin_term::vterm::var_term(v)) {
+                tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(v)) => Some(v),
+                _ => None,
+            })
+            .collect();
         self
     }
 
@@ -161,10 +168,13 @@ impl ProcessParsedAnnotation {
             (l1, None) => l1,
         };
         let back_substitution = self.back_substitution.compose(&other.back_substitution);
+        let mut generated_binders = self.generated_binders;
+        generated_binders.extend(other.generated_binders);
         ProcessParsedAnnotation {
             process_names: names,
             location,
             back_substitution,
+            generated_binders,
         }
     }
 }
@@ -382,70 +392,78 @@ pub enum ProcessField<'a, V> {
 }
 
 impl<Ann, V> Process<Ann, V> {
-    pub fn for_each_field<'a>(&'a self, mut visit: impl FnMut(ProcessField<'a, V>)) {
-        use ProcessCombinator as C;
-        use ProcessField::*;
-        use SapicAction as A;
+    pub fn for_each_field<'a>(&'a self, visit: impl FnMut(ProcessField<'a, V>)) {
         match self {
-            Process::Null(_) => {}
-            Process::Action(action, _, _) => match action {
-                A::Rep => {}
-                A::New(v) => visit(Variable(v)),
-                A::ChIn {
-                    chan,
-                    msg,
-                    match_vars,
-                } => {
-                    chan.iter().chain([msg]).for_each(|t| visit(Term(t)));
-                    visit(MatchVariables(match_vars));
-                }
-                A::ChOut { chan, msg } => chan.iter().chain([msg]).for_each(|t| visit(Term(t))),
-                A::Insert(a, b) => {
-                    visit(Term(a));
-                    visit(Term(b));
-                }
-                A::Delete(t) | A::Lock(t) | A::Unlock(t) => visit(Term(t)),
-                A::Event(f) => f.terms().iter().for_each(|t| visit(Term(t))),
-                A::ProcessCall(_, args) => args.iter().for_each(|t| visit(Term(t))),
-                A::Msr {
-                    prems,
-                    acts,
-                    concs,
-                    rest,
-                    match_vars,
-                } => {
-                    for fact in prems.iter().chain(acts).chain(concs) {
-                        fact.terms().iter().for_each(|t| visit(Term(t)));
-                    }
-                    rest.iter().for_each(|f| visit(Formula(f)));
-                    visit(MatchVariables(match_vars));
-                }
-            },
-            Process::Comb(comb, _, _, _) => match comb {
-                C::Parallel | C::Ndc => {}
-                C::Cond(f) => visit(Formula(f)),
-                C::CondEq(a, b) => {
-                    visit(Term(a));
-                    visit(Term(b));
-                }
-                C::Lookup(t, v) => {
-                    visit(Term(t));
-                    visit(Variable(v));
-                }
-                C::Let {
-                    left,
-                    right,
-                    match_vars,
-                } => {
-                    visit(Term(left));
-                    visit(Term(right));
-                    visit(MatchVariables(match_vars));
-                }
-            },
+            Self::Null(_) => {}
+            Self::Action(a, _, _) => a.for_each_field(visit),
+            Self::Comb(c, _, _, _) => c.for_each_field(visit),
         }
     }
 }
-
+impl<V> SapicAction<V> {
+    pub(crate) fn for_each_field<'a>(&'a self, mut visit: impl FnMut(ProcessField<'a, V>)) {
+        use ProcessField::*;
+        match self {
+            Self::Rep => {}
+            Self::New(v) => visit(Variable(v)),
+            Self::ChIn {
+                chan,
+                msg,
+                match_vars,
+            } => {
+                chan.iter().chain([msg]).for_each(|t| visit(Term(t)));
+                visit(MatchVariables(match_vars));
+            }
+            Self::ChOut { chan, msg } => chan.iter().chain([msg]).for_each(|t| visit(Term(t))),
+            Self::Insert(a, b) => {
+                visit(Term(a));
+                visit(Term(b));
+            }
+            Self::Delete(t) | Self::Lock(t) | Self::Unlock(t) => visit(Term(t)),
+            Self::Event(f) => f.terms().iter().for_each(|t| visit(Term(t))),
+            Self::ProcessCall(_, args) => args.iter().for_each(|t| visit(Term(t))),
+            Self::Msr {
+                prems,
+                acts,
+                concs,
+                rest,
+                match_vars,
+            } => {
+                for fact in prems.iter().chain(acts).chain(concs) {
+                    fact.terms().iter().for_each(|t| visit(Term(t)));
+                }
+                rest.iter().for_each(|f| visit(Formula(f)));
+                visit(MatchVariables(match_vars));
+            }
+        }
+    }
+}
+impl<V> ProcessCombinator<V> {
+    pub(crate) fn for_each_field<'a>(&'a self, mut visit: impl FnMut(ProcessField<'a, V>)) {
+        use ProcessField::*;
+        match self {
+            Self::Parallel | Self::Ndc => {}
+            Self::Cond(f) => visit(Formula(f)),
+            Self::CondEq(a, b) => {
+                visit(Term(a));
+                visit(Term(b));
+            }
+            Self::Lookup(t, v) => {
+                visit(Term(t));
+                visit(Variable(v));
+            }
+            Self::Let {
+                left,
+                right,
+                match_vars,
+            } => {
+                visit(Term(left));
+                visit(Term(right));
+                visit(MatchVariables(match_vars));
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod shared_process_order_tests {
     use super::*;
@@ -701,12 +719,8 @@ pub fn process_at<'a, Ann, V>(p: &'a Process<Ann, V>, pos: &[i64]) -> Option<&'a
 /// duplicates (HS Sapic/Term.hs, `freesSapicTerm = foldMap (: [])` —
 /// a plain in-order traversal, neither sorted nor deduplicated).
 ///
-/// Order and duplicates are load-bearing: `bindingsAct`/`bindingsComb`
-/// (Sapic/Bindings.hs) apply `nub` (first-occurrence dedup) to this
-/// list, and that ordered list flows into `Typing.mkSubst` (`mk_subst` in
-/// `tamarin-sapic`'s `typing.rs`), where `mapM freshLVar bvars`
-/// (Sapic/Typing.hs) assigns fresh indices in binding-list order. Do not
-/// sort/dedup here.
+/// Preserve declaration order and duplicates. Typing merges declarations by
+/// identity and assigns fresh indices in order of first occurrence.
 pub fn frees_sapic_term(t: &SapicTerm) -> Vec<SapicLVar> {
     tamarin_term::vterm::vars_vterm_in_order(t)
 }
@@ -751,7 +765,7 @@ where
 /// The image of one variable under a substitution; `None` leaves it alone.
 pub type VarImage<'a> = &'a dyn Fn(&SapicLVar) -> Option<SapicTerm>;
 
-fn apply_term(image: VarImage, t: &SapicTerm) -> SapicTerm {
+pub(crate) fn apply_term(image: VarImage, t: &SapicTerm) -> SapicTerm {
     match t {
         VTerm::Lit(Lit::Var(v)) => image(v).unwrap_or_else(|| t.clone()),
         VTerm::Lit(Lit::Con(_)) => t.clone(),
@@ -785,7 +799,7 @@ fn apply_formula(image: VarImage, f: &SapicFormula) -> SapicFormula {
 /// HS `Apply (Subst c v) v`: a bound variable becomes the variable its image
 /// is.  Haskell errors on a compound image; `applyM`'s capture checks rule
 /// that out for every substitution with non-variable images.
-fn apply_var(image: VarImage, v: &SapicLVar) -> SapicLVar {
+pub(crate) fn apply_var(image: VarImage, v: &SapicLVar) -> SapicLVar {
     match image(v) {
         Some(VTerm::Lit(Lit::Var(w))) => w,
         _ => v.clone(),
@@ -799,9 +813,8 @@ fn apply_match_set(image: VarImage, vs: &BTreeSet<SapicLVar>) -> BTreeSet<SapicL
     )
 }
 
-/// HS `apply subst` on a `SapicAction` (Theory/Sapic/Process.hs).  The MSR
-/// match set takes the `applyMatchVars'` rewrite like `ChIn`, where HS's
-/// `Set.map (apply subst)` aborts on a compound image.
+/// Apply a substitution to an action. Input and MSR match sets contain
+/// the variables of the substituted patterns (`applyMatchVars`).
 pub fn apply_action(image: VarImage, ac: &SapicAction<SapicLVar>) -> SapicAction<SapicLVar> {
     transform_action(
         |t| Ok::<_, std::convert::Infallible>(apply_term(image, t)),
@@ -840,7 +853,7 @@ pub fn apply_process<Ann: GoodAnnotation + Clone>(
         &mut |ac| apply_action(image, ac),
         &mut |c| apply_comb(image, c),
         &mut |ann| {
-            let parsed = ann.parsed().clone().map_location(|l| apply_term(image, &l));
+            let parsed = ann.parsed().clone().map_terms(|l| apply_term(image, &l));
             ann.clone().set_parsed(parsed)
         },
     )
@@ -867,45 +880,42 @@ impl std::fmt::Display for Captured {
     }
 }
 
-/// HS `applyM subst` on a process (Theory/Sapic/Process.hs): [`apply_process`]
-/// after `applyM`'s capture checks, in its pre-order.  A `new` or `lookup`
-/// binder in the domain is captured, and so is an `in` of a single variable in
-/// the domain unless its name starts with `pat_`.
+/// Capture-avoiding substitution without process-call parameters or a caller scope.
 pub fn apply_m_process<Ann: GoodAnnotation + Clone>(
     subst: &SapicSubst,
     p: &Process<Ann, SapicLVar>,
 ) -> Result<Process<Ann, SapicLVar>, Captured> {
-    check_captures(subst, p)?;
-    Ok(apply_process(&|v| subst.image_of(v).cloned(), p))
+    crate::process_inline::expand_process_call(None, &[], subst, p.clone())
 }
 
-fn check_captures<Ann>(subst: &SapicSubst, p: &Process<Ann, SapicLVar>) -> Result<(), Captured> {
-    let in_dom = |v: &SapicLVar| subst.image_of(v).is_some();
-    match p {
-        Process::Null(_) => Ok(()),
-        Process::Action(ac, _, body) => {
-            match ac {
-                SapicAction::New(v) if in_dom(v) => return Err(Captured::New(v.clone())),
-                SapicAction::ChIn {
-                    msg: VTerm::Lit(Lit::Var(v)),
-                    ..
-                } if in_dom(v) && !v.var.name.starts_with("pat_") => {
-                    return Err(Captured::In(v.clone()));
-                }
-                _ => {}
-            }
-            check_captures(subst, body)
+/// Check the freshened binder before substituting the actual argument.
+pub(crate) fn apply_m_action(
+    subst: &SapicSubst,
+    ac: &SapicAction<SapicLVar>,
+) -> Result<SapicAction<SapicLVar>, Captured> {
+    let image = |v: &SapicLVar| subst.image_of(v).cloned();
+    match ac {
+        SapicAction::New(v) if subst.image_of(v).is_some() => Err(Captured::New(v.clone())),
+        SapicAction::ChIn {
+            msg: VTerm::Lit(Lit::Var(v)),
+            ..
+        } if subst.image_of(v).is_some() && !v.var.name.starts_with("pat_") => {
+            Err(Captured::In(v.clone()))
         }
-        Process::Comb(c, _, l, r) => {
-            if let ProcessCombinator::Lookup(_, v) = c
-                && in_dom(v)
-            {
-                return Err(Captured::Lookup(v.clone()));
-            }
-            check_captures(subst, l)?;
-            check_captures(subst, r)
-        }
+        _ => Ok(apply_action(&image, ac)),
     }
+}
+
+pub(crate) fn apply_m_comb(
+    subst: &SapicSubst,
+    comb: &ProcessCombinator<SapicLVar>,
+) -> Result<ProcessCombinator<SapicLVar>, Captured> {
+    if let ProcessCombinator::Lookup(_, v) = comb
+        && subst.image_of(v).is_some()
+    {
+        return Err(Captured::Lookup(v.clone()));
+    }
+    Ok(apply_comb(&|v| subst.image_of(v).cloned(), comb))
 }
 
 /// HS `isEq` (Sapic/ProcessUtils.hs).
@@ -1015,6 +1025,7 @@ mod tests {
                 process_names: vec![name.to_string()],
                 location,
                 back_substitution: sub,
+                generated_binders: vec![],
             }
         };
         let sub = |from: &str, to: &str| {

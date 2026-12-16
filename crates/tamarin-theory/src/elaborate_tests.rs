@@ -108,6 +108,7 @@ fn elaborate_empty_theory() {
 
 fn parser_var(name: &str, idx: u64, sort: LSort) -> p::Term {
     p::Term::Var(p::VarSpec {
+        matched_binder: false,
         name: name.into(),
         idx,
         sort,
@@ -332,12 +333,18 @@ fn parsed_process_probes(
                 if defs.contains_key(&d.name) {
                     return Err(format!("duplicate process: {}", d.name));
                 }
-                let vars = d
+                let vars: Option<Vec<_>> = d
                     .vars
                     .as_ref()
                     .map(|vs| vs.iter().map(varspec_to_sapic).collect());
-                let body = crate::process_inline::convert_process_with_defs(&d.body, &defs, sig)
-                    .map_err(|e| e.message)?;
+                let parameters: Vec<_> = vars.iter().flatten().map(|v| v.var).collect();
+                let body = crate::process_inline::convert_process_avoiding(
+                    &d.body,
+                    &defs,
+                    sig,
+                    &parameters,
+                )
+                .map_err(|e| e.message)?;
                 let def = crate::theory::ProcessDef {
                     name: d.name.clone(),
                     vars: vars.clone(),
@@ -435,7 +442,11 @@ fn corpus_process_items_match_the_converted_parsed_items() {
                 });
                 let elab = match elaborate_file(path) {
                     Ok(e) => e,
-                    Err(e) if carries_process => {
+                    Err(e)
+                        if carries_process
+                            && !crate::test_corpus::EXPECTED_LOAD_SKIPS
+                                .contains(&(at.as_str(), crate::test_corpus::SKIP_ELAB)) =>
+                    {
                         findings.push(format!("{at}: elaboration rejects it: {e}"));
                         return (0, findings);
                     }

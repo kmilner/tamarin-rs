@@ -248,17 +248,7 @@ fn apply_method(
         let methods =
             crate::handlers::proof_tree::applicable_methods(&ctx, &sys_at_path, sub.len())
                 .map_err(StoreError::Build)?;
-        // The method index is read signed (`safeRead` at `ReadS Int`,
-        // `src/Web/Types.hs`), so every `i` a client can type reaches
-        // here.  Upstream guards it with `length methods >= i` alone and then
-        // evaluates `methods !! (i-1)` (`src/Web/Theory.hs`), which admits
-        // every `i <= 0` into the `!!`: the raised `Prelude.!!` text — GHC
-        // CallStack and all — comes back as an ordinary 200 JSON alert, and
-        // only an `i` past the end reaches the intended
-        // "Sorry, but the prover failed on the selected method!"
-        // (`src/Web/Handler.hs`).  RS deliberately corrects that: an
-        // index naming no ranked method is one failure, whichever side of the
-        // list it falls off, and it always answers that alert.
+        // Web.Theory numbers methods from one. Out-of-range indices share the same alert.
         match method_nr
             .checked_sub(1)
             .and_then(|nth| usize::try_from(nth).ok())
@@ -1477,23 +1467,23 @@ struct GraphCallSites {
 }
 
 const JSON_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1321:31",
-    source_index: "1325:108",
-    case_index: "1325:117",
+    unhandled: "1337:31",
+    source_index: "1341:108",
+    case_index: "1341:117",
 };
 
 /// `imgThyPath`'s clauses — see [`GraphCallSites`].
 const GRAPH_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1419:51",
-    source_index: "1425:38",
-    case_index: "1425:47",
+    unhandled: "1435:51",
+    source_index: "1441:38",
+    case_index: "1441:47",
 };
 
 /// `dotGraphString`'s clauses — see [`GraphCallSites`].
 const INTERACTIVE_DOT_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "2326:51",
-    source_index: "2332:38",
-    case_index: "2332:47",
+    unhandled: "2342:51",
+    source_index: "2348:38",
+    case_index: "2348:47",
 };
 
 /// The `error` `thyPathSystem`'s catch-all clause raises for a theory path that

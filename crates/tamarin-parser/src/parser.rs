@@ -35,6 +35,44 @@ fn diagnostic_lexeme(text: &str) -> String {
     bounded_diagnostic_text(text, MAX_DIAGNOSTIC_NAME_CHARS)
 }
 
+/// Binding and matching share an identity even when occurrences have different types.
+fn pattern_identities(
+    term: &Term,
+    matched: bool,
+    binds: &mut Vec<(String, u64, LSort)>,
+    matches: &mut std::collections::BTreeSet<(String, u64, LSort)>,
+) {
+    match term {
+        Term::Var(v) => {
+            let id = (v.name.clone(), v.idx, v.sort);
+            if matched {
+                matches.insert(id);
+            } else {
+                binds.push(id);
+            }
+        }
+        Term::PatMatch(t) => pattern_identities(t, true, binds, matches),
+        Term::App(_, args) | Term::Pair(args) => {
+            for t in args {
+                pattern_identities(t, matched, binds, matches);
+            }
+        }
+        Term::AlgApp(_, a, b) | Term::Diff(a, b) | Term::BinOp(_, a, b) => {
+            pattern_identities(a, matched, binds, matches);
+            pattern_identities(b, matched, binds, matches);
+        }
+        _ => {}
+    }
+}
+
+fn valid_input_pattern(term: &Term) -> bool {
+    let mut binds = Vec::new();
+    let mut matches = std::collections::BTreeSet::new();
+    pattern_identities(term, false, &mut binds, &mut matches);
+    let unique: std::collections::BTreeSet<_> = binds.iter().cloned().collect();
+    unique.len() == binds.len() && unique.is_disjoint(&matches)
+}
+
 // =============================================================================
 // Parser entry points
 // =============================================================================
@@ -2732,7 +2770,15 @@ impl<'a> Parser<'a> {
         })();
         // Retain consumed comment failures before the next alternative rewinds.
         let e1 = match self.lx.finish(message) {
-            Ok(msg) => return Ok((None, msg)),
+            Ok(msg) => {
+                return if valid_input_pattern(&msg) {
+                    Ok((None, msg))
+                } else {
+                    Err(self.err(
+                        "Invalid pattern: input binders must be linear and distinct from matches",
+                    ))
+                }
+            }
             Err(e) => e,
         };
         self.restore(probe);
@@ -2741,6 +2787,11 @@ impl<'a> Parser<'a> {
             self.require_punct(",")?;
             let msg = self.with_patterns(|p| p.term(false))?;
             self.require_punct(")")?;
+            if !valid_input_pattern(&msg) {
+                return Err(self.err(
+                    "Invalid pattern: input binders must be linear and distinct from matches",
+                ));
+            }
             Ok((Some(chan), msg))
         })()
         .map_err(|e2| Self::select_alt_error(e1, e2))
@@ -3782,44 +3833,20 @@ impl<'a> Parser<'a> {
             });
         }
         if self.try_kw("let") {
-            // `let pat = t [, pat = t]* in p` or with newline-separated
-            // bindings (Tamarin's `genericletBlock = many1 definition` has no
-            // separator between bindings).
-            // HS `genericletBlock = many1 definition` (Let.hs) with
-            // `definition = sapicpatternterm <* equalSign <*> sapicterm`. There
-            // is no separator between bindings; `many1` greedily reparses a
-            // `definition` and backtracks when one fails to parse. We mirror that
-            // by attempting another `(pat = val)` binding and restoring on
-            // failure.
-            let mut bindings: Vec<(Term, Term)> = Vec::new();
-            // First binding is required.
-            bindings.push(self.let_definition()?);
-            loop {
-                let _ = self.try_punct(",");
-                self.skip_ws();
-                if self.at_keyword("in") {
+            // genericletBlock parses consecutive definitions without separators.
+            let mut bindings = vec![self.let_definition()?];
+            while !self.at_keyword("in") {
+                let Some(binding) = self.attempt(|p| p.let_definition()) else {
                     break;
-                }
-                // Try to parse one more binding; backtrack if it doesn't parse
-                // (matching `many1`'s greedy-with-backtrack behaviour).
-                match self.attempt(|p| p.let_definition()) {
-                    Some(b) => bindings.push(b),
-                    None => break,
-                }
+                };
+                bindings.push(binding);
             }
             self.require_kw("in")?;
-            let p = self.process()?;
-            let q = self.else_process()?;
-            // Right-fold the bindings into nested Let combinators.
-            let mut acc = p;
-            for (pat, val) in bindings.into_iter().rev() {
-                acc = Process::Comb {
-                    comb: ProcessComb::Let { pat, value: val },
-                    left: Box::new(acc),
-                    right: Box::new(q.clone()),
-                };
-            }
-            return Ok(acc);
+            return Ok(Process::Let {
+                bindings,
+                body: Box::new(self.process()?),
+                otherwise: Box::new(self.else_process()?),
+            });
         }
         // null process
         if self.try_punct("0") {
@@ -3928,6 +3955,21 @@ impl<'a> Parser<'a> {
                 }
                 let (acts, restrs) = p.parse_actions_and_restrictions()?;
                 let concs = p.fact_list()?;
+                let mut binds = Vec::new();
+                let mut matches = std::collections::BTreeSet::new();
+                for t in prems.iter().flat_map(|f| &f.args) {
+                    pattern_identities(t, false, &mut binds, &mut matches);
+                }
+                if binds.iter().any(|v| matches.contains(v)) {
+                    return Err(p.err("Invalid pattern in lhs of embedded MSR"));
+                }
+                matches.clear();
+                for t in acts.iter().chain(&concs).flat_map(|f| &f.args) {
+                    pattern_identities(t, false, &mut binds, &mut matches);
+                }
+                if !matches.is_empty() {
+                    return Err(p.err("Invalid pattern in embedded MSR action or conclusion"));
+                }
                 Ok(Some(SapicAction::Msr {
                     prems,
                     acts,
@@ -4828,7 +4870,7 @@ impl<'a> Parser<'a> {
                 _ => return self.bare_ident_term(id),
             };
             if self.resolve_prefix_apps {
-                let res = self.lookup_arity(&id).ok_or_else(|| {
+                let arity = self.lookup_arity(&id).ok_or_else(|| {
                     self.semantic_error(
                         ParseErrorKind::UndeclaredFunction {
                             name: diagnostic_lexeme(&id),
@@ -4836,12 +4878,27 @@ impl<'a> Parser<'a> {
                         save_id,
                         id.len(),
                     )
-                })?;
-                return if opening == '(' {
-                    self.prefix_app_args(id, res, eqn, save_id)
-                } else {
-                    self.binary_alg_app(id, res, eqn, save_id)
-                };
+                });
+                if opening == '{' {
+                    return self.binary_alg_app(id, arity?, eqn, save_id);
+                }
+                // HS tries a prefix application first. If that fails, even a declared
+                // function name can be the variable in `let x = f (y) = t in …`.
+                let start = self.save();
+                let fallback = (self.vars == VarGrammar::Sapic).then(|| id.clone());
+                let app = arity.and_then(|res| self.prefix_app_args(id, res, eqn, save_id));
+                if let (Err(_), Some(name)) = (&app, fallback) {
+                    let failed = self.save();
+                    self.restore(start);
+                    let next_binding =
+                        self.with_patterns(|p| p.term(false)).is_ok() && self.peek_punct("=");
+                    if next_binding {
+                        self.restore(start);
+                        return self.bare_ident_term(name);
+                    }
+                    self.restore(failed);
+                }
+                return app;
             }
             // Structural mode leaves resolution to the caller. Its prefix
             // argument list is strictly comma-separated (no trailing comma).
@@ -4887,6 +4944,7 @@ impl<'a> Parser<'a> {
         }
         let idx = self.try_dot_index()?;
         let v = VarSpec {
+            matched_binder: false,
             name: id,
             idx,
             sort: LSort::Msg,
@@ -5099,6 +5157,7 @@ impl<'a> Parser<'a> {
         };
         let idx = self.try_dot_index()?;
         let v = VarSpec {
+            matched_binder: false,
             name,
             idx,
             sort,
@@ -5169,7 +5228,9 @@ impl<'a> Parser<'a> {
     fn quantifier_binders(&mut self) -> Result<Vec<VarSpec>, ParseError> {
         let mut vs = Vec::new();
         loop {
-            let (v, _) = self.var_spec_in(self.vars.or_node())?;
+            let matched = self.vars == VarGrammar::SapicPattern && self.try_punct("=");
+            let (mut v, _) = self.var_spec_in(self.vars.or_node())?;
+            v.matched_binder = matched;
             vs.push(v);
             if self.try_punct(".") {
                 break;
@@ -5190,9 +5251,11 @@ impl<'a> Parser<'a> {
             return Ok(0);
         }
         let start = self.save();
+        let input = self.lx.rest();
         self.lx.natural().ok_or_else(|| {
+            let len = input.bytes().take_while(u8::is_ascii_digit).count();
             self.err(format!("variable index exceeds {}", u64::MAX))
-                .with_location(start, 1)
+                .with_location(start, len)
         })
     }
 
@@ -5476,6 +5539,7 @@ impl<'a> Parser<'a> {
             return Err(self.err("expected a timepoint variable"));
         };
         Ok(VarSpec {
+            matched_binder: false,
             name,
             idx,
             sort: LSort::Node,

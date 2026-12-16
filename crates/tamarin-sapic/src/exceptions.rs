@@ -34,6 +34,7 @@ pub(crate) type SapicFunType = (Vec<SapicType>, SapicType);
 #[derive(Debug, Clone)]
 pub(crate) enum WfError {
     Lock(WfLockTag),
+    UnmatchedUnlock,
     Unbound(BTreeSet<LVar>),
     Reliable,
     BoundTwice(SapicLVar),
@@ -110,6 +111,9 @@ impl fmt::Display for WfError {
                 "If reliable channels are activated, processes should only contain \
                  in('r',m), out('r',m), in('c',m) or out('c',m) for communication.",
             ),
+            WfError::UnmatchedUnlock => {
+                f.write_str("There is an unlock that cannot be matched with a lock.")
+            }
             WfError::Lock(tag) => {
                 let tag = match tag {
                     WfLockTag::Rep => "replication",

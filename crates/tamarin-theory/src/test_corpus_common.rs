@@ -36,6 +36,43 @@ pub const EXPECTED_LOAD_SKIPS: &[(&str, &str)] = &[
         SKIP_PARSE,
     ),
     ("regression/negative/missing-end.spthy", SKIP_PARSE),
+    // Negative SAPIC scope and typing cases exercised by the command regressions.
+    (
+        "regression/negative/sapic-input-annotations-both.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-input-annotations-conflict-left.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-input-annotations-conflict-right.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-input-annotations-left.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-input-annotations-right.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-input-match-bind-collision.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-msr-match-bind-collision.spthy",
+        SKIP_PARSE,
+    ),
+    (
+        "regression/negative/sapic-parameter-rebound-let.spthy",
+        SKIP_ELAB,
+    ),
+    (
+        "regression/negative/sapic-parameter-rebound-pattern.spthy",
+        SKIP_ELAB,
+    ),
     // Upstream's `startProofSkeleton` rejects a stored proof that starts
     // with SOLVED.
     ("regression/trace/issue326.spthy", SKIP_PARSE),
@@ -60,6 +97,11 @@ pub const EXPECTED_LOAD_SKIPS: &[(&str, &str)] = &[
     ),
     (
         "sapic/not-working/envelope/envelope_simpler.spthy",
+        SKIP_PARSE,
+    ),
+    // Both parsers reject the repeated TTPID input binder at line 193.
+    (
+        "sapic/not-working/fairexchange-gjm/gjm-locks-fakepcsbranch.spthy",
         SKIP_PARSE,
     ),
     ("testParser/Yubikey.spthy", SKIP_PARSE),

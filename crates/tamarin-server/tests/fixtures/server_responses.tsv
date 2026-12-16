@@ -69,15 +69,12 @@ GET	/thy/trace/1/del/path/lemma/notALemma	200	application/json; charset=utf-8	by
 GET	/thy/trace/1/del/path/proof/debug/_missing	200	application/json; charset=utf-8	bytes	del_path_missing_step.json
 GET	/thy/trace/1/autoprove/idfs/0/False/rules	200	application/json; charset=utf-8	bytes	autoprove_on_rules.json
 GET	/thy/trace/1/autoprove/idfs/0/False/proof/notALemma	200	application/json; charset=utf-8	bytes	autoprove_unknown_lemma.json
-# Past the end of the ranked methods (two at the `debug` root) is the
-# "Sorry" alert.  A non-positive index passes upstream's `length methods >= i`
-# guard and raises in `!!` (minBound wraps to maxBound), an alert quoting the
-# GHC CallStack; the port answers the one "Sorry" alert for all of them.
+# The debug root has two ranked methods. All indices outside 1..2 give the same alert.
 GET	/thy/trace/1/main/method/debug/3	200	application/json; charset=utf-8	bytes	method_out_of_range.json
 GET	/thy/trace/1/main/method/debug/9999	200	application/json; charset=utf-8	bytes	method_out_of_range.json
-GET	/thy/trace/1/main/method/debug/0	200	application/json; charset=utf-8	diverge:method_out_of_range.json	-
-GET	/thy/trace/1/main/method/debug/-1	200	application/json; charset=utf-8	diverge:method_out_of_range.json	-
-GET	/thy/trace/1/main/method/debug/-9223372036854775808	200	application/json; charset=utf-8	diverge:method_out_of_range.json	-
+GET	/thy/trace/1/main/method/debug/0	200	application/json; charset=utf-8	bytes	method_out_of_range.json
+GET	/thy/trace/1/main/method/debug/-1	200	application/json; charset=utf-8	bytes	method_out_of_range.json
+GET	/thy/trace/1/main/method/debug/-9223372036854775808	200	application/json; charset=utf-8	bytes	method_out_of_range.json
 # Yesod's Not Found page echoes the raw request path (percent-encoding kept,
 # query dropped), whatever raised it: an unknown index, an index piece
 # `PathPiece Int` cannot read, a theory path `parseTheoryPath` rejects, or no

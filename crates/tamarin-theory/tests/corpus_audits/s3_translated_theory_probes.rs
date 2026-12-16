@@ -50,6 +50,67 @@ const EXPECTED_TRANSLATION_SKIPS: &[(&str, &str)] = &[
         "regression/negative/sapic-destructor-result-call.spthy",
         SKIP_TRANSLATE,
     ),
+    // Negative SAPIC scope and typing cases exercised by the command regressions.
+    (
+        "regression/negative/sapic-let-annotations-conflict-left.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-let-annotations-conflict-right.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-msr-annotations-conflict-left.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-msr-annotations-conflict-right.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-pattern-export-unused-argument.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-reserved-action-name.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-reserved-condition-action.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-reserved-fact-name.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-reserved-state-assumption.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-reserved-variant-action.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-unbound-input-channel.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-unbound-let-else.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-unbound-let-rhs.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-unbound-lookup-else.spthy",
+        SKIP_TRANSLATE,
+    ),
+    (
+        "regression/negative/sapic-unbound-lookup-key.spthy",
+        SKIP_TRANSLATE,
+    ),
     (
         "sapic/not-suitable-for-regression/issue-missing-unlock.spthy",
         SKIP_TRANSLATE,
@@ -64,10 +125,6 @@ const EXPECTED_TRANSLATION_SKIPS: &[(&str, &str)] = &[
     ),
     (
         "sapic/not-working/fairexchange-asw/aswAB.spthy",
-        SKIP_TRANSLATE,
-    ),
-    (
-        "sapic/not-working/fairexchange-gjm/gjm-locks-fakepcsbranch.spthy",
         SKIP_TRANSLATE,
     ),
     (

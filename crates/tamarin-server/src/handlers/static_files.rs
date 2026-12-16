@@ -4,10 +4,7 @@
 //!
 //!   1. `data/` — jQuery, jQuery-UI, smoothness theme,
 //!      tamarin-prover-ui.js, base CSS, images
-//!   2. `frontend/dist/` — built `intdot-graph.es.js`,
-//!      `intdot-staticgraph.es.js`,
-//!      `intdot-dynamicgraph.es.js`, plus
-//!      `intdot-style.css`
+//!   2. `frontend/dist/` — graph modules, shared chunks and styles
 //!
 //! Assets are embedded at compile time. For an explicit `data_dir` override:
 //!   - Serve `data/<rest>` via tower-http `ServeDir`.
@@ -255,11 +252,12 @@ pub fn validate_assets(data_dir: &Path, dist: Option<&Path>) -> std::io::Result<
         "css/tamarin-prover-ui.css",
         "css/jquery-contextmenu.css",
         "css/smoothness/jquery-ui.css",
-        "js/intdot-graph.es.js",
-        "js/intdot-staticgraph.es.js",
-        "js/intdot-dynamicgraph.es.js",
-        "css/intdot-style.css",
     ];
+    // Require the same named graph modules and styles as the pinned frontend.
+    let frontend = EMBEDDED_ASSETS
+        .iter()
+        .map(|&(name, _, _)| name)
+        .filter(|name| name.starts_with("js/intdot-") || name.starts_with("css/intdot-"));
     let readable = |path: &Path| {
         std::fs::File::open(path)
             .and_then(|file| file.metadata())
@@ -267,6 +265,7 @@ pub fn validate_assets(data_dir: &Path, dist: Option<&Path>) -> std::io::Result<
     };
     let missing: Vec<_> = required
         .into_iter()
+        .chain(frontend)
         .filter(|rel| {
             let filename = Path::new(rel).file_name().expect("asset filename");
             !(filename.to_string_lossy().starts_with("intdot-")

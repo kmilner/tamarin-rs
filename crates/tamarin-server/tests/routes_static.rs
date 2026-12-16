@@ -230,3 +230,27 @@ async fn missing_gui_assets_fail_before_loading_theories() {
     assert!(error.contains("intdot-graph.es.js"), "{error}");
     assert!(error.contains("Remove --data-dir"), "{error}");
 }
+
+#[tokio::test]
+async fn gui_override_requires_the_shared_message_module() {
+    let dist = tempfile::tempdir().unwrap();
+    for asset in [
+        "intdot-graph.es.js",
+        "intdot-staticgraph.es.js",
+        "intdot-dynamicgraph.es.js",
+        "intdot-style.css",
+    ] {
+        std::fs::write(dist.path().join(asset), b"contents").unwrap();
+    }
+    let mut cfg = tamarin_server::ServerConfig::new(
+        "127.0.0.1:0".parse().unwrap(),
+        Some(data_dir()),
+        "unused-maude".into(),
+    );
+    cfg.frontend_dist = Some(dist.path().to_path_buf());
+    let error = tamarin_server::serve(cfg, vec![dist.path().join("missing.spthy")])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("js/intdot-message.es.js"), "{error}");
+}
