@@ -273,11 +273,8 @@ fn strule_rewrites(t: &LNTerm, rhs: &crate::subterm_rule::StRhs) -> bool {
     //   _:_ -> case rhs of
     //            StRhs [] s -> not (t == s)   -- reducible, but RHS might equal t
     //            StRhs _  _ -> True
-    // i.e. the disambiguating branch is on the POSITIONS list being empty
-    // (`StRhs []`), NOT on the RHS term being ground.  `rRuleToCtxtStRule`
-    // always yields non-empty positions (constantPositions of an FApp is
-    // never empty; the non-ground branch returns None on empty), so the
-    // `StRhs []` arm is effectively dead and a match always returns True.
+    // The frontend produces a nonempty list. For ground right-hand
+    // sides it includes the root of the left-hand application.
     if rhs.positions.is_empty() {
         t != &rhs.term
     } else {

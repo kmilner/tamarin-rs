@@ -1,78 +1,32 @@
 // Currently GPL 3.0; see README.md for licensing details.
 // Derived from the upstream tamarin-prover sources referenced below.
 
-//! Port of `Sapic.Warnings` (`lib/sapic/src/Sapic/Warnings.hs`).
-//!
-//! `checkWellformedness = concatMap (toWfErrorReport . warnProcess) . theoryProcesses`
-//! (Warnings.hs) runs the SAPIC-specific wellformedness checks on every
-//! `process:` of an `OpenTheory`, *after parsing but before annotation /
-//! `typeTheory`* — i.e. on the `Process ProcessParsedAnnotation SapicLVar`.
-//!
-//! `warnProcess p = map WFBoundTwice (capturedVariables p) <> toList (checkLocks p)`
-//! (Warnings.hs).  Each `WFerror` becomes a report pair
-//! `("Wellformedness-error in Process", show e)` (`toWfErrorReport`,
-//! Warnings.hs).
-//!
-//! Currently ported: the **bound-twice** check (`map WFBoundTwice
-//! (capturedVariables p)`).  `checkLocks` (the sibling lock-matching check) is
-//! NOT ported here — see the note on [`warn_process`].
+//! SAPIC process checks before type inference (`Sapic.Warnings`).
 
+use tamarin_theory::sapic::PlainProcess;
 use tamarin_theory::wellformedness::WfError;
 
-use tamarin_theory::sapic::{GoodAnnotation, Process, SapicLVar};
-
 use crate::bindings::captured_variables;
+use crate::exceptions::WfError as ProcessError;
+use crate::locks::check_locks;
 
-/// The fixed topic HS `toWfErrorReport` attaches to every SAPIC process error
-/// (Warnings.hs).  Rendered verbatim (NOT underlined) by
-/// `prettyWfErrorReport` (Wellformedness.hs).
 pub(crate) const SAPIC_PROCESS_TOPIC: &str = "Wellformedness-error in Process";
 
-/// `warnProcess` (Warnings.hs): the list of `WFerror`s for one process.
-///
-/// HS: `map WFBoundTwice (capturedVariables p) <> toList (checkLocks p)`.
-///
-/// We port the `WFBoundTwice` arm fully (`captured_variables`).  The
-/// `checkLocks p` arm is **deferred**: it re-runs the lock-annotation pass
-/// (`annotateLocks'`) on a `toAnProcess p` and reports `WFUnAnnotatedLock`
-/// when an `unlock` has no matching enclosing `lock`, or surfaces a
-/// `ProcessNotWellformed (WFLock {WFRep,WFPar})` thrown by the annotation.  No
-/// in-corpus file currently exercises this warning (the lock-annotation pass
-/// `crate::locks::annotate_locks` is the analogous machinery, run later in the
-/// pipeline; only its `Rep`/`Par` *hard error* path is wired up).  Porting it
-/// would require an `annotateLocks'`-style pass that returns the unmatched-
-/// unlock predicate rather than throwing — left out to avoid emitting spurious
-/// lock warnings.
-pub(crate) fn warn_process<A: GoodAnnotation>(p: &Process<A, SapicLVar>) -> Vec<WfError> {
+/// `warnProcess` reports repeated bindings first, then at most one lock
+/// warning. Each body counts separately under the shared topic header.
+pub(crate) fn check_wellformedness(p: &PlainProcess) -> Vec<WfError> {
     captured_variables(p)
-        .iter()
-        .map(|v| {
-            let body = crate::exceptions::WfError::BoundTwice(v.clone());
-            // `toWfErrorReport` (Warnings.hs) pairs each error with the
-            // topic; `prettyWfErrorReport` (Wellformedness.hs) renders
-            // a topic GROUP as `text topic $-$ nest 2 (vcat (intersperse "")
-            // bodies)` — the topic header ONCE, then each body 2-space-indented
-            // and separated by a blank line.  We emit ONE `WfError` per error
-            // (so `wf_report.len()` matches HS `length report` for the trailing
-            // `N wellformedness check failed` summary); the message is the bare
-            // 2-space-indented body.  The header is printed once by
-            // `format_wf_block`'s headerless path (keyed on this topic).
-            WfError::new(SAPIC_PROCESS_TOPIC, format!("  {body}"))
-        })
+        .into_iter()
+        .map(ProcessError::BoundTwice)
+        .chain(check_locks(p))
+        .map(|body| WfError::new(SAPIC_PROCESS_TOPIC, format!("  {body}")))
         .collect()
-}
-
-/// `Sapic.checkWellformedness` (Warnings.hs) for a single process:
-/// `toWfErrorReport . warnProcess`.  The caller concatenates the result over
-/// every `theoryProcesses` (here: the single top-level process).
-pub(crate) fn check_wellformedness<A: GoodAnnotation>(p: &Process<A, SapicLVar>) -> Vec<WfError> {
-    warn_process(p)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_theory::sapic::SapicLVar;
 
     /// The test covers every branch of HS `Show (SapicLVar)` and `Show LVar`
     /// (Theory/Sapic/Term.hs, Term/LTerm.hs#show, prefix table

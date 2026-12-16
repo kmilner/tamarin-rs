@@ -1,12 +1,7 @@
 // A wellformedness TOPIC that closes and reopens, inside the run of checks
 // around it.
 //
-// HS `checkWellformedness` (Theory/Tools/Wellformedness.hs) is one
-// ordered list of checks, and `formulaReports`
-// (Wellformedness.hs) is a single one of them.  Inside it, `msum
-// [checkQuantifiers, checkTerms, checkGuarded]` runs on
-// EVERY annotated formula; `WfErrorReport` is a list, so `msum` is `concat`
-// and all three arms report unconditionally, per formula, in item order.
+// `formulaReports` visits each formula in turn and concatenates its findings.
 // `prettyWfErrorReport` (Wellformedness.hs) then groups with `groupOn
 // fst`, which is `groupBy ((==) `on` fst)` (Extension/Prelude.hs)
 // and merges only CONSECUTIVE entries.  A topic therefore gets a second

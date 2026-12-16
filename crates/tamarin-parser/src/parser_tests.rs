@@ -671,12 +671,8 @@ fn colon_suffix_is_a_sapic_type_in_a_process_and_a_sort_in_a_rule() {
     fn process_let_binder(src: &str) -> VarSpec {
         let thy = parse_theory(src, &[]).expect("parses");
         for item in &thy.items {
-            if let TheoryItem::TopLevelProcess(Process::Comb {
-                comb: ProcessComb::Let {
-                    pat: Term::Var(v), ..
-                },
-                ..
-            }) = item
+            if let TheoryItem::TopLevelProcess(Process::Let { bindings, .. }) = item
+                && let [(Term::Var(v), _)] = bindings.as_slice()
             {
                 return v.clone();
             }
@@ -814,10 +810,22 @@ fn var_of(t: &Term) -> &VarSpec {
 #[test]
 fn explicit_variable_indices_round_trip_at_the_representation_limit() {
     let model = |idx| format!("theory T begin rule R: [In(x.{idx})] --> [Out(x.{idx})] end");
-    let facts = rule_conclusions(&model(u128::from(u64::MAX)));
+    let facts = rule_conclusions(&model("18446744073709551615"));
     assert_eq!(var_of(&facts[0].args[0]).idx, u64::MAX);
-    let error = parse_theory(&model(u128::from(u64::MAX) + 1), &[]).unwrap_err();
-    assert!(error.to_string().contains("variable index exceeds"));
+    let digits = "18446744073709551616";
+    let source = model(digits);
+    let error = parse_theory(&source, &[]).unwrap_err();
+    assert!(error
+        .diagnostic_message()
+        .contains("variable index exceeds"));
+    assert_eq!(&source[error.span()], digits);
+}
+
+#[test]
+fn proof_timepoints_accept_indices_above_u32() {
+    let mut parser = Parser::new("(#i.4294967296, 1)", &[], false);
+    let (node, _) = parser.node_idx_pair().unwrap();
+    assert_eq!(node.idx, 4294967296);
 }
 
 /// A sigil names the sort and a bare identifier is message-sorted, as HS
@@ -1477,5 +1485,31 @@ fn include_graphs_parse_or_report_their_cycle() {
             (_, other) => panic!("{name}: {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn sapic_let_definitions_are_adjacent_without_commas() {
+    for (bindings, count) in [
+        ("x = m (y) = 'b'", 2),
+        ("x = c (y) = 'b'", 2),
+        ("x = g (y) = 'b'", 2),
+        ("x = f (=m) = 'b'", 2),
+        ("x = f(m) (y) = 'b'", 2),
+        ("x = f(m)", 1),
+    ] {
+        let source = format!(
+            "theory T begin functions: f/1, g/2, c/0 process: in(m); let {bindings} in out(x) end"
+        );
+        let parsed = parse_theory(&source, &[]).unwrap();
+        let Some(TheoryItem::TopLevelProcess(Process::Action { body, .. })) = parsed.items.last()
+        else {
+            panic!()
+        };
+        assert!(matches!(body.as_ref(), Process::Let { bindings, .. } if bindings.len() == count));
+    }
+    for bindings in ["x = 'a',", "x = 'a', y = 'b'"] {
+        let source = format!("theory T begin process: let {bindings} in out(x) end");
+        assert!(parse_theory(&source, &[]).is_err());
     }
 }

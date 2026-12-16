@@ -327,12 +327,47 @@ fn rule_eligible(ru: &RuleACInst) -> bool {
 // ---------------------------------------------------------------------
 
 /// Simplification levels — port of `SimplificationLevel`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum SimplificationLevel {
     SL0,
     SL1,
+    #[default]
     SL2,
     SL3,
+}
+
+impl std::str::FromStr for SimplificationLevel {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        // Data.Char.isSpace accepts horizontal separators and ASCII whitespace.
+        let space = |c: char| c.is_whitespace() && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}');
+        let mut digits = value.trim_matches(space);
+        while let Some(inner) = digits.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            digits = inner.trim_matches(space);
+        }
+        // Haskell reads an Integer, so -0 is valid and large numbers never wrap.
+        let negative = digits.starts_with('-');
+        if negative {
+            digits = digits[1..].trim_start_matches(space);
+        }
+        let (radix, number) = match digits.as_bytes() {
+            [b'0', b'x' | b'X', ..] => (16, &digits[2..]),
+            [b'0', b'o' | b'O', ..] => (8, &digits[2..]),
+            _ => (10, digits),
+        };
+        if !number.starts_with('+') {
+            match u8::from_str_radix(number, radix) {
+                Ok(0) => return Ok(Self::SL0),
+                Ok(1) if !negative => return Ok(Self::SL1),
+                Ok(2) if !negative => return Ok(Self::SL2),
+                Ok(3) if !negative => return Ok(Self::SL3),
+                _ => {}
+            }
+        }
+        Err(format!(
+            "invalid --graph-simplification value '{value}', expected 0, 1, 2 or 3"
+        ))
+    }
 }
 
 /// Mirror of Haskell `simplifySystem`:

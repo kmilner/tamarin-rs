@@ -487,6 +487,12 @@ pub enum Process {
         left: Box<Process>,
         right: Box<Process>,
     },
+    /// All bindings in a let group share one failure branch.
+    Let {
+        bindings: Vec<(Term, Term)>,
+        body: Box<Process>,
+        otherwise: Box<Process>,
+    },
     Replication(Box<Process>),
     /// Process called by name (with optional argument list).
     Call {
@@ -530,11 +536,6 @@ pub enum ProcessComb {
     Cond(Condition),
     /// `lookup t as v in ... else ...`
     Lookup(Term, VarSpec),
-    /// `let pat = t in ... else ...`
-    Let {
-        pat: Term,
-        value: Term,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -668,4 +669,6 @@ pub struct VarSpec {
     pub idx: u64,
     pub sort: LSort,
     pub typ: Option<String>, // SAPIC type annotation
+    /// A quantifier in an embedded SAPIC restriction can bind `=x` independently of `x`.
+    pub matched_binder: bool,
 }

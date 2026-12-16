@@ -65,6 +65,12 @@ fn process_formulas(proc_: &p::Process, label: &str, out: &mut Vec<Item>) {
             process_formulas(left, label, out);
             process_formulas(right, label, out);
         }
+        p::Process::Let {
+            body, otherwise, ..
+        } => {
+            process_formulas(body, label, out);
+            process_formulas(otherwise, label, out);
+        }
         p::Process::Replication(body) | p::Process::AtAnnotation(body, _) => {
             process_formulas(body, label, out);
         }

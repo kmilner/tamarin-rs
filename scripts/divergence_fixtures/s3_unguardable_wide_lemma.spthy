@@ -1,7 +1,7 @@
 // The guarded-conversion error rendered past the width of the renderer that
 // prints it.
 //
-// `noUnguardedVars` (Theory/Constraint/System/Guarded.hs) throws a Doc,
+// `unguardedVars` (Theory/Constraint/System/Guarded.hs) throws a Doc,
 // not a string: an `fsep` over the offending variable names
 // above `ppFormula f0`, and `ppFormula = nest 2 . doubleQuotes .
 // prettyLNFormula` is a Doc too, as is the `in the formula` trailer

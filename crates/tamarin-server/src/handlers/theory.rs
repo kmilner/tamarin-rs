@@ -5,13 +5,6 @@
 //! parses the trailing wildcard path, and emits HTML or the JSON
 //! envelope the frontend expects.
 
-// the `HashMap<String, String>` here are
-// query-parameter maps (axum `Query` extractors + a keyed graph-options
-// lookup), consumed by key only — never iterated into output — and off the
-// batch `--prove` byte-parity surface (server UI only).  std kept: axum's
-// `Query<HashMap<..>>` requires the std type.
-#![allow(clippy::disallowed_types)]
-
 use std::sync::Arc;
 
 use axum::{
@@ -19,7 +12,6 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use std::collections::HashMap;
 
 use crate::handlers::dot::{render_graph_code, GraphCode};
 use crate::handlers::{
@@ -29,7 +21,7 @@ use crate::handlers::{
 use crate::state::{AppState, StoreError};
 
 use tamarin_theory::constraint::solver::context::CutStrategy;
-use tamarin_theory::constraint::system::graph::{GraphOptions, SimplificationLevel};
+use tamarin_theory::constraint::system::graph::GraphOptions;
 use tamarin_theory::prove::SearchOptions;
 
 // ---------------------------------------------------------------------
@@ -256,17 +248,7 @@ fn apply_method(
         let methods =
             crate::handlers::proof_tree::applicable_methods(&ctx, &sys_at_path, sub.len())
                 .map_err(StoreError::Build)?;
-        // The method index is read signed (`safeRead` at `ReadS Int`,
-        // `src/Web/Types.hs`), so every `i` a client can type reaches
-        // here.  Upstream guards it with `length methods >= i` alone and then
-        // evaluates `methods !! (i-1)` (`src/Web/Theory.hs`), which admits
-        // every `i <= 0` into the `!!`: the raised `Prelude.!!` text — GHC
-        // CallStack and all — comes back as an ordinary 200 JSON alert, and
-        // only an `i` past the end reaches the intended
-        // "Sorry, but the prover failed on the selected method!"
-        // (`src/Web/Handler.hs`).  RS deliberately corrects that: an
-        // index naming no ranked method is one failure, whichever side of the
-        // list it falls off, and it always answers that alert.
+        // Web.Theory numbers methods from one. Out-of-range indices share the same alert.
         match method_nr
             .checked_sub(1)
             .and_then(|nth| usize::try_from(nth).ok())
@@ -1304,49 +1286,19 @@ pub async fn intdot(
     html_response(intdot_shell_html(&title, &dotsrc))
 }
 
-/// HS `getOptions` (`src/Web/Handler.hs`), `GraphOptions` half: the
-/// `uncompress`, `unabbreviate`, `no-auto-sources` and `clustering` flags are
-/// presence-based, and `simplification` is read with the derived `Read`
-/// (`SL0`..`SL3`, else `SL2`). `uncompact` belongs to the unported
-/// `DotOptions`.
-fn graph_options_from_map(qs: &HashMap<String, String>) -> GraphOptions {
-    let simplification_level = qs
-        .get("simplification")
-        .and_then(|v| read_simplification_level(v))
-        .unwrap_or(SimplificationLevel::SL2);
-
+/// Numeric simplification level and presence-based rendering flags (Web/Handler.hs).
+fn graph_options(query: &[(String, String)]) -> GraphOptions {
+    // Yesod's lookupGetParam selects the first occurrence, even if invalid.
+    let first = |key: &str| query.iter().find(|(k, _)| k == key).map(|(_, value)| value);
     GraphOptions {
-        simplification_level,
-        // `isNothing <$> lookupGetParam "no-auto-sources"`: absent => true.
-        show_auto_source: !qs.contains_key("no-auto-sources"),
-        // `_goClustering = isJust clustering`.
-        clustering_similar_names: qs.contains_key("clustering"),
-        // `isNothing <$> lookupGetParam "unabbreviate"`.
-        abbreviate: !qs.contains_key("unabbreviate"),
-        // `isNothing <$> lookupGetParam "uncompress"`.
-        compress: !qs.contains_key("uncompress"),
-    }
-}
-
-/// Parse a `SimplificationLevel` exactly as Haskell's derived `Read` would.
-///
-/// The data type is `data SimplificationLevel = SL0 | SL1 | SL2 | SL3`
-/// (`Graph.hs`), so its derived `Read` parses only the bare
-/// constructor tokens. Following `Read`'s lexer it skips leading/trailing
-/// whitespace and accepts one or more matched pairs of surrounding parentheses;
-/// numeric input (e.g. `"2"`) fails. Returns `None` on any non-match.
-fn read_simplification_level(s: &str) -> Option<SimplificationLevel> {
-    let mut t = s.trim();
-    // Derived `Read` allows one (or more) matched pairs of surrounding parens.
-    while let (Some(inner), true) = (t.strip_prefix('('), t.ends_with(')')) {
-        t = inner.strip_suffix(')')?.trim();
-    }
-    match t {
-        "SL0" => Some(SimplificationLevel::SL0),
-        "SL1" => Some(SimplificationLevel::SL1),
-        "SL2" => Some(SimplificationLevel::SL2),
-        "SL3" => Some(SimplificationLevel::SL3),
-        _ => None,
+        simplification_level: first("simplification")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_default(),
+        show_auto_source: first("no-auto-sources").is_none(),
+        clustering_similar_names: first("clustering").is_some(),
+        abbreviate: first("unabbreviate").is_none(),
+        compress: first("uncompress").is_none(),
+        compact: first("uncompact").is_none(),
     }
 }
 
@@ -1356,13 +1308,13 @@ pub async fn graph(
     State(state): State<Arc<AppState>>,
     Path(TheoryIndex { idx }): Path<TheoryIndex>,
     path: path_parse::TheoryPath,
-    Query(query): Query<HashMap<String, String>>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
     // HS `getTheoryGraphR` (`src/Web/Handler.hs`) answers
     // `imgThyPath`'s `Nothing` with a generic `notFound`; there is no
     // placeholder SVG.  The label `imgThyPath` carries is for its `OutJSON`
     // branch, taken below only when `--with-json` was given.
-    let opts = graph_options_from_map(&query);
+    let opts = graph_options(&query);
     let mime = state.cfg.image_format.mime();
     // `--with-json` switches this route to HS's `OutJSON` render branch
     // (`imgThyPath` picks `toJSON jsonLabel system`, Web/Theory.hs,
@@ -1411,12 +1363,12 @@ pub async fn interactive_graph_def(
     State(state): State<Arc<AppState>>,
     Path(TheoryIndex { idx }): Path<TheoryIndex>,
     path: path_parse::TheoryPath,
-    Query(query): Query<HashMap<String, String>>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
     // HS `getTheoryInteractiveGraphR` (`src/Web/Handler.hs`) answers
     // `dotGraphString`'s `Nothing` with `notFound`.  `dotGraphString` discards
     // the label its `thyPathSystem` returns (`(_, system) <- thyPathSystem …`).
-    let opts = graph_options_from_map(&query);
+    let opts = graph_options(&query);
     let result = blocking(move || -> Result<Option<String>, StoreError> {
         let entry = state.store.materialized_snapshot(idx, &state.cfg)?;
         let resolved =
@@ -1441,9 +1393,9 @@ pub async fn graph_json(
     State(state): State<Arc<AppState>>,
     Path(TheoryIndex { idx }): Path<TheoryIndex>,
     path: path_parse::TheoryPath,
-    Query(query): Query<HashMap<String, String>>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
-    let opts = graph_options_from_map(&query);
+    let opts = graph_options(&query);
     let result = blocking(move || -> Result<Option<String>, StoreError> {
         let entry = state.store.materialized_snapshot(idx, &state.cfg)?;
         let resolved = thy_path_system(&entry, &path, JSON_SITES).map_err(StoreError::Build)?;
@@ -1458,7 +1410,7 @@ pub async fn graph_json(
                 // `Web.Utils.abbrev abbreviate 30 sequent`, with `abbreviate` set
                 // by the mere PRESENCE of `abbrevInBackend`.  This is the one
                 // route that abbreviates, and — as upstream — only on this arm.
-                let abbreviate = query.contains_key("abbrevInBackend");
+                let abbreviate = query.iter().any(|(key, _)| key == "abbrevInBackend");
                 let sys = crate::web_utils_abbrev::abbrev(
                     abbreviate,
                     crate::web_utils_abbrev::MIN_ABBREV_SIZE,
@@ -1515,23 +1467,23 @@ struct GraphCallSites {
 }
 
 const JSON_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1321:31",
-    source_index: "1325:108",
-    case_index: "1325:117",
+    unhandled: "1337:31",
+    source_index: "1341:108",
+    case_index: "1341:117",
 };
 
 /// `imgThyPath`'s clauses — see [`GraphCallSites`].
 const GRAPH_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "1419:51",
-    source_index: "1425:38",
-    case_index: "1425:47",
+    unhandled: "1435:51",
+    source_index: "1441:38",
+    case_index: "1441:47",
 };
 
 /// `dotGraphString`'s clauses — see [`GraphCallSites`].
 const INTERACTIVE_DOT_SITES: GraphCallSites = GraphCallSites {
-    unhandled: "2326:51",
-    source_index: "2332:38",
-    case_index: "2332:47",
+    unhandled: "2342:51",
+    source_index: "2348:38",
+    case_index: "2348:47",
 };
 
 /// The `error` `thyPathSystem`'s catch-all clause raises for a theory path that
@@ -1830,6 +1782,7 @@ pub async fn diff_stub(_: State<Arc<AppState>>, _: Path<(usize, String)>) -> jso
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tamarin_theory::constraint::system::graph::SimplificationLevel;
 
     #[test]
     fn web_search_options_are_per_invocation() {
@@ -1859,30 +1812,18 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // `getOptions` (`graph_options_from_map`)
+    // `getOptions` (`graph_options`)
     // -----------------------------------------------------------------
 
-    /// Split a raw `key=value&...` query string the way axum's `Query`
-    /// extractor hands the handlers their map, so the cases below can be
-    /// written the way a request spells them.
     fn options_of(qs: &str) -> GraphOptions {
-        let params: HashMap<String, String> = qs
-            .split('&')
-            .filter(|kv| !kv.is_empty())
-            .map(|kv| {
-                let mut it = kv.splitn(2, '=');
-                let k = it.next().unwrap_or("");
-                let v = it.next().unwrap_or("");
-                (k.to_string(), v.to_string())
-            })
-            .collect();
-        graph_options_from_map(&params)
+        let uri = format!("/graph?{qs}").parse().unwrap();
+        let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(&uri).unwrap();
+        graph_options(&params)
     }
 
     /// HS `getOptions`: the `un*`/`no-*` flags and `clustering` count by
     /// presence alone (`isNothing`/`isJust` of `lookupGetParam`), whatever
-    /// their value; `simplification` is read with the derived `Read`, so the
-    /// UI's numeric levels fall back to SL2; unknown parameters change nothing.
+    /// their value. Unknown simplification levels select the default SL2.
     /// Note that `show_auto_source` defaults to TRUE here, unlike the struct.
     #[test]
     fn graph_options_follow_getoptions() {
@@ -1901,15 +1842,40 @@ mod tests {
             ),
             ("uncompress", SL2, false, true, false, true),
             ("clustering", SL2, true, true, true, true),
-            ("simplification=0", SL2, true, true, false, true),
-            ("simplification=1", SL2, true, true, false, true),
-            ("simplification=3", SL2, true, true, false, true),
-            ("simplification=SL0", SL0, true, true, false, true),
-            ("simplification=SL1", SL1, true, true, false, true),
-            ("simplification=SL3", SL3, true, true, false, true),
+            ("simplification=0", SL0, true, true, false, true),
+            ("simplification=1", SL1, true, true, false, true),
+            ("simplification=3", SL3, true, true, false, true),
+            (
+                "simplification=0&simplification=3",
+                SL0,
+                true,
+                true,
+                false,
+                true,
+            ),
+            (
+                "simplification=3&simplification=0",
+                SL3,
+                true,
+                true,
+                false,
+                true,
+            ),
+            (
+                "simplification=x&simplification=0",
+                SL2,
+                true,
+                true,
+                false,
+                true,
+            ),
+            ("simplification=SL0", SL2, true, true, false, true),
+            ("simplification=SL1", SL2, true, true, false, true),
+            ("simplification=SL3", SL2, true, true, false, true),
         ] {
             let want = GraphOptions {
                 simplification_level: level,
+                compact: true,
                 compress,
                 abbreviate,
                 clustering_similar_names: clustering,
@@ -1919,21 +1885,12 @@ mod tests {
         }
     }
 
-    /// Derived `Read` is case-sensitive and skips whitespace and balanced
-    /// parentheses around the constructor.
     #[test]
-    fn simplification_level_reads_like_derived_read() {
-        use SimplificationLevel::*;
-        for (token, want) in [
-            ("SL0", Some(SL0)),
-            ("(SL3)", Some(SL3)),
-            (" ( SL3 ) ", Some(SL3)),
-            ("sl2", None),
-            ("2", None),
-            ("SL4", None),
-            ("", None),
-        ] {
-            assert_eq!(read_simplification_level(token), want, "{token:?}");
-        }
+    fn graph_options_reject_overflow_and_support_full_nodes() {
+        assert!(!options_of("uncompact").compact);
+        assert_eq!(
+            options_of("simplification=18446744073709551616").simplification_level,
+            SimplificationLevel::SL2
+        );
     }
 }

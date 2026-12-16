@@ -46,7 +46,7 @@ use tamarin_term::term::{f_app_no_eq, Term};
 use tamarin_term::vterm::{Lit, VTerm};
 
 use crate::constraint::constraints::{Disj, Goal, SplitId};
-use crate::formula::LNFormula;
+use crate::formula::{FormulaVars, LNFormula, MsgVars, SapicVars};
 use crate::guarded::{formula_to_guarded, GuardError};
 use crate::restriction::{apply_macro_in_restriction, Restriction};
 use crate::rule::{
@@ -533,11 +533,26 @@ fn elaborate_items(items: &[p::TheoryItem], out: &mut Theory) -> Result<(), Elab
                         message: format!("duplicate process: {}", d.name),
                     });
                 }
-                let body = elaborate_process(&d.body, &process_defs, &out.signature)?;
-                let vars = d
+                let vars: Option<Vec<_>> = d
                     .vars
                     .as_ref()
                     .map(|vs| vs.iter().map(varspec_to_sapic).collect());
+                let identities: Vec<_> = vars.iter().flatten().map(|v| v.var).collect();
+                let body = crate::process_inline::convert_process_avoiding(
+                    &d.body,
+                    &process_defs,
+                    &out.signature,
+                    &identities,
+                )
+                .map_err(|e| ElabError {
+                    message: format!("SAPIC translation: {}", e.message),
+                })?;
+                if let Some(v) = crate::process_inline::parameter_binder(&body, &identities) {
+                    return Err(ElabError { message: format!(
+                        "parameter {} of process {} is bound again in its body; rename the inner binder",
+                        v, d.name,
+                    ) });
+                }
                 let def = ProcessDef {
                     name: d.name.clone(),
                     vars,
@@ -1001,10 +1016,7 @@ pub(crate) fn copy_fact_annotations(f: &p::Fact) -> BTreeSet<crate::fact::FactAn
 }
 
 pub fn fact_to_lnfact(f: &p::Fact, sig: &MaudeSig) -> Result<crate::fact::LNFact, ElabError> {
-    use crate::fact::Fact;
-    let tag = fact_tag_of(f);
-    let terms: Result<Vec<_>, _> = f.args.iter().map(|t| term_to_lnterm(t, sig)).collect();
-    Ok(Fact::new(tag, terms?).with_annotations(copy_fact_annotations(f)))
+    MsgVars::fact(f, sig)
 }
 
 /// The internal [`Goal`](crate::constraint::constraints::Goal) of a stored
@@ -1113,65 +1125,6 @@ pub(crate) fn varspec_to_lvar(v: &p::VarSpec) -> LVar {
     LVar::new(&v.name, v.sort, v.idx)
 }
 
-/// Shared structural walker: rebuild a parser-AST fact, mapping `g` over
-/// every arg.  The fact arm of [`map_formula_terms`], which supplies its own
-/// leaf `&Term -> Term`.
-pub(crate) fn map_fact_terms(f: &p::Fact, g: &dyn Fn(&p::Term) -> p::Term) -> p::Fact {
-    p::Fact {
-        persistent: f.persistent,
-        name: f.name.clone(),
-        args: f.args.iter().map(g).collect(),
-        annotations: f.annotations.clone(),
-    }
-}
-
-/// Shared structural walker: rebuild an atom, mapping `g` over every term and
-/// `map_fact_terms` over embedded facts.  See [`map_fact_terms`].
-pub(crate) fn map_atom_terms(a: &p::Atom, g: &dyn Fn(&p::Term) -> p::Term) -> p::Atom {
-    use p::Atom::*;
-    match a {
-        Eq(x, y) => Eq(g(x), g(y)),
-        Less(x, y) => Less(g(x), g(y)),
-        LessMset(x, y) => LessMset(g(x), g(y)),
-        Subterm(x, y) => Subterm(g(x), g(y)),
-        Action(f, t) => Action(map_fact_terms(f, g), g(t)),
-        Last(t) => Last(g(t)),
-        Pred(f) => Pred(map_fact_terms(f, g)),
-    }
-}
-
-/// Shared structural walker: rebuild a formula, mapping `g` over every leaf
-/// term while cloning quantifier `VarSpec`s unchanged.  See [`map_fact_terms`].
-/// `pub` (not `pub(crate)`): tamarin-sapic's `formula_unpattern` walks with it
-/// too.
-pub fn map_formula_terms(f: &p::Formula, g: &dyn Fn(&p::Term) -> p::Term) -> p::Formula {
-    use p::Formula::*;
-    match f {
-        False => False,
-        True => True,
-        Atom(a) => Atom(map_atom_terms(a, g)),
-        Not(x) => Not(Box::new(map_formula_terms(x, g))),
-        And(x, y) => And(
-            Box::new(map_formula_terms(x, g)),
-            Box::new(map_formula_terms(y, g)),
-        ),
-        Or(x, y) => Or(
-            Box::new(map_formula_terms(x, g)),
-            Box::new(map_formula_terms(y, g)),
-        ),
-        Implies(x, y) => Implies(
-            Box::new(map_formula_terms(x, g)),
-            Box::new(map_formula_terms(y, g)),
-        ),
-        Iff(x, y) => Iff(
-            Box::new(map_formula_terms(x, g)),
-            Box::new(map_formula_terms(y, g)),
-        ),
-        Forall(vs, x) => Forall(vs.clone(), Box::new(map_formula_terms(x, g))),
-        Exists(vs, x) => Exists(vs.clone(), Box::new(map_formula_terms(x, g))),
-    }
-}
-
 /// Right-fold a non-empty term list into a right-associative `pair(..)` chain:
 /// `[a, b, c]` → `pair(a, pair(b, c))`.  Mirrors HS's
 /// `tupleterm`'s `chainr1 ... (curry fAppPair)` (Theory/Text/Parser/Term.hs)
@@ -1253,20 +1206,15 @@ fn is_arity1_no_eq(sig: &MaudeSig, name: &str) -> bool {
 
 /// Resolve application heads in the current signature. Protocol and SAPIC terms
 /// share this conversion and differ only in the variable they build.
-pub(crate) fn term_to_vterm<V, F>(
+pub(crate) fn term_to_vterm<F: FormulaVars + ?Sized>(
     t: &p::Term,
     sig: &MaudeSig,
-    mk_var: &F,
-) -> Result<VTerm<Name, V>, ElabError>
-where
-    V: Clone + Ord,
-    F: Fn(&p::VarSpec) -> V,
-{
+) -> Result<VTerm<Name, F::Var>, ElabError> {
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::term::{f_app_ac, f_app_acfct};
 
     match t {
-        p::Term::Var(v) => Ok(Term::Lit(Lit::Var(mk_var(v)))),
+        p::Term::Var(v) => Ok(Term::Lit(Lit::Var(F::var(v)))),
         p::Term::PubLit(s) => {
             let n = Name::new(NameTag::Pub, s.clone());
             Ok(Term::Lit(Lit::Con(n)))
@@ -1316,7 +1264,7 @@ where
             let unary = is_arity1_no_eq(sig, name);
             let mut new_args = args
                 .iter()
-                .map(|a| term_to_vterm(a, sig, mk_var))
+                .map(|a| term_to_vterm::<F>(a, sig))
                 .collect::<Result<Vec<_>, _>>()?;
             if unary && new_args.len() > 1 {
                 // Wrap the surplus args into one right-associative pair so the
@@ -1368,18 +1316,16 @@ where
             }
         }
         p::Term::Pair(items) => {
-            let new_items: Result<Vec<_>, _> = items
-                .iter()
-                .map(|i| term_to_vterm(i, sig, mk_var))
-                .collect();
+            let new_items: Result<Vec<_>, _> =
+                items.iter().map(|i| term_to_vterm::<F>(i, sig)).collect();
             // Right-associative pair: <a, b, c> = pair(a, pair(b, c)).
             right_nest_pair(new_items?)
         }
         p::Term::AlgApp(name, a, b) => {
             // `f{a}b` desugars to `f(a, b)` semantically; users typically
             // use this for senc/aenc/sign/mac.
-            let aa = term_to_vterm(a, sig, mk_var)?;
-            let bb = term_to_vterm(b, sig, mk_var)?;
+            let aa = term_to_vterm::<F>(a, sig)?;
+            let bb = term_to_vterm::<F>(b, sig)?;
             // Haskell `binaryAlgApp` also reads `(k,priv,cnstr)` from the
             // signature via `lookupArity` (Theory/Text/Parser/Term.hs),
             // so thread privacy/constructability here too.
@@ -1392,8 +1338,8 @@ where
             }
         }
         p::Term::Diff(a, b) => {
-            let aa = term_to_vterm(a, sig, mk_var)?;
-            let bb = term_to_vterm(b, sig, mk_var)?;
+            let aa = term_to_vterm::<F>(a, sig)?;
+            let bb = term_to_vterm::<F>(b, sig)?;
             // `diffOp` builds `fAppDiff` (Theory/Text/Parser/Term.hs), i.e.
             // `fAppNoEq diffSym` (Term/Term.hs) — and `diff` is PRIVATE
             // (`diffSym = (diffSymString,(2,Private,Constructor,NotNDC))`,
@@ -1406,8 +1352,8 @@ where
             ))
         }
         p::Term::BinOp(op, a, b) => {
-            let aa = term_to_vterm(a, sig, mk_var)?;
-            let bb = term_to_vterm(b, sig, mk_var)?;
+            let aa = term_to_vterm::<F>(a, sig)?;
+            let bb = term_to_vterm::<F>(b, sig)?;
             match op {
                 p::BinOp::Mult => Ok(f_app_ac(AcSym::Mult, vec![aa, bb])),
                 p::BinOp::Union => Ok(f_app_ac(AcSym::Union, vec![aa, bb])),
@@ -1426,6 +1372,9 @@ where
                 )),
             }
         }
+        p::Term::PatMatch(inner) if let p::Term::Var(v) = inner.as_ref() => {
+            Ok(Term::Lit(Lit::Var(F::pattern_var(v)?)))
+        }
         p::Term::PatMatch(_) => Err(ElabError {
             message: "pattern match in a term position".into(),
         }),
@@ -1436,7 +1385,7 @@ pub fn term_to_lnterm(
     t: &p::Term,
     sig: &MaudeSig,
 ) -> Result<tamarin_term::lterm::LNTerm, ElabError> {
-    term_to_vterm(t, sig, &varspec_to_lvar)
+    term_to_vterm::<MsgVars>(t, sig)
 }
 
 /// Lower a process term with the type annotations on its variables.
@@ -1444,7 +1393,7 @@ pub fn term_to_sapic_term(
     t: &p::Term,
     sig: &MaudeSig,
 ) -> Result<crate::sapic::SapicTerm, ElabError> {
-    term_to_vterm(t, sig, &varspec_to_sapic)
+    term_to_vterm::<SapicVars>(t, sig)
 }
 
 /// A parse-time variable occurrence as a SAPIC variable: the `LVar` of
@@ -1461,10 +1410,7 @@ pub fn fact_to_sapic_fact(
     f: &p::Fact,
     sig: &MaudeSig,
 ) -> Result<crate::sapic::SapicLNFact, ElabError> {
-    use crate::fact::Fact;
-    let tag = fact_tag_of(f);
-    let terms: Result<Vec<_>, _> = f.args.iter().map(|t| term_to_sapic_term(t, sig)).collect();
-    Ok(Fact::new(tag, terms?).with_annotations(copy_fact_annotations(f)))
+    SapicVars::fact(f, sig)
 }
 
 #[cfg(test)]

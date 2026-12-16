@@ -331,14 +331,22 @@ fn lemma_summary_line_per_proof_status() {
     );
 }
 
-// HS `traceLabelOptions` (Batch.hs) is a CONSTANT in batch mode:
-// `defaultGraphOptions` (SL2 / AS False / CL False / A True / C True,
-// Graph.hs) and `defaultDotOptions`' `CompactBoringNodes`
-// (Theory/Constraint/System/Dot.hs) are hard-coded at Batch.hs.  Pinned against the
-// v1.13.0 oracle's `digraph` lines.
 #[test]
-fn trace_label_options_is_the_batch_constant() {
-    assert_eq!(trace_label_options(), "SL2-AS0-CL0-A1-C1-NB");
+fn trace_label_reflects_graph_simplification() {
+    for zero in ["0", "-0", "( - 0x0 )", "0o0"] {
+        let args = parse(&[&format!("--graph-simplification={zero}"), "x.spthy"]);
+        assert_eq!(
+            trace_output_label(trace_options(&args).unwrap(), "T", "L", &[]),
+            "trace_T_SL0-AS0-CL0-A1-C0-NF_L"
+        );
+    }
+    for invalid in ["4", "SL0", "-1", "+1", "18446744073709551616"] {
+        assert!(trace_options(&parse(&[
+            &format!("--graph-simplification={invalid}"),
+            "x.spthy"
+        ]))
+        .is_err());
+    }
 }
 
 // `traceOutputLabel` (Batch.hs): `"trace_" ++ thyName ++ "_" ++
@@ -349,16 +357,17 @@ fn trace_label_options_is_the_batch_constant() {
 // case below.
 #[test]
 fn trace_output_label_has_no_separator_before_the_path() {
+    let options = GraphOptions::default();
     assert_eq!(
-        trace_output_label("T", "L", &[]),
+        trace_output_label(options, "T", "L", &[]),
         "trace_T_SL2-AS0-CL0-A1-C1-NB_L",
     );
     assert_eq!(
-        trace_output_label("SingleRecv", "chain", &["".into(), "Send".into()]),
+        trace_output_label(options, "SingleRecv", "chain", &["".into(), "Send".into()]),
         "trace_SingleRecv_SL2-AS0-CL0-A1-C1-NB_chain-Send",
     );
     assert_eq!(
-        trace_output_label("T", "L", &["".into(), "c1".into(), "c2".into()]),
+        trace_output_label(options, "T", "L", &["".into(), "c1".into(), "c2".into()]),
         "trace_T_SL2-AS0-CL0-A1-C1-NB_L-c1-c2",
     );
 }
@@ -385,7 +394,7 @@ fn write_output_traces_joins_graphs_the_way_hs_intercalates() {
     ])
     .expect("parse");
 
-    write_output_traces(&a, Vec::new()).expect("empty write");
+    write_output_traces(&a, GraphOptions::default(), Vec::new()).expect("empty write");
     assert_eq!(fs::read_to_string(&dot).expect("dot file"), "");
     assert_eq!(
         fs::read_to_string(&json).expect("json file"),
@@ -394,6 +403,7 @@ fn write_output_traces_joins_graphs_the_way_hs_intercalates() {
 
     write_output_traces(
         &a,
+        GraphOptions::default(),
         vec![
             ("a".to_string(), System::empty()),
             ("b".to_string(), System::empty()),

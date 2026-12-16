@@ -34,8 +34,8 @@ rule (modulo E) p_0_[color=#ffffff, process="|", issapicrule,
                      role='Process']:
    [ State_( ) ] --> [ State_1( ), State_2( ) ]
 
-rule (modulo E) newc_0_1[color=#ffffff, process="new c.1;", issapicrule,
-                         role='Process']:
+rule (modulo E) newclol_0_1[color=#ffffff, process="new c.1:lol;",
+                            issapicrule, role='Process']:
    [ State_1( ), Fr( c.1 ) ] --> [ State_11( c.1 ) ]
 
 rule (modulo E) outfclol_0_11[color=#ffffff, process="out(f(c.1:lol));",

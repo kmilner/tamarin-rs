@@ -23,12 +23,14 @@
 use tamarin_utils::fresh::{FastFreshState, MonadFresh};
 
 use tamarin_term::lterm::{LSort, LVar};
-use tamarin_theory::sapic::{Process, ProcessCombinator, SapicAction, SapicLVar, SapicTerm};
+use tamarin_theory::sapic::{
+    process_contains, PlainProcess, Process, ProcessCombinator, SapicAction, SapicTerm,
+};
 
-use crate::annotation::ProcessAnnotation;
+use crate::annotation::{to_annotated, AnnotatedProcess, ProcessAnnotation};
 use crate::exceptions::{process_not_wellformed, WfError, WfLockTag};
 
-type AnnotatedProc = Process<ProcessAnnotation<LVar>, SapicLVar>;
+type AnnotatedProc = AnnotatedProcess<LVar>;
 
 /// `annotateEachClosestUnlock t v p` (Locks.hs): annotate the closest
 /// occurrence of `unlock` (and `insert t _` / `lookup t _`) that has term `t`
@@ -82,53 +84,58 @@ fn annotate_each_closest_unlock(
     }
 }
 
-/// `annotateLocks'` (Locks.hs): at each `Lock t`, mint a fresh lock
-/// variable, annotate the closest matching unlocks under it, then recurse.
-/// A `LocalException` becomes `ProcessNotWellformed (WFLock tag) (Just p)`
-/// over the lock's body (`annotateEachClosestUnlock'`).
-fn annotate_locks_go(
+/// `annotateLocks'` (Locks.hs). Keep the offending body for translation
+/// diagnostics. The pre-typing check reports just the lock error.
+fn annotate_locks_go<'a>(
     fresh: &mut FastFreshState,
-    p: AnnotatedProc,
-) -> Result<AnnotatedProc, String> {
+    p: &'a mut AnnotatedProc,
+) -> Result<(), (WfLockTag, &'a AnnotatedProc)> {
     match p {
-        // (Lock t) -> fresh v; annotateEachClosestUnlock t v body; recurse; annLock here.
-        Process::Action(SapicAction::Lock(t), a, mut body) => {
-            // freshLVar "lock" LSortMsg — fast counter, name ignored.
-            let v = LVar {
-                name: "lock",
-                sort: LSort::Msg,
-                idx: fresh.fresh_ident(""),
-            };
-            annotate_each_closest_unlock(&t, &v, &mut body)
-                .map_err(|tag| process_not_wellformed(&WfError::Lock(tag), &body))?;
-            let p2 = annotate_locks_go(fresh, *body)?;
-            let a2 = a.append(ProcessAnnotation::with_lock(v));
-            Ok(Process::Action(SapicAction::Lock(t), a2, Box::new(p2)))
+        Process::Null(_) => Ok(()),
+        Process::Action(action, ann, body) => {
+            if let SapicAction::Lock(t) = action {
+                let v = LVar::new("lock", LSort::Msg, fresh.fresh_ident(""));
+                if let Err(tag) = annotate_each_closest_unlock(t, &v, body) {
+                    return Err((tag, body));
+                }
+                *ann = std::mem::take(ann).append(ProcessAnnotation::with_lock(v));
+            }
+            annotate_locks_go(fresh, body)
         }
-        // (ProcessAction ac an p) -> recurse into body.
-        Process::Action(ac, an, body) => {
-            let p1 = annotate_locks_go(fresh, *body)?;
-            Ok(Process::Action(ac, an, Box::new(p1)))
-        }
-        // (ProcessNull an) -> return as-is.
-        Process::Null(an) => Ok(Process::Null(an)),
-        // (ProcessComb comb an pl pr) -> recurse into both children.
-        Process::Comb(comb, an, pl, pr) => {
-            let pl2 = annotate_locks_go(fresh, *pl)?;
-            let pr2 = annotate_locks_go(fresh, *pr)?;
-            Ok(Process::Comb(comb, an, Box::new(pl2), Box::new(pr2)))
+        Process::Comb(_, _, left, right) => {
+            annotate_locks_go(fresh, left)?;
+            annotate_locks_go(fresh, right)
         }
     }
 }
 
-/// `annotateLocks` (Locks.hs): run `annotateLocks'` with the fresh counter
-/// seeded at 0.  On a wellformedness error (`Rep`/`Parallel` below a lock), HS
-/// `throwM`s a `ProcessNotWellformed (WFLock tag)`; we surface it as an `Err`.
-pub(crate) fn annotate_locks(p: AnnotatedProc) -> Result<AnnotatedProc, String> {
+/// `checkLocks` checks the parsed keys before typing can change them.
+pub(crate) fn check_locks(p: &PlainProcess) -> Option<WfError> {
+    if !process_contains(p, |node| {
+        matches!(
+            node,
+            Process::Action(SapicAction::Lock(_) | SapicAction::Unlock(_), _, _)
+        )
+    }) {
+        return None;
+    }
+    let mut annotated = to_annotated(p);
+    if let Err((tag, _)) = annotate_locks_go(&mut FastFreshState::nothing_used(), &mut annotated) {
+        return Some(WfError::Lock(tag));
+    }
+    process_contains(&annotated, |node| {
+        matches!(node, Process::Action(SapicAction::Unlock(_), ann, _) if ann.unlock.is_none())
+    }).then_some(WfError::UnmatchedUnlock)
+}
+
+/// `annotateLocks` reserves the lock variables used by the translation.
+pub(crate) fn annotate_locks(mut p: AnnotatedProc) -> Result<AnnotatedProc, String> {
     let reserved: Vec<_> = crate::annotation::translation_vars(&p)
         .into_iter()
         .filter(|v| v.name == "lock")
         .collect();
     let mut fresh = tamarin_term::lterm::avoid(&reserved);
-    annotate_locks_go(&mut fresh, p)
+    annotate_locks_go(&mut fresh, &mut p)
+        .map_err(|(tag, body)| process_not_wellformed(&WfError::Lock(tag), body))?;
+    Ok(p)
 }

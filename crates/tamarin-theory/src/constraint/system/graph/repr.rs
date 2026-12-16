@@ -46,6 +46,8 @@ pub enum GEdge {
     System(NodeConc, NodePrem),
     Less(LessAtom),
     UnsolvedChain(NodeConc, NodePrem),
+    /// Keep the original premise for styling, but draw to the visible node.
+    Collapsed(NodeConc, NodePrem, NodeId),
 }
 
 /// Mirror of `Cluster` from `GraphRepr.hs`.
@@ -59,6 +61,7 @@ pub struct Cluster {
 /// Mirror of `GraphRepr` from `GraphRepr.hs`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GraphRepr {
+    pub collapsed: BTreeSet<NodeId>,
     pub clusters: Vec<Cluster>,
     pub nodes: Vec<GNode>,
     pub edges: Vec<GEdge>,
@@ -141,10 +144,121 @@ pub fn rule_name_by_node(n: &GNode) -> Option<String> {
 }
 
 impl GEdge {
-    fn endpoints(&self) -> (NodeId, NodeId) {
+    pub(crate) fn endpoints(&self) -> (NodeId, NodeId) {
         match self {
             Self::System(s, t) | Self::UnsolvedChain(s, t) => (s.0, t.0),
+            Self::Collapsed(src, _, dst) => (src.0, *dst),
             Self::Less(la) => (la.smaller, la.larger),
+        }
+    }
+}
+
+/// Level 3 hides internal intruder steps before clustering. An unsolved
+/// action, last atom or chain endpoint must remain addressable in the graph.
+pub(super) fn collapse_adversary_steps(repr: &mut GraphRepr) {
+    let mut intruders = BTreeSet::new();
+    let mut protected = BTreeSet::new();
+    for node in &repr.nodes {
+        match &node.ty {
+            NodeType::System(rule) if matches!(rule.info, RuleInfo::Intr(_)) => {
+                intruders.insert(node.id);
+            }
+            NodeType::System(_) => {}
+            _ => {
+                protected.insert(node.id);
+            }
+        }
+    }
+    let mut successors: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for e in &repr.edges {
+        let (src, dst) = e.endpoints();
+        successors.entry(src).or_default().push(dst);
+        if matches!(e, GEdge::UnsolvedChain(..)) {
+            protected.extend([src, dst]);
+        }
+    }
+    let hidden: BTreeSet<_> = intruders
+        .difference(&protected)
+        .copied()
+        .filter(|id| {
+            successors
+                .get(id)
+                .is_some_and(|next| next.iter().all(|n| intruders.contains(n)))
+        })
+        .collect();
+    if hidden.is_empty() {
+        return;
+    }
+
+    // Walk from sinks back to sources, collecting every first visible successor.
+    // A cycle among hidden steps leaves the entire graph intact.
+    let rel = repr
+        .edges
+        .iter()
+        .map(GEdge::endpoints)
+        .filter(|(a, _)| hidden.contains(a))
+        .collect();
+    if tamarin_utils::dag::cyclic(&rel) {
+        return;
+    }
+    let mut exits: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+    for id in tamarin_utils::dag::toposort(&rel).into_iter().rev() {
+        if !hidden.contains(&id) {
+            continue;
+        }
+        let mut targets = BTreeSet::new();
+        for next in &successors[&id] {
+            if let Some(through) = exits.get(next) {
+                targets.extend(through);
+            } else {
+                targets.insert(*next);
+            }
+        }
+        repr.collapsed.extend(&targets);
+        exits.insert(id, targets);
+    }
+    repr.nodes.retain(|n| !hidden.contains(&n.id));
+    // One redirect per conclusion and destination, then ordering edges in
+    // LessAtom order. Direct edges take precedence over redirects.
+    let mut direct = BTreeSet::new();
+    let mut ordered = BTreeSet::new();
+    let mut facts = BTreeMap::new();
+    let mut less = BTreeMap::new();
+    repr.edges.retain(|e| {
+        let (src, dst) = e.endpoints();
+        if hidden.contains(&src) {
+            return false;
+        }
+        let Some(targets) = exits.get(&dst) else {
+            ordered.insert((src, dst));
+            if let GEdge::System(conc, _) = e {
+                direct.insert((*conc, dst));
+            }
+            return true;
+        };
+        for &target in targets {
+            match e {
+                GEdge::System(conc, prem) | GEdge::Collapsed(conc, prem, _) => {
+                    facts.insert((*conc, target), *prem);
+                    ordered.insert((src, target));
+                }
+                GEdge::Less(atom) => {
+                    less.insert((src, target), atom.reason);
+                }
+                GEdge::UnsolvedChain(..) => unreachable!("chain endpoints are protected"),
+            }
+        }
+        false
+    });
+    for ((conc, dst), prem) in facts {
+        if !direct.contains(&(conc, dst)) {
+            repr.edges.push(GEdge::Collapsed(conc, prem, dst));
+        }
+    }
+    for ((src, dst), reason) in less {
+        if !ordered.contains(&(src, dst)) {
+            repr.edges
+                .push(GEdge::Less(LessAtom::new(src, dst, reason)));
         }
     }
 }
@@ -370,6 +484,7 @@ pub(crate) fn compute_basic_graph_repr(sys: &System) -> GraphRepr {
         edges.push(GEdge::UnsolvedChain(src, tgt));
     }
     GraphRepr {
+        collapsed: BTreeSet::new(),
         clusters: Vec::new(),
         nodes,
         edges,
@@ -401,6 +516,108 @@ mod tests {
 
     fn nid(name: &str, idx: u64) -> NodeId {
         LVar::new(name, LSort::Node, idx)
+    }
+
+    #[test]
+    fn collapse_redirects_a_chain_once_and_preserves_cycles() {
+        let [source, a, b, end] = [0, 1, 2, 3].map(|i| nid("i", i));
+        let mut graph = GraphRepr::new();
+        for id in [source, a, b, end] {
+            let mut rule = proto_rule("Send", None);
+            if id != source {
+                rule.info = RuleInfo::Intr(crate::rule::IntrRuleACInfo::ISend);
+            }
+            graph.nodes.push(GNode {
+                id,
+                ty: NodeType::System(rule),
+            });
+        }
+        let edge = |s, t| GEdge::System((s, ConcIdx(0)), (t, PremIdx(0)));
+        graph.edges = vec![edge(source, a), edge(a, b), edge(b, end), edge(b, a)];
+        let cyclic = graph.clone();
+        collapse_adversary_steps(&mut graph);
+        assert_eq!(graph, cyclic);
+
+        graph.edges.pop();
+        collapse_adversary_steps(&mut graph);
+        assert_eq!(
+            graph.nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
+            [source, end]
+        );
+        assert_eq!(graph.collapsed, BTreeSet::from([end]));
+        assert_eq!(
+            graph.edges,
+            [GEdge::Collapsed((source, ConcIdx(0)), (a, PremIdx(0)), end)]
+        );
+    }
+
+    #[test]
+    fn level_three_json_links_to_the_collapsed_node_without_a_premise_port() {
+        use crate::constraint::constraints::Edge;
+        use crate::constraint::system::graph::{GraphOptions, SimplificationLevel};
+        use crate::constraint::system::json::sequents_to_json_pretty;
+        use crate::fact::{in_fact, k_log_fact, kd_fact, ku_fact, out_fact};
+        use crate::rule::IntrRuleACInfo::{Coerce, IRecv, ISend};
+
+        let [source, recv, coerce, end] = [0, 1, 2, 3].map(|i| nid("i", i));
+        let msg = tamarin_term::vterm::var_term(LVar::new("x", LSort::Msg, 0));
+        let mut sys = System::empty();
+        let mut send = proto_rule("Send", None);
+        send.conclusions.push(out_fact(msg.clone()));
+        sys.add_node(source, send);
+        sys.add_node(
+            recv,
+            Rule::new(
+                RuleInfo::Intr(IRecv),
+                vec![out_fact(msg.clone())],
+                vec![kd_fact(msg.clone())],
+                vec![],
+            ),
+        );
+        sys.add_node(
+            coerce,
+            Rule::new(
+                RuleInfo::Intr(Coerce),
+                vec![kd_fact(msg.clone())],
+                vec![ku_fact(msg.clone())],
+                vec![],
+            ),
+        );
+        sys.add_node(
+            end,
+            Rule::new(
+                RuleInfo::Intr(ISend),
+                vec![ku_fact(msg.clone())],
+                vec![in_fact(msg.clone())],
+                vec![k_log_fact(msg)],
+            ),
+        );
+        for (from, to) in [(source, recv), (recv, coerce), (coerce, end)] {
+            sys.content_mut().edges.push(Edge {
+                src: (from, ConcIdx(0)),
+                tgt: (to, PremIdx(0)),
+            });
+        }
+        let options = GraphOptions {
+            simplification_level: SimplificationLevel::SL3,
+            compress: false,
+            ..GraphOptions::default()
+        };
+        let json = sequents_to_json_pretty(&options, &[("chain".into(), &sys)]);
+        let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let graph = &document["graphs"][0];
+        assert!(graph["jgNodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["jgnId"] == "#i.3" && node["jgnCollapsed"] == true));
+        let edges = graph["jgEdges"].as_array().unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0]["jgeCollapsed"], true);
+        assert_eq!(edges[0]["jgeSource"], "#i:c0");
+        assert_eq!(edges[0]["jgeTarget"], "#i.3");
+        // The edge is classified by the original Out premise, not the visible KU.
+        assert_eq!(edges[0]["jgeRelation"], "default");
     }
 
     // `sEdges` / `sLessAtoms` are `Data.Set`s upstream, so `computeBasicGraphRepr`
@@ -438,6 +655,7 @@ mod tests {
             .map(|e| match e {
                 GEdge::System(s, t) => format!("{}->{}", s.0, t.0),
                 GEdge::Less(la) => format!("{}<{}", la.smaller, la.larger),
+                GEdge::Collapsed(..) => panic!("basic graph has no collapsed edges"),
                 GEdge::UnsolvedChain(s, t) => format!("{}~>{}", s.0, t.0),
             })
             .collect();
@@ -597,7 +815,7 @@ mod tests {
                 GEdge::System((nid("i", 1), ConcIdx(0)), (nid("i", 2), PremIdx(0))),
                 GEdge::System((nid("i", 1), ConcIdx(0)), (nid("i", 3), PremIdx(0))),
             ],
-            clusters: vec![],
+            ..GraphRepr::default()
         };
         add_clusters(&mut repr, |_| Some("session".to_owned()));
         assert_eq!(repr.clusters.len(), 1);

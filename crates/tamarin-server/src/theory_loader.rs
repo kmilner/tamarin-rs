@@ -288,13 +288,13 @@ impl TranslatedTheory {
         // HS `addHeuristic` returns `Nothing` when a `heuristic:` item exists.
         let user_set_heuristic = !theory.heuristic.is_empty();
         // `processOpenTheory`: `spthy` is `pure`, `spthytyped` is
-        // `Sapic.typeTheory`, `msr` and close mode run `Sapic.typeTheory >=>
+        // `Sapic.typeTheoryForExport`, `msr` and close mode run `Sapic.typeTheory >=>
         // Sapic.translate >=> Acc.translate`.
         let mut report = match translate_module {
             Some(TranslateModule::Spthy | TranslateModule::SpthyTyped) => {
                 let wf = tamarin_sapic::apply::sapic_pre_report(&theory);
                 if translate_module == Some(TranslateModule::SpthyTyped) {
-                    tamarin_sapic::type_theory::type_theory(&mut theory)
+                    tamarin_sapic::type_theory::type_theory_for_export(&mut theory)
                         .map_err(|e| LoadError::Exception(e.message))?;
                 }
                 wf

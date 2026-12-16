@@ -248,13 +248,8 @@ fn cross_ac_symbol_strule_never_applies() {
 /// the pure/Maude matcher split, since a variable LHS is Ac/C-free and so
 /// takes the pure arm on both entry points.
 ///
-/// The rule is built directly because the text frontend cannot produce it:
-/// `rrule_to_ctxt_st_rule`'s ground-RHS branch rejects a bare-literal LHS
-/// outright (the deliberate divergence from HS's non-exhaustive
-/// `constantPositions`, SubtermRule.hs), and its non-ground branch
-/// rejects because every position it can find inside a variable LHS is the
-/// empty one.  `CtxtStRule` is `pub`, so the gate is what keeps `go_nf`
-/// HS-faithful for any in-process constructor.
+/// The frontend rejects a bare literal on the left. Build the public
+/// `CtxtStRule` directly to exercise this case for in-process callers.
 #[test]
 fn bare_variable_strule_lhs_never_reduces_builtin_ac_or_c_terms() {
     use crate::builtin::{emap, fresh_var, fst, msg_var};

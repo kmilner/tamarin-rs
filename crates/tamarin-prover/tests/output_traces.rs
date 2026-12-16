@@ -139,12 +139,8 @@ fn solved_trace_dot_matches_the_oracle_bytes() {
         got, want,
         "--output-dot must be byte-identical to the oracle capture",
     );
-    // The label ADVERTISES the `GraphOptions` the body was rendered with
-    // (`…_SL2-AS0-CL0-A1-C1-NB_…`) but `trace_label_options` derives it from
-    // `GraphOptions::default()` independently of the value the writer passes.
-    // The fixture pins both halves at once, so state what it is pinning: the
-    // oracle's own label, and compression (the label's `C1`) having folded the
-    // `Fresh` node into its consumer.
+    // The label and graph share the same options. C1 means compression
+    // folds the Fresh node into its consumer.
     assert!(want.starts_with(&format!("digraph \"{SR_LABEL}\" {{\n")));
     assert!(!want.contains(": Fresh"));
 }

@@ -356,29 +356,29 @@ rule (modulo E) inx_0_2[color=#ffffff, process="in(x5.1);", issapicrule,
   */
 
 rule (modulo E) StxEvxnoprecompOutx_0_21[color=#ffffff,
-                                         process=" [ St( x5.2 )[+] ] --[ Ev3( x5.2 )[no_precomp] ]-> [ Out( x5.2 ) ];",
+                                         process=" [ St( x5.1 )[+] ] --[ Ev3( x5.1 )[no_precomp] ]-> [ Out( x5.1 ) ];",
                                          issapicrule, role='Process']:
-   [ State_21( x5.1 ), St( x5.2 )[+] ]
-  --[ Ev3( x5.2 )[no_precomp] ]->
-   [ State_211( x5.1, x5.2 ), Out( x5.2 ) ]
+   [ State_21( x5.1 ), St( x5.1 )[+] ]
+  --[ Ev3( x5.1 )[no_precomp] ]->
+   [ State_211( x5.1 ), Out( x5.1 ) ]
 
   /*
   rule (modulo AC) StxEvxnoprecompOutx_0_21[color=#ffffff,
-                                            process=" [ St( x5.2 )[+] ] --[ Ev3( x5.2 )[no_precomp] ]-> [ Out( x5.2 ) ];",
+                                            process=" [ St( x5.1 )[+] ] --[ Ev3( x5.1 )[no_precomp] ]-> [ Out( x5.1 ) ];",
                                             issapicrule, role='Process']:
-     [ State_21( x5 ), St( x5.1 )[+] ]
-    --[ Ev3( x5.1 )[no_precomp] ]->
-     [ State_211( x5, x5.1 ), Out( x5.1 ) ]
+     [ State_21( x5 ), St( x5 )[+] ]
+    --[ Ev3( x5 )[no_precomp] ]->
+     [ State_211( x5 ), Out( x5 ) ]
   */
 
 rule (modulo E) p_0_211[color=#ffffff, process="0", issapicrule,
                         role='Process']:
-   [ State_211( x5.1, x5.2 ) ] --> [ ]
+   [ State_211( x5.1 ) ] --> [ ]
 
   /*
   rule (modulo AC) p_0_211[color=#ffffff, process="0", issapicrule,
                            role='Process']:
-     [ State_211( x5, x5.1 ) ] --> [ ]
+     [ State_211( x5 ) ] --> [ ]
   */
 
 restriction predicate_eq:

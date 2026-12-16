@@ -18,64 +18,52 @@ use tamarin_term::lterm::{LSort, LVar, Name};
 use tamarin_term::vterm::{var_term, Lit, VTerm};
 use tamarin_utils::fresh::PreciseFreshState;
 
-use tamarin_theory::formula::for_each_free_var;
-use tamarin_theory::sapic::PlainProcess;
+use crate::exceptions::{process_not_wellformed, SapicFunType, WfError};
 use tamarin_theory::sapic::{
-    apply_action, apply_comb, apply_process, for_each_process, traverse_terms_action,
-    traverse_terms_comb, Process, ProcessCombinator, SapicAction, SapicLVar, SapicTerm, SapicType,
+    map_process, map_term_vars, map_terms_action, map_terms_comb, traverse_terms_action,
+    traverse_terms_comb, PlainProcess, Process, ProcessCombinator, SapicAction, SapicLVar,
+    SapicTerm, SapicType,
 };
 
 use crate::bindings::{bindings_act, bindings_comb};
-use crate::exceptions::{process_not_wellformed, SapicFunType, WfError};
+pub(crate) use tamarin_theory::sapic_scope::vars_proc;
+use tamarin_theory::sapic_scope::{
+    action_binder_declarations, combinator_binder_declarations, rename_action,
+    rename_action_binders, rename_annotation, rename_comb, rename_combinator_binders,
+    vars_proc_with_annotations, with_renaming,
+};
 
 // =============================================================================
 // renameUnique (Typing.hs)
 // =============================================================================
 
-/// HS `apply` at `Subst Name LVar` (Theory/Sapic/Term.hs): rename each
-/// variable by its `LVar`, keeping its SAPIC type.
-fn renaming(subst: &BTreeMap<LVar, LVar>) -> impl Fn(&SapicLVar) -> Option<SapicTerm> + '_ {
-    |sv| {
-        subst
-            .get(&sv.var)
-            .map(|lv| var_term(SapicLVar::new(*lv, sv.stype.clone())))
-    }
-}
-
-/// `renameUnique'` (Typing.hs).  `subst` is the *outstanding* renaming
-/// applied at this node (`apply initSubst p`); `fresh` mints fresh indices.
-/// For each binder we (1) mint a fresh copy of every bound variable, (2) record
-/// the inverse renaming in the node's `back_substitution` annotation, and
-/// (3) descend with the extended substitution.
+/// Rename this node in its incoming scope. Fresh binders extend only
+/// the continuation or success branch. The inverse map preserves source names.
 fn rename_unique_go(
     fresh: &mut PreciseFreshState,
-    subst: &BTreeMap<LVar, LVar>,
+    subst: &mut BTreeMap<LVar, LVar>,
     p: &PlainProcess,
 ) -> PlainProcess {
-    // `let p' = apply initSubst p` — apply the outstanding renaming to the
-    // WHOLE subtree (HS Typing.hs); the children inherit the rename, then
-    // are descended into with only the NEW fresh subst for this node's binders.
-    let p_prime = apply_process(&renaming(subst), p);
-    match p_prime {
-        Process::Null(ann) => Process::Null(ann),
+    match p {
+        Process::Null(ann) => Process::Null(ann.clone()),
         Process::Action(ac, ann, body) => {
-            let bvars = bindings_act(&ac);
-            let (new_subst, inv) = mk_subst(fresh, &bvars);
-            let mut ann2 = ann;
-            ann2.back_substitution = ann2.back_substitution.compose(&inv);
-            let ac1 = apply_action(&renaming(&new_subst), &ac);
-            let body1 = rename_unique_go(fresh, &new_subst, &body);
-            Process::Action(ac1, ann2, Box::new(body1))
+            let ac = rename_action(subst, ac);
+            let mut ann = rename_annotation(subst, ann);
+            let (ren, inv) = mk_subst(fresh, &bindings_act(&ac));
+            ann.back_substitution = ann.back_substitution.compose(&inv);
+            let ac = rename_action_binders(&ren, &ac);
+            let body = with_renaming(subst, &ren, |scope| rename_unique_go(fresh, scope, body));
+            Process::Action(ac, ann, Box::new(body))
         }
         Process::Comb(c, ann, l, r) => {
-            let bvars = bindings_comb(&c);
-            let (new_subst, inv) = mk_subst(fresh, &bvars);
-            let mut ann2 = ann;
-            ann2.back_substitution = ann2.back_substitution.compose(&inv);
-            let c1 = apply_comb(&renaming(&new_subst), &c);
-            let l1 = rename_unique_go(fresh, &new_subst, &l);
-            let r1 = rename_unique_go(fresh, &new_subst, &r);
-            Process::Comb(c1, ann2, Box::new(l1), Box::new(r1))
+            let c = rename_comb(subst, c);
+            let mut ann = rename_annotation(subst, ann);
+            let (ren, inv) = mk_subst(fresh, &bindings_comb(&c));
+            ann.back_substitution = ann.back_substitution.compose(&inv);
+            let c = rename_combinator_binders(&ren, &c);
+            let l = with_renaming(subst, &ren, |scope| rename_unique_go(fresh, scope, l));
+            let r = rename_unique_go(fresh, subst, r);
+            Process::Comb(c, ann, Box::new(l), Box::new(r))
         }
     }
 }
@@ -103,14 +91,12 @@ fn mk_subst(
 /// every variable already present, then run `renameUnique'` from the identity
 /// substitution.
 pub(crate) fn rename_unique(p: &PlainProcess) -> PlainProcess {
-    // `avoidPreciseVars . map (\(SapicLVar lvar _) -> lvar) $ S.toList $ varsProc p`
-    let avoid: Vec<(String, u64)> = vars_proc(p)
+    let avoid: Vec<(String, u64)> = vars_proc_with_annotations(p)
         .into_iter()
         .map(|sv| (sv.var.name.to_string(), sv.var.idx))
         .collect();
     let mut fresh = PreciseFreshState::avoid_precise(avoid);
-    let empty: BTreeMap<LVar, LVar> = BTreeMap::new();
-    rename_unique_go(&mut fresh, &empty, p)
+    rename_unique_go(&mut fresh, &mut BTreeMap::new(), p)
 }
 
 // =============================================================================
@@ -223,16 +209,17 @@ fn type_with(
                         ptypes2.push(ty);
                     }
                     insert_fun(env, &key, (ptypes2, outtype2.clone()))?;
-                    Ok((tamarin_term::term::f_app(*sym, ts_new), outtype2))
+                    Ok((VTerm::App(*sym, ts_new.into()), outtype2))
                 }
-                // list / AC / C symbol: polymorphic, type args with Nothing.
+                // Type polymorphic arguments with Nothing. Preserve their order
+                // as in HS termViewToTerm, even when type tags change AC ordering.
                 _ => {
                     let mut ts_new = Vec::with_capacity(args.len());
                     for a in args.iter() {
                         let (a_new, _) = type_with(env, a, &None)?;
                         ts_new.push(a_new);
                     }
-                    Ok((tamarin_term::term::f_app(*sym, ts_new), None))
+                    Ok((VTerm::App(*sym, ts_new.into()), None))
                 }
             }
         }
@@ -289,15 +276,39 @@ fn merge_fun_types(a: &SapicFunType, b: &SapicFunType) -> Option<SapicFunType> {
 /// node over its typed subprocess (`typeWith'`'s `handleEx`); the others
 /// escape bare.
 fn type_process(env: &mut TypingEnvironment, p: &PlainProcess) -> Result<PlainProcess, String> {
+    let typed = type_process_go(env, p)?;
+    let final_var = |v: &SapicLVar| {
+        SapicLVar::new(
+            v.var,
+            env.vars
+                .get(&v.var)
+                .cloned()
+                .unwrap_or_else(|| v.stype.clone()),
+        )
+    };
+    let final_term = |t: &SapicTerm| map_term_vars(t, &final_var);
+    // An earlier action can refine a variable after reconstructing its
+    // continuation. Apply final types everywhere except quantified formulas.
+    Ok(map_process(
+        &typed,
+        &mut |a| map_terms_action(final_term, |f| f.clone(), final_var, a),
+        &mut |c| map_terms_comb(final_term, |f| f.clone(), final_var, c),
+        &mut |ann| {
+            let mut ann = ann.clone();
+            ann.location = ann.location.as_ref().map(final_term);
+            ann
+        },
+    ))
+}
+
+fn type_process_go(env: &mut TypingEnvironment, p: &PlainProcess) -> Result<PlainProcess, String> {
     match p {
         Process::Null(ann) => Ok(Process::Null(ann.clone())),
         Process::Action(ac, ann, body) => {
             // 1. fAct: insert bound vars (with their declared types).
-            for v in bindings_act(ac) {
-                insert_var(env, &v).map_err(|e| e.to_string())?;
-            }
+            insert_declarations(env, action_binder_declarations(ac))?;
             // 2. recurse into the subtree FIRST (learns deeper types into `env`).
-            let body1 = type_process(env, body)?;
+            let body1 = type_process_go(env, body)?;
             // 3. gAct: type the action's terms, with the now-complete `env`.
             let ac1 = type_action(env, ac).map_err(|e| {
                 let node = Process::Action(ac.clone(), ann.clone(), Box::new(body1.clone()));
@@ -315,12 +326,10 @@ fn type_process(env: &mut TypingEnvironment, p: &PlainProcess) -> Result<PlainPr
         }
         Process::Comb(c, ann, l, r) => {
             // 1. fComb: insert bound vars.
-            for v in bindings_comb(c) {
-                insert_var(env, &v).map_err(|e| e.to_string())?;
-            }
+            insert_declarations(env, combinator_binder_declarations(c))?;
             // 2. recurse into BOTH children first.
-            let l1 = type_process(env, l)?;
-            let r1 = type_process(env, r)?;
+            let l1 = type_process_go(env, l)?;
+            let r1 = type_process_go(env, r)?;
             // 3. gComb: type this node's terms with the completed `env`.
             let c1 = type_comb(env, c).map_err(|e| {
                 let node = Process::Comb(
@@ -336,7 +345,23 @@ fn type_process(env: &mut TypingEnvironment, p: &PlainProcess) -> Result<PlainPr
     }
 }
 
-/// `insertVar` (Typing.hs).
+fn insert_declarations(env: &mut TypingEnvironment, vars: Vec<SapicLVar>) -> Result<(), String> {
+    let mut local = BTreeMap::new();
+    for v in vars {
+        let ty = match local.get(&v.var) {
+            None => v.stype,
+            Some(previous) => {
+                sqcap_term(&var_term(v.clone()), previous, &v.stype).map_err(|e| e.to_string())?
+            }
+        };
+        local.insert(v.var, ty);
+    }
+    for (var, ty) in local {
+        insert_var(env, &SapicLVar::new(var, ty)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn insert_var(env: &mut TypingEnvironment, v: &SapicLVar) -> Result<(), WfError> {
     if env.vars.contains_key(&v.var) {
         return Err(WfError::BoundTwice(v.clone()));
@@ -394,10 +419,7 @@ pub(crate) type UserFunTyping = (UserDefinedSym, Vec<SapicType>, SapicType);
 /// `toSapicTerm` (Typing.hs): re-tag an `LNTerm`'s variables as
 /// untyped `SapicLVar`s (a structure-preserving `fmap`).
 pub(crate) fn to_sapic_term(t: &tamarin_term::lterm::LNTerm) -> SapicTerm {
-    tamarin_term::term::map_lits(t, &mut |lit| match lit {
-        Lit::Var(v) => Lit::Var(SapicLVar::untyped(*v)),
-        Lit::Con(c) => Lit::Con(*c),
-    })
+    map_term_vars(t, &|v| SapicLVar::untyped(*v))
 }
 
 /// `typeTermsWithEnv` (Typing.hs): type a term list against `env`,
@@ -503,38 +525,6 @@ pub(crate) fn type_and_rename_process_in(
     let renamed = rename_unique(p);
     env.vars.clear();
     type_process(env, &renamed)
-}
-
-/// `S.toList (varsProc p)` (Sapic/Process.hs): every SAPIC variable that
-/// occurs anywhere in `p`, as the sorted deduplicated `Set` list.  HS folds
-/// the derived `Foldable`, which reaches the free variables of `Cond` and MSR
-/// `_restrict` formulas too.  Two occurrences of the same `LVar` under
-/// different `stype` tags are distinct elements, exactly as in HS.
-pub(crate) fn vars_proc<A>(p: &Process<A, SapicLVar>) -> Vec<SapicLVar> {
-    type Vars = BTreeSet<SapicLVar>;
-    fn var(v: &SapicLVar, out: &mut Vars) {
-        if !out.contains(v) {
-            out.insert(v.clone());
-        }
-    }
-    fn term(t: &SapicTerm, out: &mut Vars) {
-        match t {
-            VTerm::Lit(Lit::Var(v)) => var(v, out),
-            VTerm::Lit(Lit::Con(_)) => {}
-            VTerm::App(_, args) => args.iter().for_each(|a| term(a, out)),
-        }
-    }
-    use tamarin_theory::sapic::ProcessField;
-    let mut vars = Vars::new();
-    for_each_process(p, &mut |node| {
-        node.for_each_field(|field| match field {
-            ProcessField::Variable(v) => var(v, &mut vars),
-            ProcessField::MatchVariables(vs) => vs.iter().for_each(|v| var(v, &mut vars)),
-            ProcessField::Term(t) => term(t, &mut vars),
-            ProcessField::Formula(f) => for_each_free_var(f, &mut |v| var(v, &mut vars)),
-        });
-    });
-    vars.into_iter().collect()
 }
 
 /// The theory's `FunctionTypingInfo` items (HS `theoryFunctionTypingInfos`,

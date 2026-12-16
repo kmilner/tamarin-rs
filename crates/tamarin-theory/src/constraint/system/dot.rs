@@ -8,9 +8,6 @@
 //! `roleColor`), row filtering and ordering; `showdot` builds the `Text.Dot`
 //! element tree and renders it through `showDot`. The batch `--output-dot`
 //! writer renders at each trace's label, the web routes at `"G"`.
-//!
-//! HS `DotOptions`' `FullBoringNodes` (`uncompact`) is not ported: nodes
-//! always render compact, the HS default.
 
 use crate::constraint::system::{NodeRuleMap, System};
 use crate::fact::{is_proto_fact, FactTag, LNFact};

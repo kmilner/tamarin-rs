@@ -1,8 +1,8 @@
 // Variable IDENTITY in the guarded-formula conversion's unguarded-variable
 // check.
 //
-// HS `remainingUnguarded` (Theory.Constraint.System.Guarded) works over
-// `[LVar]`, so its `\\` and `intersect` use `instance Eq LVar` (Term.LTerm) —
+// `orderGuards` (Theory.Constraint.System.Guarded) tracks unbound variables
+// in a set. An LVar's identity includes its
 // name AND index AND sort.  Two spellings that share only the name are two
 // different variables, and a guard that mentions one of them does not cover
 // the other.  Every restriction below is closed and existential-free, so each

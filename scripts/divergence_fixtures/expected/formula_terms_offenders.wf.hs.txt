@@ -11,7 +11,16 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
-  
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `OneOffenderGround' has products outside exponents:
+    ∀ #i. (Test( (f('g', 'h')*em('g', 'h')) ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `TwoOffendersBound' uses terms of the wrong form:
     `Mult(aaa(Bound 2,Bound 1),em(Bound 1,Bound 2))',
     `Mult(f(Bound 3,Bound 2),em(Bound 2,Bound 3))'
@@ -21,4 +30,12 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `TwoOffendersBound' has products outside exponents:
+    ∀ x y #i.
+     (Test2( (aaa(x, y)*em(x, y)) ) @ #i) ⇒
+     (∃ #j. Test( (f(x, y)*em(x, y)) ) @ #j)
 */
