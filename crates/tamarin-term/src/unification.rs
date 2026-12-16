@@ -9,14 +9,17 @@
 //!
 //! `unify_lterm_factored` (HS `unifyLTermFactored`) solves the non-AC
 //! fragment and returns the residual AC/C equations, which callers
-//! (`maude_proc.rs`, `equation_store.rs`) send to Maude as HS does via
-//! `unifyViaMaude`.
+//! (`algebra_session.rs`, `equation_store.rs`) send to the active algebra backend,
+//! as HS sends them to Maude via `unifyViaMaude`. Native cancellation also
+//! reuses this factorer when removing common AC children exposes free
+//! equations.
 //!
 //! Matching (`solve_match_lterm`) reports `NeedsAc` for the caller to send
 //! to Maude.
 
 use std::collections::BTreeMap;
 
+use crate::apply::Apply;
 use crate::function_symbols::FunSym;
 use crate::lterm::{sort_compare, sort_of_lterm, LSort, LTerm, LVar, Name};
 use crate::rewriting::{Equal, Match};
@@ -170,7 +173,7 @@ fn delay<C>(
 
 /// `unifyLTermFactored` port (Unification.hs).  Returns the
 /// non-AC substitution and the residual AC equations (already with
-/// the non-AC subst applied).  Callers ship the residuals to Maude.
+/// the non-AC subst applied). The caller selects a backend for the residuals.
 ///
 /// Returns `None` if the non-AC fragment is unsatisfiable.
 pub fn unify_lterm_factored<C, F>(
@@ -187,7 +190,7 @@ where
         unify_raw(sort_of_const, &mut acc, &mut delayed, lhs, rhs).ok()?;
     }
     let subst = Subst::from_map(acc);
-    // Apply the freshly-built subst to the delayed residuals so Maude
+    // Apply the freshly-built subst to the delayed residuals so the backend
     // sees the most-refined form (mirrors Haskell's
     // `map (applyVTerm subst <$>) leqs`).
     let delayed = delayed
@@ -224,15 +227,35 @@ where
         return Err(UnifyError::NoUnifier);
     }
     // Substitute `v ~> t` through the existing accumulator in place, mutating
-    // each value rather than rebuilding the whole map with cloned keys.
-    let mut single = BTreeMap::new();
-    single.insert(v, t.clone());
+    // each value rather than rebuilding the whole map with cloned keys. A
+    // value the binding leaves unchanged is kept as it is.
+    let single = Single { var: v, image: t };
     for ts in acc.values_mut() {
-        let cur = std::mem::replace(ts, Term::Lit(Lit::Var(v)));
-        *ts = apply_vterm_map(&single, cur);
+        if let Some(changed) = ts.apply_changed(&single) {
+            *ts = changed;
+        }
     }
-    acc.insert(v, t);
+    acc.insert(v, single.image);
     Ok(())
+}
+
+/// The substitution of one variable, for [`eliminate`].
+struct Single<C> {
+    var: LVar,
+    image: LTerm<C>,
+}
+
+impl<C: Ord + Clone> crate::apply::LeafSubst for Single<C> {
+    type Const = C;
+    type Var = LVar;
+
+    fn image_of(&self, v: &LVar) -> Option<&LTerm<C>> {
+        (*v == self.var).then_some(&self.image)
+    }
+
+    fn is_empty(&self) -> bool {
+        false
+    }
 }
 
 fn sort_geq_lterm<C, F: Fn(&C) -> LSort>(sort_of_const: &F, v: &LVar, t: &LTerm<C>) -> bool {
@@ -285,6 +308,25 @@ where
         Some(p) => p,
         None => return MatchOutcome::NoMatcher,
     };
+    solve_match_pairs(
+        sort_of_const,
+        bindable,
+        pairs.iter().map(|(term, pattern)| (term, pattern)),
+    )
+}
+
+/// [`solve_match_lterm`] of `DelayedMatches` over borrowed `(term, pattern)`
+/// pairs: the same matcher, which copies a subterm only to bind it.
+pub fn solve_match_pairs<'t, C, F, B>(
+    sort_of_const: &F,
+    bindable: &B,
+    pairs: impl IntoIterator<Item = (&'t LTerm<C>, &'t LTerm<C>)>,
+) -> MatchOutcome<C>
+where
+    C: Ord + Clone + 't,
+    F: Fn(&C) -> LSort,
+    B: Fn(&LVar) -> bool,
+{
     let mut mapping: BTreeMap<LVar, LTerm<C>> = BTreeMap::new();
     for (term, pattern) in pairs {
         match match_raw(sort_of_const, bindable, &mut mapping, term, pattern) {
@@ -300,8 +342,8 @@ fn match_raw<C, F, B>(
     sort_of_const: &F,
     bindable: &B,
     mapping: &mut BTreeMap<LVar, LTerm<C>>,
-    t: LTerm<C>,
-    p: LTerm<C>,
+    t: &LTerm<C>,
+    p: &LTerm<C>,
 ) -> Result<(), UnifyError>
 where
     C: Ord + Clone,
@@ -310,21 +352,21 @@ where
 {
     match p {
         // A skolemised variable is a constant: HS `(Lit (Con ct), Lit (Con cp))`.
-        Term::Lit(Lit::Var(vp)) if !bindable(&vp) => match t {
+        Term::Lit(Lit::Var(vp)) if !bindable(vp) => match t {
             Term::Lit(Lit::Var(vt)) if vt == vp => Ok(()),
             _ => Err(UnifyError::NoUnifier),
         },
         Term::Lit(Lit::Var(vp)) => {
-            if let Some(existing) = mapping.get(&vp) {
-                if existing == &t {
+            if let Some(existing) = mapping.get(vp) {
+                if existing == t {
                     return Ok(());
                 }
                 return Err(UnifyError::NoUnifier);
             }
-            if !sort_geq_lterm(sort_of_const, &vp, &t) {
+            if !sort_geq_lterm(sort_of_const, vp, t) {
                 return Err(UnifyError::NoUnifier);
             }
-            mapping.insert(vp, t);
+            mapping.insert(*vp, t.clone());
             Ok(())
         }
         Term::Lit(Lit::Con(cp)) => match t {
@@ -333,7 +375,7 @@ where
         },
         Term::App(FunSym::NoEq(pf), pargs) => match t {
             Term::App(FunSym::NoEq(tf), targs) if tf == pf && targs.len() == pargs.len() => {
-                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                for (a, b) in targs.iter().zip(pargs.iter()) {
                     match_raw(sort_of_const, bindable, mapping, a, b)?;
                 }
                 Ok(())
@@ -342,7 +384,7 @@ where
         },
         Term::App(FunSym::List, pargs) => match t {
             Term::App(FunSym::List, targs) if targs.len() == pargs.len() => {
-                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                for (a, b) in targs.iter().zip(pargs.iter()) {
                     match_raw(sort_of_const, bindable, mapping, a, b)?;
                 }
                 Ok(())

@@ -1,0 +1,418 @@
+//! Value and substitution checks for finite variant narrowing.
+use super::{canonical_small_ac_answers, valued_variant_rows};
+use crate::algebra_backend::AlgebraBackend;
+use crate::algebra_session::AlgebraSession;
+use crate::builtin::msg_var;
+use crate::function_symbols::{AcFctSym, AcSym, Constructability, NdcState, NoEqSym, Privacy};
+use crate::lean_unification::Substitutions;
+use crate::lterm::{LNTerm, LSort, LVar};
+use crate::maude_sig::{hash_maude_sig, MaudeSig};
+use crate::rewriting::RRule;
+use crate::subterm_rule::rrule_to_ctxt_st_rule;
+use crate::term::{f_app_ac, f_app_list, f_app_no_eq};
+use tamarin_test_support::require_maude_path;
+
+fn symbol(name: &'static [u8], arity: usize) -> NoEqSym {
+    NoEqSym::new(name, arity, Privacy::Public, Constructability::Constructor)
+}
+
+fn add_rule(sig: &mut MaudeSig, lhs: LNTerm, rhs: LNTerm) {
+    sig.st_rules
+        .insert(rrule_to_ctxt_st_rule(&RRule::new(lhs, rhs)).unwrap());
+}
+
+fn handles(sig: MaudeSig) -> Option<(AlgebraSession, AlgebraSession)> {
+    let path = require_maude_path()?;
+    let native =
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
+    let maude = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    Some((native, maude))
+}
+
+// Each entry describes the first observed value as an AC product. The second
+// observed value is x. Input images precede the two values in valued_variant_rows.
+#[derive(Clone, Copy)]
+enum Query {
+    XRed,
+    XX,
+    XY,
+    XRedBlue,
+}
+
+impl Query {
+    fn factors(self, x: &[LNTerm], y: &[LNTerm], markers: &[LNTerm; 2]) -> Vec<LNTerm> {
+        let extras = match self {
+            Self::XRed => &markers[..1],
+            Self::XX => x,
+            Self::XY => y,
+            Self::XRedBlue => markers,
+        };
+        [x, extras].concat()
+    }
+
+    // In a normal input each marker occurs at most once. Condition on which
+    // markers collide in the product, then let each affected input contain
+    // exactly those markers or those markers and a nonempty independent rest.
+    fn expected(self, op: AcSym, markers: &[LNTerm; 2]) -> Substitutions {
+        let inputs = if matches!(self, Self::XY) { 2 } else { 1 };
+        let masks = if matches!(self, Self::XRed) { 2 } else { 4 };
+        let mut rows = Vec::new();
+        for collisions in 0..masks {
+            for tails in 0..(1 << inputs) {
+                let mut images = Vec::new();
+                for i in 0..inputs {
+                    let mut terms: Vec<_> = markers
+                        .iter()
+                        .enumerate()
+                        .filter(|(bit, _)| collisions & (1 << bit) != 0)
+                        .map(|(_, m)| m.clone())
+                        .collect();
+                    if tails & (1 << i) != 0 {
+                        terms.push(msg_var("rest", i as u64));
+                    }
+                    images.push(terms);
+                }
+                if images.iter().any(Vec::is_empty) {
+                    continue;
+                }
+                let y = images.get(1).map_or(&[][..], Vec::as_slice);
+                let mut factors = self.factors(&images[0], y, markers);
+                // R and B contract; equal occurrences of a tail do not.
+                for marker in markers {
+                    let mut seen = false;
+                    factors.retain(|t| t != marker || !std::mem::replace(&mut seen, true));
+                }
+                let mut values: Vec<_> = images.into_iter().map(|ts| f_app_ac(op, ts)).collect();
+                values.push(f_app_ac(op, factors));
+                values.push(values[0].clone());
+                rows.push(vec![(LVar::new("row", LSort::Msg, 0), f_app_list(values))]);
+            }
+        }
+        canonical_small_ac_answers(rows)
+    }
+}
+
+// Ground reduction in Maude uses the proper AC subproduct rewrite even when
+// variant generation omits its extension. Check coverage over rigid name
+// multiplicities and every subset of the two markers in each actual input.
+fn check_ground_coverage(
+    maude: &AlgebraSession,
+    slots: &[LNTerm],
+    rows: &Substitutions,
+    op: AcSym,
+    markers: &[LNTerm; 2],
+) {
+    use crate::lterm::{frees_list, pub_term};
+    use crate::subst::{apply_vterm, Subst};
+    use std::collections::BTreeSet;
+    let mut pool = Vec::new();
+    for mask in 0..4 {
+        for names in 0..=2 {
+            let mut atoms = vec![pub_term("c"); names];
+            for (i, marker) in markers.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    atoms.push(marker.clone());
+                }
+            }
+            if !atoms.is_empty() {
+                pool.push(f_app_ac(op, atoms));
+            }
+        }
+    }
+    // Each ground assignment to the at most two distinct variables of a
+    // row is simultaneous across all images and result columns.
+    let instantiate = |t: &LNTerm| {
+        let mut vars = frees_list(t);
+        vars.sort();
+        vars.dedup();
+        assert!(vars.len() <= 2);
+        let mut instances = BTreeSet::new();
+        for a in &pool {
+            for b in &pool {
+                let subst = Subst::from_list(vars.iter().copied().zip([a.clone(), b.clone()]));
+                instances.insert(apply_vterm(&subst, t.clone()));
+            }
+        }
+        instances
+    };
+    let represented: BTreeSet<_> = rows.iter().flat_map(|row| instantiate(&row[0].1)).collect();
+    let mut keys = frees_list(&f_app_list(slots.to_vec()));
+    keys.sort();
+    keys.dedup();
+    let key_terms = keys.into_iter().map(crate::vterm::var_term);
+    let observations = f_app_list(key_terms.chain(slots.iter().cloned()).collect());
+    for concrete in instantiate(&observations) {
+        let crate::term::Term::App(_, fields) = concrete else {
+            unreachable!()
+        };
+        let target = f_app_list(fields.iter().map(|t| maude.reduce(t).unwrap()).collect());
+        assert!(
+            represented.contains(&target),
+            "missing {target} for {}",
+            slots[0]
+        );
+    }
+}
+
+/// `merge(red, red) = red` and `merge(blue, blue) = blue` with `merge` AC are
+/// not AC-coherent: the contract export of Maude's listings gives up on
+/// their variants, Maude 3.5.1 omits proper AC extension variants (for
+/// example x = merge(red, z) makes merge(x, red) reduce to x), and no other
+/// in-process route lists a family, so proved-only stops with an error that
+/// says why. With the coherence extensions the export answers, with the
+/// complete family that Maude lists on the extended module.
+#[test]
+fn native_oracle_finite_ac_variants_need_the_coherence_extension() {
+    let merge = AcFctSym::new(
+        b"merge",
+        Privacy::Public,
+        Constructability::Constructor,
+        NdcState::NotNdc,
+    );
+    let op = AcSym::AcFct(merge);
+    let mut sig = hash_maude_sig();
+    sig.st_ac_fun_syms.insert(merge);
+    let markers = [symbol(b"red", 0), symbol(b"blue", 0)].map(|m| {
+        sig.st_fun_syms.insert(m);
+        let value = f_app_no_eq(m, vec![]);
+        add_rule(
+            &mut sig,
+            f_app_ac(op, vec![value.clone(), value.clone()]),
+            value.clone(),
+        );
+        value
+    });
+    // These rules contract the same two occurrences under a nonempty AC
+    // remainder: the extensions that make the equations AC-coherent.
+    let mut extended = sig.clone();
+    let rest = msg_var("extra", 3);
+    for marker in &markers {
+        let lhs = f_app_ac(op, vec![marker.clone(), marker.clone(), rest.clone()]);
+        let rhs = f_app_ac(op, vec![marker.clone(), rest.clone()]);
+        add_rule(&mut extended, lhs, rhs);
+    }
+    let (sig, extended) = (sig.refresh(), extended.refresh());
+    let start = |sig: &MaudeSig| {
+        AlgebraSession::start_for_tamarin_theory(
+            "/nonexistent",
+            sig.clone(),
+            AlgebraBackend::ProvedOnly,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let coherent = start(&extended);
+    let oracles = tamarin_test_support::maude_path().map(|path| {
+        let raw =
+            AlgebraSession::start_with_backend(&path, sig.clone(), AlgebraBackend::Maude).unwrap();
+        let extended =
+            AlgebraSession::start_with_backend(&path, extended.clone(), AlgebraBackend::Maude)
+                .unwrap();
+        (raw, extended)
+    });
+    let x = msg_var("x", 0);
+    let y = msg_var("y", 1);
+    for (kind, count) in [
+        (Query::XRed, 3),
+        (Query::XX, 7),
+        (Query::XY, 13),
+        (Query::XRedBlue, 7),
+    ] {
+        let factors = kind.factors(std::slice::from_ref(&x), std::slice::from_ref(&y), &markers);
+        let slots = [f_app_ac(op, factors), x.clone()];
+        let expected = kind.expected(op, &markers);
+        assert_eq!(expected.len(), count);
+        let stopped = start(&sig).variants(&f_app_list(slots.to_vec()));
+        assert!(
+            crate::algebra_session::unsupported_variants(&stopped),
+            "{}: {stopped:?}",
+            slots[0]
+        );
+        assert!(
+            format!("{stopped:?}").contains("the equations are not AC-coherent"),
+            "{stopped:?}"
+        );
+        let actual = valued_variant_rows(&coherent, &slots);
+        assert_eq!(actual, expected, "{}", slots[0]);
+        if let Some((raw, extended)) = &oracles {
+            let reference = valued_variant_rows(raw, &slots);
+            assert!(!reference.is_empty());
+            assert!(
+                reference.iter().all(|r| expected.contains(r)),
+                "{}",
+                slots[0]
+            );
+            assert_eq!(
+                valued_variant_rows(extended, &slots),
+                expected,
+                "{}",
+                slots[0]
+            );
+            check_ground_coverage(raw, &slots, &actual, op, &markers);
+        }
+    }
+    assert_eq!(coherent.stats().var_count, 0);
+}
+
+#[test]
+fn native_oracle_finite_commutative_frontier_keeps_both_orientations() {
+    use crate::builtin::{emap, hash};
+    use crate::maude_sig::bp_maude_sig;
+
+    let mut sig = bp_maude_sig().merge(hash_maude_sig());
+    let [red, result] = [b"red".as_slice(), b"result"].map(|name| {
+        let k = symbol(name, 0);
+        sig.st_fun_syms.insert(k);
+        f_app_no_eq(k, vec![])
+    });
+    let x = msg_var("x", 0);
+    let y = msg_var("y", 1);
+    let observe = |a, b| emap(hash(a), hash(b));
+    add_rule(&mut sig, observe(red.clone(), x.clone()), result.clone());
+    let sig = sig.refresh();
+    let Some((_, maude)) = handles(sig.clone()) else {
+        return;
+    };
+    // The certifier does not accept a rule at a commutative root, so the
+    // values are read through the session of a theory.
+    let native = AlgebraSession::start_for_tamarin_theory(
+        "/nonexistent",
+        sig,
+        AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )
+    .unwrap();
+    // The rigid hash heads exclude point multiplication. Either observed
+    // message can specialize to red, and the overlapping cases agree.
+    for (other, count) in [(y.clone(), 3), (x.clone(), 2)] {
+        let slots = [observe(x.clone(), other.clone()), x.clone(), other];
+        let expected = valued_variant_rows(&maude, &slots);
+        assert_eq!(expected.len(), count);
+        assert_eq!(valued_variant_rows(&native, &slots), expected);
+    }
+    for t in [observe(red.clone(), y.clone()), observe(x, red)] {
+        assert_eq!(native.reduce(&t).unwrap(), result);
+    }
+}
+
+fn unwrap_signature() -> (MaudeSig, NoEqSym, NoEqSym) {
+    let unwrap = symbol(b"unwrap", 1);
+    let box_ = symbol(b"box", 1);
+    let wrap = symbol(b"wrap", 1);
+    let mut sig = hash_maude_sig();
+    sig.st_fun_syms.extend([unwrap, box_, wrap]);
+    let x = msg_var("x", 0);
+    for tag in [box_, wrap] {
+        let lhs = f_app_no_eq(unwrap, vec![f_app_no_eq(tag, vec![x.clone()])]);
+        add_rule(&mut sig, lhs, x.clone());
+    }
+    (sig.refresh(), unwrap, box_)
+}
+
+#[test]
+fn native_oracle_finite_free_variant_frontiers() {
+    let (sig, unwrap, _) = unwrap_signature();
+    let unbox = |x| f_app_no_eq(unwrap, vec![x]);
+    let Some((native, maude)) = handles(sig) else {
+        return;
+    };
+    let (x, y) = (msg_var("m", 0), msg_var("m", 1));
+    for (slots, count) in [
+        (vec![unbox(x.clone()), x.clone()], 3),
+        (vec![unbox(unbox(x.clone())), x.clone()], 7),
+        (vec![unbox(x.clone()), unbox(y.clone()), x.clone(), y], 9),
+    ] {
+        let expected = valued_variant_rows(&maude, &slots);
+        assert_eq!(expected.len(), count);
+        assert_eq!(valued_variant_rows(&native, &slots), expected, "{slots:?}");
+    }
+    assert_eq!(native.stats().var_count, 0);
+}
+
+#[test]
+fn native_oracle_stale_free_rule_head_cannot_certify_a_false_normal_form() {
+    use crate::builtin::hash;
+    let x = msg_var("x", 0);
+    let t = hash(hash(x.clone()));
+    // Without AC, both the whole-tree symbol filter and the structural
+    // matcher are eligible. Their old indexes still classify hash as inert.
+    let mut sig = hash_maude_sig();
+    add_rule(&mut sig, t.clone(), x.clone());
+    let native =
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
+    assert_eq!(native.reduce(&t).unwrap(), x);
+    if let Some(path) = tamarin_test_support::maude_path() {
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        assert_eq!(oracle.reduce(&t).unwrap(), x);
+    }
+}
+
+#[test]
+fn native_oracle_nested_repeated_ac_destructors() {
+    let merge = AcFctSym::new(
+        b"combine",
+        Privacy::Public,
+        Constructability::Constructor,
+        NdcState::NotNdc,
+    );
+    let extract = symbol(b"extract", 1);
+    let mut sig = hash_maude_sig();
+    sig.st_ac_fun_syms.insert(merge);
+    sig.st_fun_syms.insert(extract);
+    let sum = |terms| f_app_ac(AcSym::AcFct(merge), terms);
+    let d = |t| f_app_no_eq(extract, vec![t]);
+    let v = msg_var("v", 0);
+    add_rule(&mut sig, d(sum(vec![v.clone(), v.clone()])), v);
+    let Some((native, oracle)) = handles(sig.refresh()) else {
+        return;
+    };
+    let x = msg_var("x", 0);
+    let y = msg_var("y", 1);
+    for (copies, count) in [(1, 35), (3, 10)] {
+        let mut terms = vec![x.clone(); copies];
+        terms.push(y.clone());
+        let slots = [d(d(sum(terms))), x.clone(), y.clone()];
+        let expected = valued_variant_rows(&oracle, &slots);
+        assert_eq!(expected.len(), count);
+        assert_eq!(valued_variant_rows(&native, &slots), expected);
+    }
+    assert_eq!(native.stats().var_count, 0);
+    assert_eq!(native.stats().norm_count, 0);
+}
+
+#[path = "lean_inert_product_variant_tests.rs"]
+mod inert_product_variants;
+
+#[test]
+fn total_free_variants_preserve_erased_keys_and_retained_narrowing_choices() {
+    let (mut sig, unwrap, _) = unwrap_signature();
+    let select = symbol(b"choose_right", 2);
+    sig.st_fun_syms.insert(select);
+    let at = |a, b| f_app_no_eq(select, vec![a, b]);
+    let unbox = |a| f_app_no_eq(unwrap, vec![a]);
+    let x = msg_var("erased", 0);
+    let y = msg_var("kept", 1);
+    add_rule(&mut sig, at(x.clone(), y.clone()), y.clone());
+    let sig = sig.refresh();
+    let native =
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
+    let erased = (0..10).fold(x.clone(), |t, _| unbox(t));
+    let expected = valued_variant_rows(&native, &[unbox(y.clone()), x.clone(), y.clone()]);
+    assert_eq!(expected.len(), 3);
+    let query = [at(erased.clone(), unbox(y.clone())), x.clone(), y.clone()];
+    assert_eq!(valued_variant_rows(&native, &query), expected);
+    let stable = [at(erased, y.clone()), x.clone(), y.clone()];
+    assert_eq!(
+        valued_variant_rows(&native, &stable),
+        valued_variant_rows(&native, &[y.clone(), x.clone(), y.clone()])
+    );
+    assert_eq!(native.stats().var_count, 0);
+    if let Some(path) = tamarin_test_support::configured_maude_path() {
+        let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+        let small = [at(unbox(x.clone()), unbox(y.clone())), x, y];
+        assert_eq!(valued_variant_rows(&oracle, &small), expected);
+    }
+}

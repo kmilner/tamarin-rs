@@ -59,6 +59,220 @@ impl PrebuiltAdj {
     }
 }
 
+/// `alwaysBefore j k` for a fixed list of sources `j` and few targets `k`,
+/// over the relation of a [`PrebuiltAdj`]: per target, one search of the
+/// reversed relation marks every source that reaches it, instead of a
+/// forward search per source.
+#[derive(Debug)]
+pub(crate) struct ReachingSets {
+    /// A dense index for every node of the relation.
+    ids: tamarin_utils::FastMap<NodeId, usize>,
+    /// The reversed relation over dense indices.
+    rev: Vec<Vec<usize>>,
+    /// The dense index of each source, `None` for one outside the relation.
+    sources: Vec<Option<usize>>,
+    /// Per target, [`ReachingSets::row`].
+    rows: tamarin_utils::FastMap<NodeId, Vec<bool>>,
+}
+
+impl ReachingSets {
+    pub(crate) fn new<'a>(
+        adj: &PrebuiltAdj,
+        sources: impl IntoIterator<Item = &'a NodeId>,
+    ) -> Self {
+        let mut ids: tamarin_utils::FastMap<NodeId, usize> = tamarin_utils::FastMap::default();
+        let mut rev: Vec<Vec<usize>> = Vec::new();
+        let mut id = |n: &NodeId, rev: &mut Vec<Vec<usize>>| {
+            *ids.entry(*n).or_insert_with(|| {
+                rev.push(Vec::new());
+                rev.len() - 1
+            })
+        };
+        for (from, tos) in &adj.adj {
+            let from = id(from, &mut rev);
+            for to in tos {
+                let to = id(to, &mut rev);
+                rev[to].push(from);
+            }
+        }
+        let sources = sources.into_iter().map(|n| ids.get(n).copied()).collect();
+        ReachingSets {
+            ids,
+            rev,
+            sources,
+            rows: tamarin_utils::FastMap::default(),
+        }
+    }
+
+    /// Per source position, whether that source has a path of one or more
+    /// steps to `k`. For a source `j != k` this is
+    /// [`System::always_before_with`]`(adj, j, k)`.
+    pub(crate) fn row(&mut self, k: &NodeId) -> &[bool] {
+        let ReachingSets {
+            ids,
+            rev,
+            sources,
+            rows,
+        } = self;
+        rows.entry(*k).or_insert_with(|| {
+            let mut reached = vec![false; rev.len()];
+            if let Some(&k) = ids.get(k) {
+                let mut stack = vec![k];
+                while let Some(n) = stack.pop() {
+                    for &p in &rev[n] {
+                        if !reached[p] {
+                            reached[p] = true;
+                            stack.push(p);
+                        }
+                    }
+                }
+            }
+            sources
+                .iter()
+                .map(|j| j.is_some_and(|j| reached[j]))
+                .collect()
+        })
+    }
+}
+
+/// The relation of a [`PrebuiltAdj`] (`rawLessRel`) with its nodes numbered
+/// densely, for a pass that asks many `alwaysBefore` questions: a query looks
+/// its two node ids up once and searches integer successor lists, marking
+/// the nodes it reaches in a reused array instead of a hash set.  It holds
+/// the same pairs, so every reachability answer is the same; only the order
+/// in which a search visits nodes differs, which no answer depends on.
+#[derive(Debug)]
+pub(crate) struct DenseBefore {
+    /// The dense number of every node of the relation.
+    ids: tamarin_utils::FastMap<DenseKey, u32>,
+    /// The node of each dense number.
+    nodes: Vec<NodeId>,
+    /// The successors of node `n` are `succ[start[n]..start[n + 1]]`.
+    start: Vec<u32>,
+    succ: Vec<u32>,
+    /// Search state reused across queries: `mark[n] == epoch` iff the
+    /// current search has reached `n`, and the search stack.
+    search: std::cell::RefCell<(Vec<u32>, u32, Vec<u32>)>,
+}
+
+/// A node id as a [`DenseBefore`] key.  Equality is the node id's; the hash
+/// reads the index, the sort and the name's length and end bytes, which equal
+/// node ids share, so a probe does not hash the whole name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DenseKey(NodeId);
+
+impl std::hash::Hash for DenseKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let LVar { name, sort, idx } = self.0;
+        let bytes = name.as_bytes();
+        let first = u64::from(bytes.first().copied().unwrap_or(0));
+        let last = u64::from(bytes.last().copied().unwrap_or(0));
+        state.write_u64(
+            idx ^ ((sort as u64) << 56)
+                ^ ((bytes.len() as u64) << 48)
+                ^ (first << 40)
+                ^ (last << 32),
+        );
+    }
+}
+
+impl DenseBefore {
+    /// The relation [`System::build_always_before_adj`] builds: less atoms,
+    /// edges and unsolved chains.
+    pub(crate) fn new(sys: &System) -> Self {
+        let mut ids: tamarin_utils::FastMap<DenseKey, u32> = tamarin_utils::FastMap::default();
+        let mut nodes: Vec<NodeId> = Vec::new();
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(sys.less_atoms.len() + sys.edges.len());
+        let mut id = |n: NodeId| -> u32 {
+            *ids.entry(DenseKey(n)).or_insert_with(|| {
+                nodes.push(n);
+                (nodes.len() - 1) as u32
+            })
+        };
+        for l in &sys.less_atoms {
+            pairs.push((id(l.smaller), id(l.larger)));
+        }
+        for e in &sys.edges {
+            pairs.push((id(e.src.0), id(e.tgt.0)));
+        }
+        for (c, p) in sys.unsolved_chains() {
+            pairs.push((id(c.0), id(p.0)));
+        }
+        let n = nodes.len();
+        let mut start = vec![0u32; n + 1];
+        for &(a, _) in &pairs {
+            start[a as usize + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut next = start.clone();
+        let mut succ = vec![0u32; pairs.len()];
+        for &(a, b) in &pairs {
+            let slot = &mut next[a as usize];
+            succ[*slot as usize] = b;
+            *slot += 1;
+        }
+        DenseBefore {
+            ids,
+            nodes,
+            start,
+            succ,
+            search: std::cell::RefCell::new((vec![0; n], 0, Vec::new())),
+        }
+    }
+
+    /// Search from dense node `from`, calling `reached` on every node a path
+    /// of one or more steps leads to (once each) until it answers `true`.
+    fn search(&self, from: u32, mut reached: impl FnMut(u32) -> bool) -> bool {
+        let mut state = self.search.borrow_mut();
+        let (mark, epoch, stack) = &mut *state;
+        *epoch = epoch.wrapping_add(1);
+        if *epoch == 0 {
+            mark.fill(0);
+            *epoch = 1;
+        }
+        stack.clear();
+        stack.push(from);
+        while let Some(n) = stack.pop() {
+            let succs =
+                &self.succ[self.start[n as usize] as usize..self.start[n as usize + 1] as usize];
+            for &m in succs {
+                if mark[m as usize] != *epoch {
+                    mark[m as usize] = *epoch;
+                    if reached(m) {
+                        return true;
+                    }
+                    stack.push(m);
+                }
+            }
+        }
+        false
+    }
+
+    /// [`System::always_before_with`] over the same relation.
+    pub(crate) fn always_before(&self, i: &NodeId, j: &NodeId) -> bool {
+        if i == j {
+            return true;
+        }
+        let (Some(&from), Some(&to)) = (self.ids.get(&DenseKey(*i)), self.ids.get(&DenseKey(*j)))
+        else {
+            return false;
+        };
+        self.search(from, |m| m == to)
+    }
+
+    /// Whether `pred` holds for some node of
+    /// `goals::reachable_set_adj(adj, from, false)`: a node other than
+    /// `from` that a path of one or more steps from `from` leads to.
+    pub(crate) fn any_after(&self, from: &NodeId, mut pred: impl FnMut(&NodeId) -> bool) -> bool {
+        let Some(&start) = self.ids.get(&DenseKey(*from)) else {
+            return false;
+        };
+        self.search(start, |m| m != start && pred(&self.nodes[m as usize]))
+    }
+}
+
 /// Probe-index type for [`System::add_less_indexed`]: maps each stored
 /// atom's `(smaller, larger)` pair (the identity key — `LessAtom`'s manual
 /// `Eq`/`Ord` in constraints.rs ignore the reason) to the FIRST `less_atoms`
@@ -71,8 +285,109 @@ impl PrebuiltAdj {
 /// mutation path; instead a caller running many inserts against a
 /// stable-between-inserts Vec builds one with [`System::build_less_index`]
 /// and passes it by `&mut`.
-pub type LessIndex =
-    tamarin_utils::FastMap<(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar), usize>;
+pub type LessIndex = tamarin_utils::FastMap<LessKey, usize>;
+
+/// A less-atom's `(smaller, larger)` pair as a [`LessIndex`] key.  Equality
+/// is that of the two variables; the hash reads only their indices, which
+/// equal pairs share, so a probe does not hash the variables' names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LessKey(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar);
+
+impl std::hash::Hash for LessKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.idx.hash(state);
+        self.1.idx.hash(state);
+    }
+}
+
+/// Probe index over a goal store, answering `goals.iter().position(|(k, _)|
+/// k == g)` without the linear walk.
+///
+/// Like [`LessIndex`], an auxiliary accelerator a caller builds for a loop of
+/// lookups, not a `System` field: the store keeps its insertion order and
+/// only the probe changes. The index is valid while the store changes only
+/// by appending and by rewriting statuses; [`GoalIndex::sync`] indexes the
+/// appended entries. Each goal is filed under a shallow key (see
+/// [`GoalIndex::key`]); the positions sharing a key form a chain in
+/// ascending order, so the first `==` match on the chain is the first match
+/// in the store.
+#[derive(Debug, Default)]
+pub(crate) struct GoalIndex {
+    /// Shallow key to the first and last position of its chain.
+    chains: tamarin_utils::FastMap<u64, (usize, usize)>,
+    /// `next[p]`: the next position on `p`'s chain, or `usize::MAX`.
+    next: Vec<usize>,
+}
+
+impl GoalIndex {
+    /// Index every entry of `goals`.
+    pub(crate) fn new(goals: &[(Goal, GoalStatus)]) -> Self {
+        let mut index = GoalIndex::default();
+        index.sync(goals);
+        index
+    }
+
+    /// A hash of cheap parts of `g`: its variant, the index of each node
+    /// variable, premise and conclusion indices, the fact tag's variant and
+    /// arity, a split's id, a disjunction's length. Equal goals have equal
+    /// keys: `Goal`'s derived `Eq` compares every one of these parts (`LVar`'s
+    /// `Eq` compares `idx`, `Fact`'s compares the tag and the terms).
+    pub(crate) fn key(g: &Goal) -> u64 {
+        use tamarin_utils::fx_hash_one;
+        let tag = |fa: &crate::fact::LNFact| (std::mem::discriminant(&fa.tag), fa.terms().len());
+        match g {
+            Goal::Action(i, fa) => fx_hash_one(&(0u8, i.idx, tag(fa))),
+            Goal::Chain((c, ci), (p, pi)) => fx_hash_one(&(1u8, c.idx, ci.0, p.idx, pi.0)),
+            Goal::Premise((p, pi), fa) => fx_hash_one(&(2u8, p.idx, pi.0, tag(fa))),
+            Goal::Split(id) => fx_hash_one(&(3u8, id.0)),
+            Goal::Disj(d) => fx_hash_one(&(4u8, d.0.len())),
+            Goal::Subterm(pair) => fx_hash_one(&(5u8, pair)),
+        }
+    }
+
+    /// Index the entries appended to `goals` since the index last saw it.
+    pub(crate) fn sync(&mut self, goals: &[(Goal, GoalStatus)]) {
+        for (g, _) in &goals[self.next.len()..] {
+            self.push(Self::key(g));
+        }
+    }
+
+    /// Record that the entry at position `self.next.len()` has key `key`.
+    pub(crate) fn push(&mut self, key: u64) {
+        let pos = self.next.len();
+        self.next.push(usize::MAX);
+        match self.chains.get_mut(&key) {
+            Some((_, last)) => {
+                self.next[*last] = pos;
+                *last = pos;
+            }
+            None => {
+                self.chains.insert(key, (pos, pos));
+            }
+        }
+    }
+
+    /// `goals.iter().position(|(k, _)| k == g)`, for `key == GoalIndex::key(g)`
+    /// and an index that has seen every entry of `goals`.
+    pub(crate) fn position(
+        &self,
+        goals: &[(Goal, GoalStatus)],
+        g: &Goal,
+        key: u64,
+    ) -> Option<usize> {
+        debug_assert_eq!(self.next.len(), goals.len(), "GoalIndex out of sync");
+        let mut pos = self.chains.get(&key)?.0;
+        loop {
+            if goals[pos].0 == *g {
+                return Some(pos);
+            }
+            pos = self.next[pos];
+            if pos == usize::MAX {
+                return None;
+            }
+        }
+    }
+}
 
 // =============================================================================
 // Source kind / side annotations
@@ -294,6 +609,26 @@ pub struct System {
     /// the cache Cells.  Private: readable/writable only through
     /// `subst_marker_matches` / `record_subst_marker` / `clear_subst_marker`.
     subst_applied_marker: Cell<Option<(u64, u64)>>,
+    /// What runs of the implied-formulas pass on this system matched, for
+    /// the next run to skip (see `solver::implied_record`); dropped by
+    /// `cleanup`. Not content: a stale record is detected by the run that
+    /// reads it. Cloned verbatim (shared) and excluded from `PartialEq` like
+    /// the cache Cells.
+    pub(crate) implied_record:
+        Option<Arc<crate::constraint::solver::implied_record::ImpliedRecord>>,
+    /// The equation-store substitution the last complete `subst_system` pass
+    /// applied, when every content field is still a fixed point of it; `None`
+    /// when that is not known.  The next pass then applies only the bindings
+    /// that differ from it (see `Reduction::subst_system`).
+    ///
+    /// Set only by that pass, and cleared wherever the system's variables
+    /// are renamed or its substitution loses bindings wholesale
+    /// (`map_free_with`, `rename_precise_system`, `cleanup`,
+    /// [`content_mut`](Self::content_mut), the sources' store restriction),
+    /// since a stale record there could name a variable that a later fresh
+    /// draw reuses.  Cloned verbatim (a clone has the same content) and
+    /// excluded from `PartialEq` like the cache Cells.
+    pub(crate) subst_applied: Option<Arc<crate::tools::equation_store::LNSubst>>,
 }
 
 // Manual `Clone` — copies the cache value (NOT invalidates).  System
@@ -314,6 +649,8 @@ impl Clone for System {
             content_stamp,
             subst_stamp,
             subst_applied_marker,
+            implied_record,
+            subst_applied,
         } = self;
         Self {
             content: content.clone(),
@@ -331,6 +668,8 @@ impl Clone for System {
             content_stamp: Cell::new(content_stamp.get()),
             subst_stamp: Cell::new(subst_stamp.get()),
             subst_applied_marker: Cell::new(subst_applied_marker.get()),
+            implied_record: implied_record.clone(),
+            subst_applied: subst_applied.clone(),
         }
     }
 }
@@ -359,6 +698,8 @@ impl PartialEq for System {
             content_stamp: _,
             subst_stamp: _,
             subst_applied_marker: _,
+            implied_record: _,
+            subst_applied: _,
         } = self;
         *source_kind == other.source_kind
             && *side == other.side
@@ -619,6 +960,7 @@ impl System {
         self.bump_subst_stamp();
         self.max_var_idx_cache.set(None);
         self.node_max_cache.set(None);
+        self.subst_applied = None;
         &mut self.content
     }
 
@@ -1249,18 +1591,64 @@ impl System {
     /// next goal number and insert it, combining with an existing entry by
     /// `combineGoalStatus`. The number advances even when the goal exists.
     pub fn insert_goal_status(&mut self, g: Goal, status: GoalStatus) {
+        let slot = self.goal_position(&g);
+        self.insert_goal_status_at(g, status, slot);
+    }
+
+    /// Put the goals in `Goal` order, as a stable sort does, and answer
+    /// whether no two of them are equal. Goals already strictly ascending
+    /// are left as they are (and shared). Statuses travel with their goals.
+    pub(crate) fn sort_distinct_goals(&mut self) -> bool {
+        if self.goals.windows(2).all(|w| w[0].0 < w[1].0) {
+            return true;
+        }
+        let goals = Arc::make_mut(&mut self.content.goals);
+        goals.sort_by(|(g1, _), (g2, _)| g1.cmp(g2));
+        !goals.windows(2).any(|w| w[0].0 == w[1].0)
+    }
+
+    /// The position of `g` in `goals`, if stored.
+    pub(crate) fn goal_position(&self, g: &Goal) -> Option<usize> {
+        self.goals.iter().position(|(existing, _)| existing == g)
+    }
+
+    /// [`insert_goal_status`](Self::insert_goal_status) with `slot` the
+    /// already known [`goal_position`](Self::goal_position) of `g`.
+    pub(crate) fn insert_goal_status_at(
+        &mut self,
+        g: Goal,
+        status: GoalStatus,
+        slot: Option<usize>,
+    ) {
+        debug_assert_eq!(slot, self.goal_position(&g));
         let st = GoalStatus {
             nr: self.next_goal_nr,
             ..status
         };
         self.next_goal_nr = self.next_goal_nr.wrapping_add(1);
-        let slot_idx = self.goals.iter().position(|(existing, _)| *existing == g);
-        if let Some(idx) = slot_idx {
+        if let Some(idx) = slot {
             self.goals_mut()[idx].1.merge_from(&st);
             return;
         }
         self.bump_cache_goal(&g);
         self.goals_mut().push((g, st));
+    }
+
+    /// [`insert_goal_status`](Self::insert_goal_status) for each entry in
+    /// turn, probing the goal store through one [`GoalIndex`].
+    pub(crate) fn insert_goal_statuses<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a (Goal, GoalStatus)>,
+    ) {
+        let mut index = GoalIndex::new(&self.goals);
+        for (g, status) in entries {
+            let key = GoalIndex::key(g);
+            let slot = index.position(&self.goals, g, key);
+            self.insert_goal_status_at(g.clone(), status.clone(), slot);
+            if slot.is_none() {
+                index.push(key);
+            }
+        }
     }
 
     /// Insert a new node into the sequent. Replaces an existing entry
@@ -1349,8 +1737,9 @@ impl System {
     /// pairs.  `LVar` is interned, so each key clone is a pointer copy.
     pub fn build_less_index(&self) -> LessIndex {
         let mut idx: LessIndex = tamarin_utils::FastMap::default();
+        idx.reserve(self.less_atoms.len());
         for (i, la) in self.less_atoms.iter().enumerate() {
-            idx.entry((la.smaller, la.larger)).or_insert(i);
+            idx.entry(LessKey(la.smaller, la.larger)).or_insert(i);
         }
         idx
     }
@@ -1373,7 +1762,7 @@ impl System {
     /// the last indexed insert (within `enforce_fresh_ordering_pass` the only
     /// mutators are these calls — Maude unifiability queries are read-only).
     pub fn add_less_indexed(&mut self, l: LessAtom, idx: &mut LessIndex) -> bool {
-        let key = (l.smaller, l.larger);
+        let key = LessKey(l.smaller, l.larger);
         let len = self.less_atoms.len();
         let appended = self.put_less(l, idx.get(&key).copied());
         if appended {
@@ -1488,7 +1877,15 @@ impl System {
     ///
     /// Resets the system's variable indices and clears the substitution.
     pub fn cleanup(mut self) -> Self {
+        // The system leaves the proof step: drop the implied-formulas record,
+        // which a system waiting in the proof tree would otherwise hold
+        // (it costs memory there and rarely pays once every variable is
+        // renamed).
+        self.implied_record = None;
         crate::constraint::solver::rename_precise::rename_precise_system(&mut self);
+        // The emptied substitution no longer reserves its variables, so a
+        // later fresh draw may reuse one: forget what the last pass applied.
+        self.subst_applied = None;
         self.eq_store_mut().subst = tamarin_term::subst::Subst::from_list(Vec::new());
         // The subst is inside `bounds_max`'s walk (dom + range,
         // reduction.rs `bounds_max_rest`), so clearing it can LOWER the
@@ -1579,6 +1976,7 @@ impl HasFrees for System {
         self.invalidate_node_max_cache();
         self.invalidate_max_var_idx_cache();
         self.mint_fresh_stamps();
+        self.subst_applied = None;
         self
     }
 }

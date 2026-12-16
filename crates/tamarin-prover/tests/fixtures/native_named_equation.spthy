@@ -1,0 +1,30 @@
+theory NamedEquation
+begin
+
+// A fresh name constant in an equation: f(x, ~'c') opens to x, and f with
+// any other second argument does not. The lemmas depend on the equation and
+// on ~'c' and ~'d' being two different names.
+functions: f/2
+equations: f(x, ~'c') = x
+
+// Rules that output f with each of the two names.
+rule Hide: [ Fr(~k) ] --[ Hidden(~k) ]-> [ Out(f(~k, ~'d')) ]
+rule Leak: [ Fr(~k) ] --[ Leaked(~k) ]-> [ Out(f(~k, ~'c')) ]
+
+// The variants of f(y, z) are f(y, z) and, with z = ~'c', y: the second one
+// names ~'c', which the rule's terms do not.
+rule Check: [ In(f(y, z)) ] --[ Pair(y, z) ]-> [ ]
+
+lemma hidden_stays_secret:
+  "All k #i. Hidden(k) @ i ==> not (Ex #j. K(k) @ j)"
+
+lemma leaked_is_known:
+  "All k #i. Leaked(k) @ i ==> not (Ex #j. K(k) @ j)"
+
+lemma pair_without_knowing_z: exists-trace
+  "Ex y z #i. Pair(y, z) @ i & not (Ex #j. K(z) @ j)"
+
+lemma pair_needs_z:
+  "All y z #i. Pair(y, z) @ i ==> Ex #j. K(z) @ j"
+
+end

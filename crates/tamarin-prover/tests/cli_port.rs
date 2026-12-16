@@ -175,3 +175,23 @@ fn every_port_owned_cli_case_holds() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// The theory header names the version of the Maude the Maude backend ran,
+/// as the oracle's does. The script gates blank this one line
+/// (`scripts/maude_version_line.sed`) so that native's "Maude version not
+/// used (native)" compares equal to it; this test and
+/// `native_is_the_default_backend` (tests/native_backend.rs) pin each form.
+#[test]
+fn the_maude_backend_names_its_maude_version_in_the_header() {
+    if !maude_available() {
+        return;
+    }
+    let version = common::local_maude_version().expect("maude --version");
+    let (code, stdout, stderr) = run_binary(&[], &[&fixture("cli_flags_tutorial.spthy")]);
+    assert_eq!(code, 0, "{stderr}");
+    let header: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("Maude version"))
+        .collect();
+    assert_eq!(header, [format!("Maude version {version}")], "{stdout}");
+}

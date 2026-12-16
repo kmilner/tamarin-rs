@@ -41,6 +41,12 @@ fn merge_last_injective_fact_nodes(
     let Some(last) = red.sys.last_atom else {
         return Ok(SystemOutcome::Linear);
     };
+    // Every candidate comes from an edge into `last` out of a conclusion
+    // with an injective fact tag; with no such edge there is none, and the
+    // before relation need not be built.
+    if !has_injective_edge_into(red.ctx, &red.sys, last) {
+        return Ok(SystemOutcome::Linear);
+    }
     let adj = red.sys.build_always_before_adj();
     let candidates = injective_interference_candidates(red.ctx, &red.sys, &adj, |k| k == last);
     if candidates.is_empty() {
@@ -61,6 +67,28 @@ fn merge_last_injective_fact_nodes(
     }
     let result = red.solve_node_id_eqs(&equations);
     complete_solve(red, result)
+}
+
+/// Whether an edge into `k` leaves a conclusion whose fact tag is
+/// injective, on some node with the edge's source id: the edges
+/// `injective_interference_candidates` can draw a candidate into `k` from,
+/// whichever of a repeated id's rules it reads.
+fn has_injective_edge_into(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    sys: &crate::constraint::system::System,
+    k: crate::constraint::constraints::NodeId,
+) -> bool {
+    !ctx.injective_fact_insts.is_empty()
+        && sys.edges.iter().any(|e| {
+            e.tgt.0 == k
+                && sys.nodes.iter().any(|(id, rule)| {
+                    *id == e.src.0
+                        && rule
+                            .conclusions
+                            .get(e.src.1 .0)
+                            .is_some_and(|fa| ctx.is_injective_tag(&fa.tag))
+                })
+        })
 }
 
 /// The non-diff tail of HS `simplifySystem` (Simplify.hs), run once after
@@ -214,13 +242,23 @@ fn complete_solve(
 /// exist and their rule instances do not unify, so they are distinct in every
 /// model.
 pub(crate) fn non_unifiable_nodes(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     rules: &crate::constraint::system::NodeRuleMap<'_>,
     i: &crate::constraint::constraints::NodeId,
     j: &crate::constraint::constraints::NodeId,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
-    match (rules.get(i), rules.get(j)) {
-        (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(maude, a, b)?),
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+    non_unifiable_rules(algebra, rules.get(i).copied(), rules.get(j).copied())
+}
+
+/// [`non_unifiable_nodes`] over the two nodes' rules, already looked up:
+/// `false` when either node is missing.
+fn non_unifiable_rules(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    i: Option<&crate::rule::RuleACInst>,
+    j: Option<&crate::rule::RuleACInst>,
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+    match (i, j) {
+        (Some(a), Some(b)) => Ok(!crate::rule::unifiable_rule_ac_insts(algebra, a, b)?),
         _ => Ok(false),
     }
 }
@@ -272,7 +310,7 @@ fn non_injective_fact_instances_pairs(
         |id: &NodeId| -> Option<&crate::rule::RuleACInst> { node_rule_map.get(id).copied() };
     // HS runs the unifier purely, so a failed backend aborts the pass.
     let non_unifiable_nodes = |i: &NodeId, j: &NodeId| {
-        non_unifiable_nodes(&ctxt.maude, &node_rule_map, i, j)
+        non_unifiable_nodes(&ctxt.algebra, &node_rule_map, i, j)
             .map_err(|error| crate::prove::ProveError::maude("injective-fact unification", error))
     };
     // HS walks `S.toList sEdges` and `M.toList sNodes`.
@@ -282,6 +320,10 @@ fn non_injective_fact_instances_pairs(
     // (`sys` is read-only), so build it once and query with
     // `always_before_with` instead of rebuilding the relation per pair.
     let ab_adj = sys.build_always_before_adj();
+    // Every node is asked whether it reaches the edge's target `k`: one
+    // reverse search per distinct `k` answers all of them. Built on the first
+    // edge that gets that far.
+    let mut reaching: Option<crate::constraint::system::ReachingSets> = None;
     for e in &edges_sorted {
         let (i, conc_idx) = (e.src.0, e.src.1);
         let k = e.tgt.0;
@@ -303,13 +345,23 @@ fn non_injective_fact_instances_pairs(
         let conflicting = |fa: &crate::fact::LNFact| -> bool {
             fa.tag == k_fa_prem.tag && fa.terms().first() == Some(k_term)
         };
-        for (j, j_rule) in &nodes_sorted {
+        let reaching_k = reaching
+            .get_or_insert_with(|| {
+                crate::constraint::system::ReachingSets::new(
+                    &ab_adj,
+                    nodes_sorted.iter().map(|(j, _)| j),
+                )
+            })
+            .row(&k);
+        for ((j, j_rule), &j_reaches_k) in nodes_sorted.iter().zip(reaching_k) {
             if j == &i || j == &k {
                 continue;
             }
             // Haskell's `guard (k ∈ reachableSet [j] less)` runs
             // *before* the case dispatch — so we require it up-front.
-            if !sys.always_before_with(&ab_adj, j, &k) {
+            // `j != k`, so this is `always_before_with(&ab_adj, j, &k)`.
+            debug_assert_eq!(j_reaches_k, sys.always_before_with(&ab_adj, j, &k));
+            if !j_reaches_k {
                 continue;
             }
             let has_conflict = j_rule.premises.iter().any(conflicting)
@@ -384,14 +436,13 @@ pub(crate) fn eval_formula_atoms_pass(
     // `valuation`, then applied in order.
     let mut change_list: Vec<(Guarded, Guarded)> = Vec::new();
     {
-        let maude = red.ctx.maude.clone();
-        let ab_adj = red.sys.build_always_before_adj();
-        let node_rule_map = red.sys.node_rule_map();
-        let reducible = maude.maude_sig().reducible_fun_syms_fast.clone();
+        let algebra = red.ctx.algebra.clone();
+        let views = AtomViews::new(&red.sys);
+        let reducible = algebra.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
         let val = |a: &crate::atom::Atom<tamarin_term::lterm::LNTerm>| {
-            partial_atom_valuation_with(&red.sys, &maude, &ab_adj, &node_rule_map, &subterms, a)
+            partial_atom_valuation_with(&red.sys, &algebra, &views, &subterms, a)
         };
         for fm in formulas.into_iter() {
             let simp = simplify_guarded_with(fm, &val)?;
@@ -457,18 +508,44 @@ fn apply_formula_atom_changes(
     Ok(SystemOutcome::Linear)
 }
 
+/// The two relations of a system that [`partial_atom_valuation_with`] reads,
+/// each built when an atom first needs it: building them reads the system
+/// only, so a pass that never asks pays for neither.
+pub(super) struct AtomViews<'s> {
+    sys: &'s crate::constraint::system::System,
+    before: std::cell::OnceCell<crate::constraint::system::DenseBefore>,
+    rules: std::cell::OnceCell<crate::constraint::system::NodeRuleMap<'s>>,
+}
+
+impl<'s> AtomViews<'s> {
+    pub(super) fn new(sys: &'s crate::constraint::system::System) -> Self {
+        AtomViews {
+            sys,
+            before: std::cell::OnceCell::new(),
+            rules: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The pass's `rawLessRel`, HS's shared `before`.
+    fn before(&self) -> &crate::constraint::system::DenseBefore {
+        self.before
+            .get_or_init(|| crate::constraint::system::DenseBefore::new(self.sys))
+    }
+
+    /// Each node id's rule.
+    fn rules(&self) -> &crate::constraint::system::NodeRuleMap<'s> {
+        self.rules.get_or_init(|| self.sys.node_rule_map())
+    }
+}
+
 /// HS `partialAtomValuation` (Simplify.hs): `Some(b)` when the atom has truth
-/// value `b` in every model of the system, `None` when unknown. `ab_adj` is
-/// the pass's `rawLessRel`, HS's shared `before`.  HS runs its unifier
-/// purely, so a failed backend is an error, never "unknown".
+/// value `b` in every model of the system, `None` when unknown. `views` are
+/// relations of `sys`.  HS runs its unifier purely, so a failed backend is an
+/// error, never "unknown".
 fn partial_atom_valuation_with(
     sys: &crate::constraint::system::System,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-    ab_adj: &crate::constraint::system::PrebuiltAdj,
-    node_rule: &tamarin_utils::FastMap<
-        &crate::constraint::constraints::NodeId,
-        &crate::rule::RuleACInst,
-    >,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    views: &AtomViews<'_>,
     subterms: &crate::tools::subterm_store::StoreValuation<'_>,
     atom: &crate::atom::Atom<tamarin_term::lterm::LNTerm>,
 ) -> Result<Option<bool>, crate::prove::ProveError> {
@@ -476,7 +553,7 @@ fn partial_atom_valuation_with(
     let failed = |error| crate::prove::ProveError::maude("atom valuation unification", error);
     let non_unifiable_nodes =
         |i: &crate::constraint::constraints::NodeId, j: &crate::constraint::constraints::NodeId| {
-            non_unifiable_nodes(maude, node_rule, i, j).map_err(failed)
+            non_unifiable_nodes(algebra, views.rules(), i, j).map_err(failed)
         };
     Ok(match atom {
         ProtoAtom::Less(i, j) => {
@@ -487,10 +564,10 @@ fn partial_atom_valuation_with(
             if ni == nj {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &nj, &ni) {
+            if views.before().always_before(&nj, &ni) {
                 return Ok(Some(false));
             }
-            if sys.always_before_with(ab_adj, &ni, &nj) {
+            if views.before().always_before(&ni, &nj) {
                 return Ok(Some(true));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
@@ -506,21 +583,21 @@ fn partial_atom_valuation_with(
                 return Ok(Some(true));
             }
             // HS asks `unifiableLNTerms` before reading node ids.
-            let unifiers = maude
-                .unify(&[tamarin_term::rewriting::Equal {
+            let unifiable = algebra
+                .unifiable(&[tamarin_term::rewriting::Equal {
                     lhs: x.clone(),
                     rhs: y.clone(),
                 }])
                 .map_err(failed)?;
-            if unifiers.is_empty() {
+            if !unifiable {
                 return Ok(Some(false));
             }
             use tamarin_term::lterm::lterm_node_id;
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(ab_adj, &ni, &nj)
-                || sys.always_before_with(ab_adj, &nj, &ni)
+            if views.before().always_before(&ni, &nj)
+                || views.before().always_before(&nj, &ni)
                 || non_unifiable_nodes(&ni, &nj)?
             {
                 return Ok(Some(false));
@@ -540,7 +617,7 @@ fn partial_atom_valuation_with(
                     return Ok(Some(true));
                 }
             }
-            let Some(rule) = node_rule.get(&n).copied() else {
+            let Some(rule) = views.rules().get(&n).copied() else {
                 return Ok(None);
             };
             if rule.actions.iter().any(|a| a == lnfa) {
@@ -548,7 +625,7 @@ fn partial_atom_valuation_with(
             }
             // False when no action unifies with `fa`.
             for a in &rule.actions {
-                if crate::rule::unifiable_ln_facts(maude, lnfa, a).map_err(failed)? {
+                if crate::rule::unifiable_ln_facts(algebra, lnfa, a).map_err(failed)? {
                     return Ok(None);
                 }
             }
@@ -563,10 +640,7 @@ fn partial_atom_valuation_with(
             if sys.is_last(&n) {
                 return Ok(Some(true));
             }
-            if crate::constraint::solver::goals::reachable_set_adj(ab_adj.map(), &n, false)
-                .iter()
-                .any(|j| sys.is_in_trace(j))
-            {
+            if views.before().any_after(&n, |j| sys.is_in_trace(j)) {
                 return Ok(Some(false));
             }
             // Final fallback: if there's a recorded last_atom and it's
@@ -599,9 +673,22 @@ fn eq_node_id(t: &tamarin_term::lterm::LNTerm) -> Option<crate::constraint::cons
     ))
 }
 
+/// Checking mode for semi-naive matching (`TAM_IMPLIED_CHECK` set): every
+/// run of the implied-formulas pass also enumerates every assignment and
+/// asserts that it adds the same instances in the same order.
+static IMPLIED_CHECK: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TAM_IMPLIED_CHECK").is_some());
+
+/// Actions matched against guards by one run of the implied-formulas pass
+/// from which on the system keeps a record of the run (see
+/// `implied_record`).
+const MATCHING_WORTH_RECORDING: u64 = 16;
+
 /// CR-rule *S_∀*, HS `insertImpliedFormulas` (Simplify.hs) over
 /// `impliedFormulas` (System.hs): instantiate each universal formula and
-/// lemma at every matching assignment of the system's actions.
+/// lemma at every matching assignment of the system's actions. Assignments
+/// that an earlier run on the system already enumerated are skipped (see
+/// `implied_record`).
 fn insert_implied_formulas_pass(
     red: &mut Reduction,
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
@@ -621,42 +708,51 @@ fn insert_implied_formulas_pass(
     // Temporary duplicate nodes can otherwise repeatedly generate witnesses
     // for the same existential obligation. Match upstream's stable-pass gate.
     let stable = red.changed == ChangeIndicator::Unchanged;
+    let seed = after_index(crate::constraint::solver::reduction::bounds_max(&red.sys));
 
     // `impliedFormulas` (System.hs) opens every universal, including
     // residual formulas with no binders. `openGuarded` (Guarded.hs) freshens
     // bound variables throughout the guards and body before matching.
     // All binders in this pass share one FreshT-style counter seeded beyond
     // the live system and ambient fresh-variable supply.
-    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(after_index(
-        crate::constraint::solver::reduction::bounds_max(&red.sys),
-    ));
-    // `Stored.toList sFormulas ++ Stored.toList sLemmas`.
-    use crate::constraint::system::formulas_in_set_order;
-    let universals: Vec<(Vec<LVar>, Vec<AAtom<LNTerm>>, Guarded)> =
-        formulas_in_set_order(&red.sys.formulas)
-            .into_iter()
-            .chain(formulas_in_set_order(&red.sys.lemmas))
-            .filter(|formula| stable || !has_existential(formula))
-            .filter_map(|f| match f {
-                Guarded::GGuarded {
-                    qua: Quantifier::All,
-                    ..
-                } => {
-                    let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
-                        .expect("the arm matched a universal GGuarded");
-                    Some((xs, new_guards, new_body))
-                }
-                // Upstream #958: non-universal safety assumptions (including
-                // false and ground Boolean formulas) still require reduction.
-                // An empty matching prefix emits the formula itself through the
-                // same dedup/insertion path. Existential reuse lemmas are not
-                // assumptions that may be forced into every proof state.
-                _ if crate::guarded::is_safety_formula(f) => {
-                    Some((Vec::new(), Vec::new(), f.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(seed);
+    // `Stored.toList sFormulas ++ Stored.toList sLemmas`, as stored.
+    fn in_set_order(store: &[std::sync::Arc<Guarded>]) -> Vec<&std::sync::Arc<Guarded>> {
+        let mut ordered: Vec<&std::sync::Arc<Guarded>> = store.iter().collect();
+        // `Arc`'s order is its value's.
+        ordered.sort();
+        ordered
+    }
+    type Opened<'f> = (
+        &'f std::sync::Arc<Guarded>,
+        Vec<LVar>,
+        Vec<AAtom<LNTerm>>,
+        Guarded,
+    );
+    let universals: Vec<Opened<'_>> = in_set_order(&red.sys.formulas)
+        .into_iter()
+        .chain(in_set_order(&red.sys.lemmas))
+        .filter(|f| stable || !has_existential(f))
+        .filter_map(|closed| match &**closed {
+            f @ Guarded::GGuarded {
+                qua: Quantifier::All,
+                ..
+            } => {
+                let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
+                    .expect("the arm matched a universal GGuarded");
+                Some((closed, xs, new_guards, new_body))
+            }
+            // Upstream #958: non-universal safety assumptions (including
+            // false and ground Boolean formulas) still require reduction.
+            // An empty matching prefix emits the formula itself through the
+            // same dedup/insertion path. Existential reuse lemmas are not
+            // assumptions that may be forced into every proof state.
+            f if crate::guarded::is_safety_formula(f) => {
+                Some((closed, Vec::new(), Vec::new(), f.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     if universals.is_empty() {
         return Ok(SystemOutcome::Linear);
     }
@@ -673,8 +769,19 @@ fn insert_implied_formulas_pass(
         actions_by_tag.entry(fa.tag).or_default().push(ai as u32);
     }
 
-    let maude = red.ctx.maude.clone();
+    // Semi-naive matching against the system's last run (see
+    // `implied_record`).
+    let previous = red.sys.implied_record.clone();
+    let mut record_run = super::implied_record::RecordRun::new(
+        previous.as_deref(),
+        &sys_actions,
+        &red.sys.formulas,
+        &red.sys.solved_formulas,
+    );
+
+    let algebra = red.ctx.algebra.clone();
     let mut new_formulas: Vec<Guarded> = Vec::new();
+    let mut attempts = 0;
     // Stored formulas are kept in stored normal form, so a normalised
     // candidate is compared structurally, as `Stored.notMember` does.
     debug_assert!(red
@@ -683,7 +790,9 @@ fn insert_implied_formulas_pass(
         .iter()
         .chain(red.sys.solved_formulas.iter())
         .all(|f| crate::guarded::normalise_stored_formula_cow(f).is_none()));
-    for (vars, guards, body) in &universals {
+    let check = *IMPLIED_CHECK;
+    let mut full_formulas: Vec<Guarded> = Vec::new();
+    for (closed, vars, guards, body) in &universals {
         // HS `prepare` / `sortGAtoms` (System.hs, Guarded.hs): actions, then
         // equalities, drive matching in that order; the remaining atoms
         // become preconditions of the instance.
@@ -703,23 +812,91 @@ fn insert_implied_formulas_pass(
             .filter(|a| !matches!(a, ProtoAtom::Action(_, _) | ProtoAtom::EqE(_, _)))
             .collect();
 
+        // The leaves of earlier runs that this run need not visit again.
+        let plan = record_run.plan(closed, &sys_actions);
+        let seminaive = plan.novelty.as_ref().map(|novelty| {
+            let mut new_from = vec![false; driving_guards.len() + 1];
+            for j in (0..driving_guards.len()).rev() {
+                new_from[j] = new_from[j + 1]
+                    || matches!(driving_guards[j], ProtoAtom::Action(_, fa) if novelty.new_tags.contains(&fa.tag));
+            }
+            SemiNaive {
+                is_new: &novelty.is_new,
+                new_from,
+            }
+        });
+        let mut visited = Vec::new();
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
-        try_match_all_guards(
-            &maude,
+        GuardWalk {
+            algebra: &algebra,
             vars,
-            &driving_guards,
-            &sys_actions,
-            &actions_by_tag,
+            pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+            guards: &driving_guards,
+            sys_actions: &sys_actions,
+            actions_by_tag: &actions_by_tag,
             body,
-            &red.sys,
-            &other_guards,
-            &mut new_formulas,
-        )?;
+            sys: &red.sys,
+            other_guards: &other_guards,
+            out: &mut new_formulas,
+            seminaive,
+            leaves: Some(&mut visited),
+            slots: &record_run.slots,
+            path: Vec::new(),
+            attempts: 0,
+        }
+        .run()
+        .map(|n| attempts += n)?;
+        if check {
+            try_match_all_guards(
+                &algebra,
+                vars,
+                &driving_guards,
+                &sys_actions,
+                &actions_by_tag,
+                body,
+                &red.sys,
+                &other_guards,
+                &mut full_formulas,
+            )?;
+        }
+        // A leaf that still mentions a binder of this run would be built
+        // differently by the next.
+        let exact = visited
+            .iter()
+            .all(|leaf| crate::guarded::max_var_idx(&leaf.instance) < seed);
+        record_run.enumerated(closed, plan.carried, visited, exact);
     }
+    if check {
+        assert_eq!(
+            new_formulas, full_formulas,
+            "semi-naive implied formulas differ from full enumeration"
+        );
+    }
+    // A record is kept where matching costs more than keeping it: on a
+    // system that has one, or after a run that matched enough actions.
+    let record = (record_run.continues() || attempts >= MATCHING_WORTH_RECORDING).then(|| {
+        // Universals an unstable run leaves out stay recorded while the
+        // system holds them.
+        let held: tamarin_utils::FastSet<*const Guarded> = if stable {
+            Default::default()
+        } else {
+            red.sys
+                .formulas
+                .iter()
+                .chain(red.sys.lemmas.iter())
+                .map(std::sync::Arc::as_ptr)
+                .collect()
+        };
+        std::sync::Arc::new(
+            record_run.finish(&sys_actions, |f| held.contains(&std::sync::Arc::as_ptr(f))),
+        )
+    });
     if new_formulas.is_empty() {
+        red.sys.implied_record = record;
         return Ok(SystemOutcome::Linear);
     }
+    red.sys.implied_record = record;
     red.changed = ChangeIndicator::Changed;
     red.insert_formulas(new_formulas)
 }
@@ -728,7 +905,7 @@ fn insert_implied_formulas_pass(
 /// guards. For each consistent assignment that binds all universal
 /// vars, instantiate the body and add to `new_formulas`.
 pub(crate) fn try_match_all_guards(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     action_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
@@ -741,40 +918,106 @@ pub(crate) fn try_match_all_guards(
     other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     out: &mut Vec<crate::guarded::Guarded>,
 ) -> Result<(), crate::prove::ProveError> {
-    use crate::atom::ProtoAtom;
-    use crate::guarded::subst_guarded;
+    GuardWalk {
+        algebra,
+        vars,
+        pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+        guards: action_guards,
+        sys_actions,
+        actions_by_tag,
+        body,
+        sys,
+        other_guards,
+        out,
+        seminaive: None,
+        leaves: None,
+        slots: &[],
+        path: Vec::new(),
+        attempts: 0,
+    }
+    .run()
+    .map(|_| ())
+}
 
-    // The universal's bound variables, as `(name, idx)`.
-    let pattern_vars: std::collections::BTreeSet<(&'static str, u64)> =
-        vars.iter().map(|v| (v.name, v.idx)).collect();
+/// Which assignments a semi-naive walk may skip (see `implied_record`): those
+/// using only actions some recorded action equals.
+struct SemiNaive<'a> {
+    /// Per system action: no recorded action equals it.
+    is_new: &'a [bool],
+    /// Per guard index `j` (and one past the last): whether some action guard
+    /// at `j` or later shares its fact tag with a new action, so that an
+    /// assignment completed from `j` on can still use a new action.
+    new_from: Vec<bool>,
+}
+
+/// [`try_match_all_guards`]'s enumeration, which can skip the assignments of
+/// a [`SemiNaive`] and record the instance of every assignment it visits.
+struct GuardWalk<'a, 'o> {
+    algebra: &'a tamarin_term::algebra_session::AlgebraSession,
+    vars: &'a [tamarin_term::lterm::LVar],
+    /// The universal's bound variables, as `(name, idx)`.
+    pattern_vars: std::collections::BTreeSet<(&'static str, u64)>,
+    guards: &'a [&'a crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    sys_actions: &'a [(
+        crate::constraint::constraints::NodeId,
+        &'a crate::fact::LNFact,
+    )],
+    actions_by_tag: &'a tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>>,
+    body: &'a crate::guarded::Guarded,
+    sys: &'a crate::constraint::system::System,
+    other_guards: &'a [&'a crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    out: &'o mut Vec<crate::guarded::Guarded>,
+    seminaive: Option<SemiNaive<'a>>,
+    leaves: Option<&'o mut Vec<super::implied_record::Leaf>>,
+    /// The record slot of each system action, when recording leaves.
+    slots: &'a [u32],
+    /// The slots of the actions of the assignment being built, in guard
+    /// order.
+    path: Vec<u32>,
+    /// Actions matched against a guard so far.
+    attempts: u64,
+}
+
+impl GuardWalk<'_, '_> {
+    /// Enumerate, returning the number of actions matched against a guard.
+    fn run(mut self) -> Result<u64, crate::prove::ProveError> {
+        // Without a semi-naive restriction every assignment counts as using
+        // a new action.
+        let uses_new = self.seminaive.is_none();
+        self.rec(0, &Bindings::default(), uses_new)?;
+        Ok(self.attempts)
+    }
 
     fn rec(
-        maude: &tamarin_term::maude_proc::MaudeHandle,
-        vars: &[tamarin_term::lterm::LVar],
-        pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-        guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+        &mut self,
         guard_idx: usize,
-        sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
-        actions_by_tag: &tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>>,
-        acc: &LNSubst,
-        body: &crate::guarded::Guarded,
-        sys: &crate::constraint::system::System,
-        other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
-        out: &mut Vec<crate::guarded::Guarded>,
+        acc: &Bindings,
+        uses_new: bool,
     ) -> Result<(), crate::prove::ProveError> {
-        if guard_idx == guards.len() {
+        use crate::atom::ProtoAtom;
+        use crate::guarded::subst_guarded;
+        if !uses_new
+            && self
+                .seminaive
+                .as_ref()
+                .is_some_and(|sn| !sn.new_from[guard_idx])
+        {
+            return Ok(());
+        }
+        if guard_idx == self.guards.len() {
             // Every driving guard matched: the instance is
             // `gall [] otherAtoms succedent` under the substitution. Atom
             // valuation is left to `evalFormulaAtoms`, as in Haskell.
-            let surviving_gatoms: Vec<crate::atom::Atom<crate::formula::BLNTerm>> = other_guards
+            let surviving_gatoms: Vec<crate::atom::Atom<crate::formula::BLNTerm>> = self
+                .other_guards
                 .iter()
                 .map(|g| {
                     crate::guarded::lift_free_atom(&crate::atom::map_atom(g, &mut |t| {
-                        tamarin_term::subst::apply_vterm(acc, t.clone())
+                        tamarin_term::apply::Apply::apply(t.clone(), acc)
                     }))
                 })
                 .collect();
-            let body_subst = subst_guarded(body, acc);
+            let body_subst = subst_guarded(self.body, &acc.to_subst());
             // HS `insertImpliedFormulas` normalises each instance before its
             // membership test against both stores (150f5eba).
             let implied = crate::guarded::normalise_stored_formula_owned(crate::guarded::gall(
@@ -782,33 +1025,59 @@ pub(crate) fn try_match_all_guards(
                 surviving_gatoms,
                 body_subst,
             ));
-            if !crate::guarded::stores_contains(&sys.formulas, &implied)
-                && !crate::guarded::stores_contains(&sys.solved_formulas, &implied)
-                && !out.contains(&implied)
-            {
-                out.push(implied);
+            let stored = super::implied_record::find_stored(
+                &self.sys.formulas,
+                &self.sys.solved_formulas,
+                &implied,
+            );
+            if let Some(leaves) = self.leaves.as_deref_mut() {
+                leaves.push(super::implied_record::Leaf::new(
+                    &implied,
+                    self.path.as_slice().into(),
+                    stored.clone(),
+                ));
+            }
+            if stored.is_none() && !self.out.contains(&implied) {
+                self.out.push(implied);
             }
             return Ok(());
         }
-        match guards[guard_idx] {
+        match self.guards[guard_idx] {
             ProtoAtom::Action(g_time, g_fact) => {
                 // `applySkAction subst (a, fa)` (System.hs).
                 let g_fact_subst = tamarin_term::apply::Apply::apply(g_fact.clone(), acc);
-                let g_time_subst = tamarin_term::subst::apply_vterm(acc, g_time.clone());
-                let tag_group = actions_by_tag
+                let g_time_subst = tamarin_term::apply::Apply::apply(g_time.clone(), acc);
+                let tag_group = self
+                    .actions_by_tag
                     .get(&g_fact_subst.tag)
                     .map(|v| v.as_slice())
                     .unwrap_or(&[]);
                 for &ai in tag_group {
-                    let (i, fa_sys) = &sys_actions[ai as usize];
+                    let (i, fa_sys) = &self.sys_actions[ai as usize];
                     if g_fact_subst.arity() != fa_sys.arity() {
                         continue;
                     }
+                    let uses_new_here = uses_new
+                        || self
+                            .seminaive
+                            .as_ref()
+                            .is_some_and(|sn| sn.is_new[ai as usize]);
+                    // An assignment without a new action so far that cannot
+                    // take one later is skipped before matching.
+                    if !uses_new_here
+                        && self
+                            .seminaive
+                            .as_ref()
+                            .is_some_and(|sn| !sn.new_from[guard_idx + 1])
+                    {
+                        continue;
+                    }
                     // Each AC matcher is its own candidate (`candidateSubsts`).
-                    let substs_here = match_atom_via_maude(
-                        maude,
-                        vars,
-                        pattern_vars,
+                    self.attempts += 1;
+                    let substs_here = match_atom_bindings(
+                        self.algebra,
+                        self.vars,
+                        &self.pattern_vars,
                         &g_fact_subst,
                         &g_time_subst,
                         i,
@@ -818,30 +1087,24 @@ pub(crate) fn try_match_all_guards(
                         let Some(combined) = combine_substs(acc, &subst_here) else {
                             continue;
                         };
-                        rec(
-                            maude,
-                            vars,
-                            pattern_vars,
-                            guards,
-                            guard_idx + 1,
-                            sys_actions,
-                            actions_by_tag,
-                            &combined,
-                            body,
-                            sys,
-                            other_guards,
-                            out,
-                        )?;
+                        if self.leaves.is_some() {
+                            self.path.push(self.slots[ai as usize]);
+                        }
+                        let result = self.rec(guard_idx + 1, &combined, uses_new_here);
+                        if self.leaves.is_some() {
+                            self.path.pop();
+                        }
+                        result?;
                     }
                 }
             }
             ProtoAtom::EqE(s, t) => {
                 // `candidateSubsts subst ((GEqE s' t'):as)` (System.hs): the
                 // side without unbound pattern variables is the subject.
-                let s_subst = tamarin_term::subst::apply_vterm(acc, s.clone());
-                let t_subst = tamarin_term::subst::apply_vterm(acc, t.clone());
-                let s_has_pat = atom_has_unbound_pattern_var(&s_subst, vars);
-                let t_has_pat = atom_has_unbound_pattern_var(&t_subst, vars);
+                let s_subst = tamarin_term::apply::Apply::apply(s.clone(), acc);
+                let t_subst = tamarin_term::apply::Apply::apply(t.clone(), acc);
+                let s_has_pat = atom_has_unbound_pattern_var(&s_subst, self.vars);
+                let t_has_pat = atom_has_unbound_pattern_var(&t_subst, self.vars);
                 let (subj_term, pat_term) = match (s_has_pat, t_has_pat) {
                     (false, _) => (s_subst, t_subst),
                     (true, false) => (t_subst, s_subst),
@@ -850,65 +1113,135 @@ pub(crate) fn try_match_all_guards(
                     (true, true) => return Ok(()),
                 };
                 // `matchTerm term pat` (Guarded.hs).
-                for m in match_skolemized(maude, pattern_vars, vec![(subj_term, pat_term)])? {
-                    let subst_here = LNSubst::from_list(m);
+                for m in
+                    match_skolemized(self.algebra, &self.pattern_vars, &[(&subj_term, &pat_term)])?
+                {
+                    let subst_here = Bindings::from_list(m);
                     let Some(combined) = combine_substs(acc, &subst_here) else {
                         continue;
                     };
-                    rec(
-                        maude,
-                        vars,
-                        pattern_vars,
-                        guards,
-                        guard_idx + 1,
-                        sys_actions,
-                        actions_by_tag,
-                        &combined,
-                        body,
-                        sys,
-                        other_guards,
-                        out,
-                    )?;
+                    self.rec(guard_idx + 1, &combined, uses_new)?;
                 }
             }
             _ => (),
         }
         Ok(())
     }
+}
 
-    rec(
-        maude,
-        vars,
-        &pattern_vars,
-        action_guards,
-        0,
-        sys_actions,
-        actions_by_tag,
-        &LNSubst::empty(),
-        body,
-        sys,
-        other_guards,
-        out,
-    )?;
-    Ok(())
+/// A substitution as its bindings in ascending variable order, none binding
+/// a variable to itself: the contents of an `LNSubst`, kept in a vector for
+/// the guard walk, which builds one per matcher and per step. It answers
+/// every lookup as the `LNSubst` with these bindings does, so a term or fact
+/// rewritten with it is the one the `LNSubst` gives.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Bindings(Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>);
+
+impl Bindings {
+    /// `LNSubst::from_list`: trivial bindings are dropped, then a later
+    /// binding of a variable replaces an earlier one.
+    fn from_list(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        Self::last_wins(pairs.into_iter().filter(|(v, t)| !binds_to_itself(v, t)))
+    }
+
+    /// `LNSubst::from_map` of a map built by inserting `pairs` in order: a
+    /// later binding of a variable replaces an earlier one, then trivial
+    /// bindings are dropped.
+    fn from_inserts(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        let mut bindings = Self::last_wins(pairs);
+        bindings.0.retain(|(v, t)| !binds_to_itself(v, t));
+        bindings
+    }
+
+    /// The bindings sorted by variable, keeping the last of each variable.
+    fn last_wins(
+        pairs: impl IntoIterator<Item = (tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    ) -> Self {
+        let mut pairs: Vec<_> = pairs.into_iter().collect();
+        // Stable, so the bindings of one variable keep their order.
+        pairs.sort_by_key(|a| a.0);
+        let mut out: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> =
+            Vec::with_capacity(pairs.len());
+        for (v, t) in pairs {
+            match out.last_mut() {
+                Some(last) if last.0 == v => last.1 = t,
+                _ => out.push((v, t)),
+            }
+        }
+        Bindings(out)
+    }
+
+    /// The `LNSubst` with these bindings.
+    fn to_subst(&self) -> LNSubst {
+        LNSubst::from_map(self.0.iter().cloned().collect())
+    }
+
+    /// The binding of `v`, if any.
+    fn image_of(&self, v: &tamarin_term::lterm::LVar) -> Option<&tamarin_term::lterm::LNTerm> {
+        self.0
+            .binary_search_by(|(k, _)| k.cmp(v))
+            .ok()
+            .map(|at| &self.0[at].1)
+    }
+}
+
+impl tamarin_term::apply::LeafSubst for Bindings {
+    type Const = tamarin_term::lterm::Name;
+    type Var = tamarin_term::lterm::LVar;
+
+    fn image_of(&self, v: &tamarin_term::lterm::LVar) -> Option<&tamarin_term::lterm::LNTerm> {
+        Bindings::image_of(self, v)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl crate::fact::FactSubst for Bindings {}
+
+/// Whether `t` is the variable `v` itself, a binding `LNSubst` drops.
+fn binds_to_itself(v: &tamarin_term::lterm::LVar, t: &tamarin_term::lterm::LNTerm) -> bool {
+    matches!(t, tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(w)) if w == v)
 }
 
 /// Combine two substitutions. If they map the same key to different
 /// terms, return None. Otherwise return the union.
-fn combine_substs(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
-    let mut out: std::collections::BTreeMap<
-        tamarin_term::lterm::LVar,
-        tamarin_term::lterm::LNTerm,
-    > = a.iter().map(|(v, t)| (*v, t.clone())).collect();
-    for (k, v) in b.iter() {
-        match out.get(k) {
-            Some(existing) if existing != v => return None,
-            _ => {
-                out.insert(*k, v.clone());
+///
+/// Both iterate in key order, so the union is merged in one pass. Neither
+/// binds a variable to itself, so neither does the union.
+fn combine_substs(a: &Bindings, b: &Bindings) -> Option<Bindings> {
+    use std::cmp::Ordering;
+    let mut merged: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> =
+        Vec::with_capacity(a.0.len() + b.0.len());
+    let mut a_items = a.0.iter().peekable();
+    let mut b_items = b.0.iter().peekable();
+    loop {
+        let next = match (a_items.peek(), b_items.peek()) {
+            (Some((ka, _)), Some((kb, _))) => ka.cmp(kb),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        let (k, v) = match next {
+            Ordering::Less => a_items.next()?,
+            Ordering::Greater => b_items.next()?,
+            Ordering::Equal => {
+                let (_, va) = a_items.next()?;
+                let binding = b_items.next()?;
+                if *va != binding.1 {
+                    return None;
+                }
+                binding
             }
-        }
+        };
+        merged.push((*k, v.clone()));
     }
-    Some(LNSubst::from_map(out))
+    Some(Bindings(merged))
 }
 
 /// True iff a term mentions any `LVar` whose `(name, idx)` is in `vars` —
@@ -928,10 +1261,10 @@ fn atom_has_unbound_pattern_var(
     }
 }
 
-/// HS `matchAction` (Guarded.hs) for one guard against one system action:
-/// the matchers binding the universal's variables (`pattern_vars`).
-fn match_atom_via_maude(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+/// [`match_atom_bindings`] as `LNSubst`s.
+#[cfg(test)]
+fn match_atom_via_session(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     vars: &[tamarin_term::lterm::LVar],
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
     g_fact: &crate::fact::LNFact,
@@ -939,12 +1272,29 @@ fn match_atom_via_maude(
     i: &crate::constraint::constraints::NodeId,
     sys_args: &[tamarin_term::lterm::LNTerm],
 ) -> Result<Vec<LNSubst>, crate::prove::ProveError> {
+    Ok(
+        match_atom_bindings(algebra, vars, pattern_vars, g_fact, g_time, i, sys_args)?
+            .iter()
+            .map(Bindings::to_subst)
+            .collect(),
+    )
+}
+
+/// HS `matchAction` (Guarded.hs) for one guard against one system action:
+/// the matchers binding the universal's variables (`pattern_vars`).
+fn match_atom_bindings(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    vars: &[tamarin_term::lterm::LVar],
+    pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
+    g_fact: &crate::fact::LNFact,
+    g_time: &tamarin_term::lterm::LNTerm,
+    i: &crate::constraint::constraints::NodeId,
+    sys_args: &[tamarin_term::lterm::LNTerm],
+) -> Result<Vec<Bindings>, crate::prove::ProveError> {
     use tamarin_term::term::Term as LTerm;
     use tamarin_term::vterm::Lit as LLit;
-    let mut base_subst: std::collections::BTreeMap<
-        tamarin_term::lterm::LVar,
-        tamarin_term::lterm::LNTerm,
-    > = std::collections::BTreeMap::new();
+    // The time's binding, if the time is a universal's variable.
+    let mut base_subst: Option<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)> = None;
 
     // The time is matched with the fact: an unbound universal binds to `i`;
     // a time already bound by an earlier guard (a skolem constant in
@@ -953,32 +1303,27 @@ fn match_atom_via_maude(
         return Ok(Vec::new());
     };
     if vars.iter().any(|v| v.name == g_t.name && v.idx == g_t.idx) {
-        base_subst.insert(
+        // `i.name` is interned already, so the variable is built in place
+        // rather than through `LVar::new`, which would intern it again.
+        base_subst = Some((
             *g_t,
-            tamarin_term::vterm::var_term(tamarin_term::lterm::LVar::new(
-                i.name,
-                tamarin_term::lterm::LSort::Node,
-                i.idx,
-            )),
-        );
+            tamarin_term::vterm::var_term(tamarin_term::lterm::LVar {
+                name: i.name,
+                sort: tamarin_term::lterm::LSort::Node,
+                idx: i.idx,
+            }),
+        ));
     } else if !(g_t.name == i.name && g_t.idx == i.idx) {
         // Bound (ground) time that is not this system node — no match.
         return Ok(Vec::new());
     }
 
     // HS `matchFact` (Guarded.hs): one problem over all argument pairs.
-    let pairs = sys_args
-        .iter()
-        .cloned()
-        .zip(g_fact.terms().iter().cloned())
-        .collect();
-    Ok(match_skolemized(maude, pattern_vars, pairs)?
+    let pairs: Vec<(&tamarin_term::lterm::LNTerm, &tamarin_term::lterm::LNTerm)> =
+        sys_args.iter().zip(g_fact.terms().iter()).collect();
+    Ok(match_skolemized(algebra, pattern_vars, &pairs)?
         .into_iter()
-        .map(|m| {
-            let mut subst = base_subst.clone();
-            subst.extend(m);
-            LNSubst::from_map(subst)
-        })
+        .map(|m| Bindings::from_inserts(base_subst.iter().cloned().chain(m)))
         .collect())
 }
 
@@ -987,29 +1332,48 @@ fn match_atom_via_maude(
 /// (`pattern_vars`) bind, and only an AC problem goes to Maude. Returns each
 /// matcher's bindings of those variables.
 fn match_skolemized(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     pattern_vars: &std::collections::BTreeSet<(&'static str, u64)>,
-    pairs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)>,
+    pairs: &[(&tamarin_term::lterm::LNTerm, &tamarin_term::lterm::LNTerm)],
 ) -> Result<
     Vec<Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>>,
     crate::prove::ProveError,
 > {
-    use tamarin_term::unification::{solve_match_lterm, MatchOutcome};
+    use tamarin_term::algebra_provenance::SolverAnswer;
+    use tamarin_term::unification::{solve_match_pairs, MatchOutcome};
+    // An empty problem has the empty matcher on every backend.
+    if pairs.is_empty() {
+        return Ok(vec![Vec::new()]);
+    }
     let bindable = |v: &tamarin_term::lterm::LVar| pattern_vars.contains(&(v.name, v.idx));
-    let problem = tamarin_term::rewriting::Match::DelayedMatches(pairs.clone());
-    match solve_match_lterm(&tamarin_term::lterm::sort_of_name, &bindable, problem) {
+    // Proved-only asks the matcher every time
+    // (`AlgebraBackend::may_settle_matches_in_rust`).
+    let local = if algebra.backend().may_settle_matches_in_rust() {
+        solve_match_pairs(
+            &tamarin_term::lterm::sort_of_name,
+            &bindable,
+            pairs.iter().copied(),
+        )
+    } else {
+        MatchOutcome::NeedsAc
+    };
+    algebra.record_solver(match local {
+        MatchOutcome::NeedsAc => SolverAnswer::GuardMatchSentOn,
+        _ => SolverAnswer::GuardMatchLocal,
+    });
+    match local {
         MatchOutcome::Matched(s) => Ok(vec![s.iter().map(|(v, t)| (*v, t.clone())).collect()]),
         MatchOutcome::NoMatcher => Ok(Vec::new()),
         MatchOutcome::NeedsAc => {
             let eqs: Vec<_> = pairs
-                .into_iter()
+                .iter()
                 .map(|(subject, pattern)| tamarin_term::rewriting::Equal {
-                    lhs: pattern,
-                    rhs: subject,
+                    lhs: (*pattern).clone(),
+                    rhs: (*subject).clone(),
                 })
                 .collect();
             // A Maude failure is an error, never an absent match.
-            let matches = maude
+            let matches = algebra
                 .match_eqs_skolemize_both(&eqs, pattern_vars)
                 .map_err(|error| crate::prove::ProveError::maude("", error))?;
             Ok(matches
@@ -1201,6 +1565,11 @@ fn enforce_ku_action_uniqueness_pass(
     use crate::fact::LNFact;
     use tamarin_term::lterm::LNTerm;
 
+    // Merging needs two KU actions of one term; when none can share one,
+    // the grouping below finds no group and the pass changes nothing.
+    if !ku_terms_may_repeat(&red.sys) {
+        return Ok(SystemOutcome::Linear);
+    }
     // HS `allKUActions`: unsolved goals precede node actions, so a goal's
     // node id is kept within a term group.
     let acts: Vec<(LNTerm, LNFact, NodeId)> = red
@@ -1217,6 +1586,43 @@ fn enforce_ku_action_uniqueness_pass(
             eqs,
         )
     })
+}
+
+/// Whether two KU actions of `sys` may carry the same term, judged by a
+/// key that equal terms share: the bloom and the maximum index of the
+/// term's variables (the fact's caches when they are known, else computed)
+/// and [`shallow_term_key`].  `false` proves that the grouping of
+/// [`enforce_ku_action_uniqueness_pass`] finds no group of two.  A KU action
+/// of any other arity than one answers `true`: its caches cover more than
+/// the grouped term.
+pub(super) fn ku_terms_may_repeat(sys: &crate::constraint::system::System) -> bool {
+    let mut keys: Vec<(u64, u64, u64)> = Vec::new();
+    for (_, fa, m) in sys.ku_actions() {
+        if fa.arity() != 1 {
+            return true;
+        }
+        let (bloom, max) = match fa.max_var_cached() {
+            Some(max) if fa.bloom() != u64::MAX => (fa.bloom(), max),
+            _ => crate::fact::fact_fingerprints(std::slice::from_ref(m)),
+        };
+        keys.push((bloom, max, shallow_term_key(m)));
+    }
+    keys.sort_unstable();
+    keys.windows(2).any(|w| w[0] == w[1])
+}
+
+/// A hash of a term's head and its arguments' heads, equal for equal terms.
+fn shallow_term_key(t: &tamarin_term::lterm::LNTerm) -> u64 {
+    use tamarin_term::term::Term;
+    use tamarin_utils::fx_hash_one;
+    let head = |t: &tamarin_term::lterm::LNTerm| match t {
+        Term::Lit(l) => fx_hash_one(l),
+        Term::App(f, args) => fx_hash_one(f) ^ (args.len() as u64).rotate_left(32),
+    };
+    match t {
+        Term::Lit(_) => head(t),
+        Term::App(_, args) => args.iter().fold(head(t), |h, a| h.rotate_left(7) ^ head(a)),
+    }
 }
 
 /// CR-rule *S_@* (`solveUniqueActions`). Mirrors HS's
@@ -1459,6 +1865,144 @@ fn terms_containing_fresh(
     containing.into_iter().collect()
 }
 
+/// For each supplied fresh variable, the positions of the nodes whose
+/// premises or actions contain it not below a reducible symbol, ascending and
+/// without repeats. Position `idx` is listed under `v` exactly when the walk
+/// of [`for_each_fresh_var_not_below_reducible`] over node `idx`'s premise and
+/// action terms visits `v`.
+///
+/// [`for_each_fresh_var_not_below_reducible`]: crate::tools::subterm_store::for_each_fresh_var_not_below_reducible
+fn fresh_var_occurrences(
+    nodes: &[(
+        crate::constraint::constraints::NodeId,
+        crate::rule::RuleACInst,
+    )],
+    suppliers: &[(
+        crate::constraint::constraints::NodeId,
+        tamarin_term::lterm::LVar,
+    )],
+    reducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
+) -> tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<usize>> {
+    let reducible = crate::tools::subterm_store::ReducibleSyms::new(reducible);
+    let mut occurrences: tamarin_utils::FastMap<_, Vec<usize>> = suppliers
+        .iter()
+        .map(|(_, fresh_var)| (*fresh_var, Vec::new()))
+        .collect();
+    for (idx, (_, rule)) in nodes.iter().enumerate() {
+        for fact in rule.premises.iter().chain(rule.actions.iter()) {
+            for term in fact.terms().iter() {
+                crate::tools::subterm_store::for_each_fresh_var_not_below_reducible(
+                    &reducible,
+                    term,
+                    &mut |fresh_var| {
+                        if let Some(positions) = occurrences.get_mut(&fresh_var)
+                            && positions.last() != Some(&idx)
+                        {
+                            positions.push(idx);
+                        }
+                    },
+                );
+            }
+        }
+    }
+    occurrences
+}
+
+/// A node id as a hash key: equality is the id's, the hash reads only its
+/// index (which equal ids share), so a lookup does not hash the name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NodeKey(crate::constraint::constraints::NodeId);
+
+impl std::hash::Hash for NodeKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.idx.hash(state);
+    }
+}
+
+/// HS's `M.lookup v sNodes` for the fresh-ordering pass: each node id's
+/// first rule, like [`crate::constraint::system::NodeRuleMap`], with its
+/// [`crate::rule::unifiability_key`].
+type NodeIdRules<'a> = tamarin_utils::FastMap<NodeKey, KeyedRule<'a>>;
+
+/// A rule with its [`crate::rule::unifiability_key`].
+type KeyedRule<'a> = (&'a crate::rule::RuleACInst, u64);
+
+/// HS's `M.lookup v sNodes` for the fresh-ordering pass, by node position
+/// and by node id: the first rule of each id, with its
+/// [`crate::rule::unifiability_key`], built on first use. With strictly
+/// ascending ids (no id repeats) a position's rule is its own and an id is
+/// found by binary search; otherwise both go through a map from id to its
+/// first rule.
+struct NodeRules<'a> {
+    nodes: &'a [(
+        crate::constraint::constraints::NodeId,
+        crate::rule::RuleACInst,
+    )],
+    ascending: bool,
+    by_id: std::cell::OnceCell<NodeIdRules<'a>>,
+    by_position: std::cell::OnceCell<Vec<KeyedRule<'a>>>,
+}
+
+impl<'a> NodeRules<'a> {
+    fn new(
+        nodes: &'a [(
+            crate::constraint::constraints::NodeId,
+            crate::rule::RuleACInst,
+        )],
+    ) -> Self {
+        NodeRules {
+            nodes,
+            ascending: nodes.windows(2).all(|w| w[0].0 < w[1].0),
+            by_id: std::cell::OnceCell::new(),
+            by_position: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Each id's first rule.
+    fn by_id(&self) -> &NodeIdRules<'a> {
+        self.by_id.get_or_init(|| {
+            let mut rules = NodeIdRules::default();
+            rules.reserve(self.nodes.len());
+            for (id, rule) in self.nodes {
+                rules
+                    .entry(NodeKey(*id))
+                    .or_insert_with(|| (rule, crate::rule::unifiability_key(rule)));
+            }
+            rules
+        })
+    }
+
+    /// The first rule of the id of the node at position `at`.
+    fn at(&self, at: usize) -> KeyedRule<'a> {
+        self.by_position.get_or_init(|| {
+            if self.ascending {
+                self.nodes
+                    .iter()
+                    .map(|(_, rule)| (rule, crate::rule::unifiability_key(rule)))
+                    .collect()
+            } else {
+                let rules = self.by_id();
+                self.nodes
+                    .iter()
+                    .map(|(id, _)| rules[&NodeKey(*id)])
+                    .collect()
+            }
+        })[at]
+    }
+
+    /// The first rule of `id`, if a node has it.
+    fn of(&self, id: &crate::constraint::constraints::NodeId) -> Option<KeyedRule<'a>> {
+        if self.ascending {
+            self.nodes
+                .binary_search_by(|(other, _)| other.cmp(id))
+                .ok()
+                .map(|at| self.at(at))
+        } else {
+            self.by_id().get(&NodeKey(*id)).copied()
+        }
+    }
+}
+
 /// CR-rule *S_fresh-order*, HS `freshOrdering` (Simplify.hs): the node with
 /// premise `Fr(~x)` precedes every non-unifiable node whose premises or
 /// actions contain `~x` (directly or through positive subterms) outside a
@@ -1474,7 +2018,9 @@ pub(crate) fn enforce_fresh_ordering_pass(
 
     // `getFreshVars`: `(i, ~x)` for every premise `Fr(~x)` of node `i`.
     let mut suppliers: Vec<(crate::constraint::constraints::NodeId, LVar)> = Vec::new();
-    for (id, rule) in red.sys.nodes.iter() {
+    // The node position of each supplier.
+    let mut supplier_at: Vec<usize> = Vec::new();
+    for (at, (id, rule)) in red.sys.nodes.iter().enumerate() {
         for prem in &rule.premises {
             if !matches!(prem.tag, FactTag::Fresh) {
                 continue;
@@ -1483,6 +2029,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
                 && v.sort == tamarin_term::lterm::LSort::Fresh
             {
                 suppliers.push((*id, *v));
+                supplier_at.push(at);
             }
         }
     }
@@ -1493,38 +2040,33 @@ pub(crate) fn enforce_fresh_ordering_pass(
     // `newLesses`. The node snapshot is an `Arc` handle, so `insert_less`
     // below cannot disturb it.
     let nodes_snapshot = red.sys.nodes.clone();
-    let mut node_rules = crate::constraint::system::NodeRuleMap::default();
-    for (id, rule) in nodes_snapshot.iter() {
-        node_rules.entry(id).or_insert(rule);
-    }
-    let maude = red.ctx.maude.clone();
+    // Built on the first unifiability query: most runs find no candidate.
+    let node_rules = NodeRules::new(&nodes_snapshot);
+    let rule_at = |at: usize| node_rules.at(at);
+    let rule_of = |id: &crate::constraint::constraints::NodeId| node_rules.of(id);
+    let algebra = red.ctx.algebra.clone();
     // HS runs the unifier purely, so a dead or cancelled backend aborts the
-    // pass rather than reading as "unifiable".
-    let non_unifiable = |i: &crate::constraint::constraints::NodeId,
-                         j: &crate::constraint::constraints::NodeId| {
-        non_unifiable_nodes(&maude, &node_rules, i, j)
-            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error))
+    // pass rather than reading as "unifiable". Rules whose unifiability keys
+    // differ are not unifiable, as `unifiable_rule_ac_insts` would answer
+    // without asking the algebra.
+    let non_unifiable = |i: Option<KeyedRule<'_>>, j: Option<KeyedRule<'_>>| match (i, j) {
+        (Some((_, i_key)), Some((_, j_key))) if i_key != j_key => Ok(true),
+        _ => non_unifiable_rules(&algebra, i.map(|(r, _)| r), j.map(|(r, _)| r))
+            .map_err(|error| crate::prove::ProveError::maude("fresh-ordering unification", error)),
     };
 
-    // `getRoute` follows nodes with a single linear conclusion.
-    let single_linear_conc: std::collections::BTreeSet<crate::constraint::constraints::NodeId> =
-        nodes_snapshot
-            .iter()
-            .filter(|(_, r)| r.conclusions.len() == 1 && r.conclusions[0].is_linear())
-            .map(|(id, _)| *id)
-            .collect();
-    let edge_map: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeConc,
-        crate::constraint::constraints::NodeId,
-    > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
+    // `(i, j)` with the index of `i` among the suppliers and the node
+    // position of `j`.
     let mut new_lesses: Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
+        usize,
+        usize,
     )> = Vec::new();
 
     // Containment is `elemNotBelowReducible`, through the `floodFill` of the
     // positive subterm graph.
-    let reducible = &maude.maude_sig().reducible_fun_syms_fast;
+    let reducible = &algebra.maude_sig().reducible_fun_syms_fast;
     let raw_subterms: Vec<_> = red
         .sys
         .subterm_store
@@ -1552,64 +2094,64 @@ pub(crate) fn enforce_fresh_ordering_pass(
             });
         }
     }
-    // Index direct fresh-variable occurrences for O(1) probes. Only a supplier
-    // whose flood-fill reaches additional terms needs the general term checks.
-    let node_fresh_vars: Vec<tamarin_utils::FastSet<LVar>> = nodes_snapshot
-        .iter()
-        .map(|(_, rule)| {
-            let mut out = tamarin_utils::FastSet::default();
-            for fact in rule.premises.iter().chain(rule.actions.iter()) {
-                for term in fact.terms().iter() {
-                    crate::tools::subterm_store::collect_fresh_vars_not_below_reducible(
-                        reducible, term, &mut out,
-                    );
-                }
-            }
-            out
-        })
-        .collect();
-    let node_terms: Vec<Vec<&tamarin_term::lterm::LNTerm>> = if raw_subterms.is_empty() {
-        Vec::new()
-    } else {
-        nodes_snapshot
-            .iter()
-            .map(|(_, rule)| {
-                rule.premises
-                    .iter()
-                    .chain(rule.actions.iter())
-                    .flat_map(|fact| fact.terms().iter())
-                    .collect()
-            })
-            .collect()
-    };
+    // The nodes whose premises or actions contain each supplied fresh
+    // variable directly (not below a reducible symbol), in ascending node
+    // position. Only a supplier whose flood-fill reaches additional terms
+    // needs the general term checks against every node.
+    let direct_occurrences = fresh_var_occurrences(&nodes_snapshot, &suppliers, reducible);
+    let node_terms: std::cell::OnceCell<Vec<Vec<&tamarin_term::lterm::LNTerm>>> =
+        std::cell::OnceCell::new();
 
     // Lazily built dedup index for the less-atom inserts below.
     let mut less_idx: Option<crate::constraint::system::LessIndex> = None;
 
-    for (sup_id, fresh_var) in &suppliers {
-        for (idx, (other_id, _)) in nodes_snapshot.iter().enumerate() {
+    // Candidate node positions of the current supplier, ascending.
+    let mut candidates: Vec<usize> = Vec::new();
+    for (supplier, (sup_id, fresh_var)) in suppliers.iter().enumerate() {
+        let direct = &direct_occurrences[fresh_var];
+        candidates.clear();
+        match containing_by_fresh
+            .get(fresh_var)
+            .filter(|containing| containing.len() > 1)
+        {
+            // Every node is a candidate when it contains the fresh variable
+            // directly or one of the terms the flood-fill reached.
+            Some(containing) => {
+                let node_terms = node_terms.get_or_init(|| {
+                    nodes_snapshot
+                        .iter()
+                        .map(|(_, rule)| {
+                            rule.premises
+                                .iter()
+                                .chain(rule.actions.iter())
+                                .flat_map(|fact| fact.terms().iter())
+                                .collect()
+                        })
+                        .collect()
+                });
+                candidates.extend((0..nodes_snapshot.len()).filter(|idx| {
+                    direct.binary_search(idx).is_ok()
+                        || containing.iter().any(|term| {
+                            node_terms[*idx].iter().any(|outer| {
+                                crate::tools::subterm_store::elem_not_below_reducible(
+                                    reducible, term, outer,
+                                )
+                            })
+                        })
+                }));
+            }
+            // Otherwise exactly the nodes containing it directly.
+            None => candidates.extend_from_slice(direct),
+        }
+        // Looked up on the first candidate that is another node.
+        let mut sup_rule = None;
+        for idx in &candidates {
+            let other_id = &nodes_snapshot[*idx].0;
             if other_id == sup_id {
                 continue;
             }
-            let direct = node_fresh_vars[idx].contains(fresh_var);
-            let transitive = || {
-                containing_by_fresh
-                    .get(fresh_var)
-                    .is_some_and(|containing| {
-                        containing.len() > 1
-                            && containing.iter().any(|term| {
-                                node_terms[idx].iter().any(|outer| {
-                                    crate::tools::subterm_store::elem_not_below_reducible(
-                                        reducible, term, outer,
-                                    )
-                                })
-                            })
-                    })
-            };
-            if !direct && !transitive() {
-                continue;
-            }
-            if !non_unifiable(sup_id, other_id)? {
+            let sup_rule = *sup_rule.get_or_insert_with(|| rule_at(supplier_at[supplier]));
+            if !non_unifiable(Some(sup_rule), Some(rule_at(*idx)))? {
                 continue;
             }
             if less_idx.is_none() {
@@ -1621,27 +2163,47 @@ pub(crate) fn enforce_fresh_ordering_pass(
             ) {
                 red.changed = ChangeIndicator::Changed;
             }
-            new_lesses.push((*sup_id, *other_id));
+            new_lesses.push((*sup_id, *other_id, supplier, *idx));
         }
+    }
+    if new_lesses.is_empty() {
+        return Ok(SystemOutcome::Linear);
     }
 
     // `enhancedLesses`: `last (route i) < j` when the whole route tail is
     // non-unifiable with `j` (csf23-subterms FreshOrderingTest::Order2).
-    let supplier_ids: std::collections::BTreeSet<_> = suppliers.iter().map(|(id, _)| *id).collect();
-    for (i, j) in &new_lesses {
-        if !supplier_ids.contains(i) {
-            continue;
-        } // i must be a frI
-        let rs = plain_route(*i, &single_linear_conc, &edge_map);
+    // Every `i` in `new_lesses` is a supplier (a `frI`).
+    // `getRoute` follows nodes with a single linear conclusion.
+    let single_linear_conc: std::collections::BTreeSet<crate::constraint::constraints::NodeId> =
+        nodes_snapshot
+            .iter()
+            .filter(|(_, r)| r.conclusions.len() == 1 && r.conclusions[0].is_linear())
+            .map(|(id, _)| *id)
+            .collect();
+    let edge_map: std::collections::BTreeMap<
+        crate::constraint::constraints::NodeConc,
+        crate::constraint::constraints::NodeId,
+    > = red.sys.edges.iter().map(|e| (e.src, e.tgt.0)).collect();
+    // A route, and the rules of its tail nodes, depend on the supplier only.
+    type Route<'r> = (
+        Vec<crate::constraint::constraints::NodeId>,
+        Vec<Option<KeyedRule<'r>>>,
+    );
+    let mut routes: Vec<Option<Route<'_>>> = vec![None; suppliers.len()];
+    for (i, j, supplier, j_at) in &new_lesses {
+        let (rs, tail_rules) = routes[*supplier].get_or_insert_with(|| {
+            let rs = plain_route(*i, &single_linear_conc, &edge_map);
+            let tail_rules = rs.iter().skip(1).map(rule_of).collect();
+            (rs, tail_rules)
+        });
         if rs.len() <= 1 {
             continue;
         }
-        // `tail rs` — all nodes after the first.
-        let tail = &rs[1..];
         // Side condition: `all (nonUnifiableNodes j) (tail rs)`.
+        let rule_j = Some(rule_at(*j_at));
         let mut all_non_unifiable = true;
-        for t_id in tail {
-            if !non_unifiable(j, t_id)? {
+        for rule_t in tail_rules.iter() {
+            if !non_unifiable(rule_j, *rule_t)? {
                 all_non_unifiable = false;
                 break;
             }
@@ -1671,84 +2233,22 @@ pub(crate) fn enforce_fresh_ordering_pass(
 fn enforce_edge_uniqueness_pass(
     red: &mut Reduction,
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
-    // HS `proveLinearConc`: the conclusion exists and is a linear fact.
-    let linear_concs: std::collections::BTreeSet<crate::constraint::constraints::NodeConc> = {
-        let rules = red.sys.node_rule_map();
-        red.sys
-            .edges
-            .iter()
-            .map(|e| e.src)
-            .filter(|(v, i)| {
-                rules
-                    .get(v)
-                    .and_then(|ru| ru.conclusions.get(i.0))
-                    .is_some_and(|fa| fa.is_linear())
-            })
-            .collect()
+    let node_eqs = {
+        // HS `proveLinearConc`: the conclusion exists and is a linear fact.
+        let rules = std::cell::OnceCell::new();
+        let linear = |(v, i): &crate::constraint::constraints::NodeConc| {
+            rules
+                .get_or_init(|| red.sys.node_rule_map())
+                .get(v)
+                .and_then(|ru| ru.conclusions.get(i.0))
+                .is_some_and(|fa| fa.is_linear())
+        };
+        edge_uniqueness_eqs(&red.sys.edges_in_set_order(), linear)
     };
-    // `mergeNodes eSrc eTgt edges`, then `mergeNodes eTgt eSrc` on the
-    // edges from linear conclusions. Each requires equal indices and
-    // equates the node ids; `substSystem` merges the nodes later.
-    let mut by_tgt: std::collections::BTreeMap<
-        crate::constraint::constraints::NodePrem,
-        Vec<crate::constraint::constraints::NodeConc>,
-    > = std::collections::BTreeMap::new();
-    let mut by_src: std::collections::BTreeMap<
-        crate::constraint::constraints::NodeConc,
-        Vec<crate::constraint::constraints::NodePrem>,
-    > = std::collections::BTreeMap::new();
-    // HS groups `S.toList sEdges`.
-    for e in red.sys.edges_in_set_order() {
-        by_tgt.entry(e.tgt).or_default().push(e.src);
-        by_src.entry(e.src).or_default().push(e.tgt);
-    }
-    let mut node_eqs: Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>> =
-        Vec::new();
-    let mut conc_idx_clash = false;
-    let mut prem_idx_clash = false;
-    for (_tgt, srcs) in by_tgt {
-        if srcs.len() < 2 {
-            continue;
-        }
-        let keep = &srcs[0];
-        for other in srcs.iter().skip(1) {
-            if keep.1 != other.1 {
-                conc_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if conc_idx_clash {
+    let Some(mut node_eqs) = node_eqs else {
         red.mark_contradictory();
         return Ok(SystemOutcome::Contradictory);
-    }
-    for (src, prems) in by_src {
-        if prems.len() < 2 {
-            continue;
-        }
-        if !linear_concs.contains(&src) {
-            continue;
-        }
-        let keep = &prems[0];
-        for other in prems.iter().skip(1) {
-            if keep.1 != other.1 {
-                prem_idx_clash = true;
-                continue;
-            }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
-        }
-    }
-    if prem_idx_clash {
-        red.mark_contradictory();
-        return Ok(SystemOutcome::Contradictory);
-    }
+    };
     node_eqs.retain(|e| e.lhs != e.rhs);
     if node_eqs.is_empty() {
         return Ok(SystemOutcome::Linear);
@@ -1756,6 +2256,64 @@ fn enforce_edge_uniqueness_pass(
     let res = red.solve_node_id_eqs(&node_eqs);
     red.changed = ChangeIndicator::Changed;
     complete_solve(red, res)
+}
+
+/// The node equations of [`enforce_edge_uniqueness_pass`] over `edges` in set
+/// order, or `None` on an index clash: `mergeNodes eSrc eTgt edges`, then
+/// `mergeNodes eTgt eSrc` on the edges out of conclusions `linear` accepts.
+/// Each group of edges into one premise (out of one conclusion) equates the
+/// first edge's source (target) node with every other's; groups are taken in
+/// premise (conclusion) order and their edges in set order. `linear` is asked
+/// only of conclusions with two or more outgoing edges.
+fn edge_uniqueness_eqs(
+    edges: &[&crate::constraint::constraints::Edge],
+    linear: impl Fn(&crate::constraint::constraints::NodeConc) -> bool,
+) -> Option<Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>>> {
+    use tamarin_term::rewriting::Equal;
+    let mut node_eqs = Vec::new();
+    // In set order the edges out of one conclusion are adjacent, in premise
+    // order; a stable sort by premise makes the edges into one premise
+    // adjacent, in conclusion order.
+    let mut by_tgt = edges.to_vec();
+    by_tgt.sort_by_key(|a| a.tgt);
+    let mut clash = false;
+    for group in by_tgt.chunk_by(|a, b| a.tgt == b.tgt) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        for other in others {
+            if keep.src.1 != other.src.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.src.0,
+                rhs: other.src.0,
+            });
+        }
+    }
+    if clash {
+        return None;
+    }
+    for group in edges.chunk_by(|a, b| a.src == b.src) {
+        let [keep, others @ ..] = group else {
+            continue;
+        };
+        if others.is_empty() || !linear(&keep.src) {
+            continue;
+        }
+        for other in others {
+            if keep.tgt.1 != other.tgt.1 {
+                clash = true;
+                continue;
+            }
+            node_eqs.push(Equal {
+                lhs: keep.tgt.0,
+                rhs: other.tgt.0,
+            });
+        }
+    }
+    (!clash).then_some(node_eqs)
 }
 
 /// Lift a `NodeId` (an `LVar` of sort Node) to an `LNTerm` variable —
@@ -1886,7 +2444,7 @@ fn simp_injective_fact_eq_mon_pass(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
     )> = Vec::new();
-    let reducible = red.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+    let reducible = red.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
     // HS `triviallySmaller` / `triviallyNotSmaller`.
     let valuation =
         crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
@@ -2074,7 +2632,7 @@ fn propagate_subterm_obvious(
     let previous_pos = pairs(&red.sys.subterm_store.subterms);
     let previous_solved = pairs(&red.sys.subterm_store.solved_subterms);
     let mut changed_goals = false;
-    let reducible = red.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+    let reducible = red.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
 
     let mut new_formulas: Vec<crate::guarded::Guarded> = Vec::new();
     // Build an Eq atom from two LNTerms.

@@ -169,14 +169,18 @@ impl ProofState {
         entry: &crate::state::TheoryEntry,
         cfg: &crate::ServerConfig,
     ) -> Result<Self, String> {
-        let maude = tamarin_term::maude_proc::MaudeHandle::start(
+        // Under Tamarin's contract for the equations, like the load's
+        // session (`theory_loader::close_theory`).
+        let algebra = tamarin_term::algebra_session::AlgebraSession::start_for_tamarin_theory(
             &cfg.load.maude_path,
             (*entry.prover_maude_sig).clone(),
+            cfg.load.algebra_backend,
+            Default::default(),
         )
         .map_err(|e| format!("maude start: {:?}", e))?;
         let session = tamarin_theory::prove::ProverSession::build(
             &entry.typed_theory,
-            maude,
+            algebra,
             tamarin_theory::prove::ProverSessionOptions {
                 cut: entry.cut,
                 ndc_cache: Some(entry.ndc_cache.clone()),

@@ -48,7 +48,12 @@ pub struct MaudeSig {
     pub st_ac_fun_syms: BTreeSet<AcFctSym>,
     /// HS `stRules`: the subterm rewrite rules.
     pub st_rules: BTreeSet<CtxtStRule>,
-    pub eq_convergent: bool,
+    /// The rules of `equations [convergent]:` blocks (HS
+    /// `stRulesConvergent`). They are exempt from the subterm-convergence
+    /// check, and the signature printer gives them their own block. A rule
+    /// can stay here after the pair exception removed it from `st_rules`,
+    /// so readers intersect the two.
+    pub st_rules_convergent: BTreeSet<CtxtStRule>,
     pub macro_names: BTreeSet<NoEqSym>,
     pub fun_syms: FunSig,
     pub irreducible_fun_syms: FunSig,
@@ -98,18 +103,13 @@ impl MaudeSig {
     pub fn st_lhs_all_ac_c_free(&self) -> bool {
         self.st_rules
             .iter()
-            .all(|r| crate::maude_proc::term_ac_c_free(&r.lhs))
+            .all(|r| crate::algebra_session::term_ac_c_free(&r.lhs))
     }
 
-    /// HS `maudeSig` (Term/Maude/Signature.hs#maudeSig): recompute the
-    /// cached `fun_syms` / `irreducible_fun_syms` / `reducible_fun_syms` from
-    /// the source-of-truth flags.
-    pub fn refresh(mut self) -> Self {
-        if self.enable_bp {
-            self.enable_dh = true;
-        }
+    /// Algebraic operator declarations from the active flags and source symbols.
+    pub(crate) fn declared_fun_syms(&self) -> FunSig {
         let mut all_funs: FunSig = self.st_fun_syms.iter().map(|s| FunSym::NoEq(*s)).collect();
-        if self.enable_dh || self.enable_bp {
+        if self.enable_dh {
             all_funs.extend(dh_fun_sig());
         }
         if self.enable_bp {
@@ -129,6 +129,17 @@ impl MaudeSig {
                 .iter()
                 .map(|s| FunSym::Ac(AcSym::AcFct(*s))),
         );
+        all_funs
+    }
+
+    /// HS `maudeSig` (Term/Maude/Signature.hs#maudeSig): recompute the
+    /// cached `fun_syms` / `irreducible_fun_syms` / `reducible_fun_syms` from
+    /// the source-of-truth flags.
+    pub fn refresh(mut self) -> Self {
+        if self.enable_bp {
+            self.enable_dh = true;
+        }
+        let all_funs = self.declared_fun_syms();
 
         // Reducible roots: any function symbol at the root of an stRules LHS,
         // plus DH/BP/XOR reducible. AC Mult is intentionally absent.
@@ -298,11 +309,8 @@ impl MaudeSig {
                 self.st_ac_fun_syms.insert(f);
             }
         }
-        // HS `<>` (Term/Maude/Signature.hs) rebuilds via
-        // `maudeSig (mempty {...})`, and `mempty` has `eqConvergent=False`,
-        // which `maudeSig` preserves.  So routing through
-        // the monoid RESETS eqConvergent to false; mirror that here.
-        self.eq_convergent = false;
+        // HS `<>` (Term/Maude/Signature.hs) unions `stRulesConvergent`
+        // with `mempty`'s empty set, so the marked rules are kept.
         self.refresh()
     }
 
@@ -393,10 +401,9 @@ impl MaudeSig {
 
     /// Add a macro symbol.
     ///
-    /// Unlike a `functions:` block, a `macros:` block after
-    /// `equations [convergent]:` leaves the flag set: the pinned oracle
-    /// echoes `equations [convergent]:` for that theory
-    /// (divergence fixture `sig_convergent_then_macros`).
+    /// HS `addMacroSym funsym msig = msig <> mempty {macroNames=...}`
+    /// (Term/Maude/Signature.hs) routes through the monoid `<>`, which
+    /// unions `stRulesConvergent` and so keeps the marked rules.
     pub fn add_macro_sym(mut self, sym: NoEqSym) -> Self {
         self.macro_names.insert(sym);
         self.refresh()
@@ -452,9 +459,12 @@ impl MaudeSig {
                 .union(&other.macro_names)
                 .copied()
                 .collect(),
-            // HS `<>` builds on `mempty`, whose `eqConvergent` is False, so a
-            // merge resets it; the derived fields are rebuilt by `refresh`.
-            eq_convergent: false,
+            st_rules_convergent: self
+                .st_rules_convergent
+                .union(&other.st_rules_convergent)
+                .cloned()
+                .collect(),
+            // The derived fields are rebuilt by `refresh`.
             ..MaudeSig::default()
         };
         merged.refresh()

@@ -255,7 +255,7 @@ fn unify_ln_fact_eqs_tag_mismatch_no_unifiers() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = in_fact(msg_var("y", 0));
     let res = unify_ln_fact_eqs(&h, &[Equal { lhs: f1, rhs: f2 }]).unwrap();
@@ -271,7 +271,7 @@ fn unify_ln_fact_eqs_nullary_facts_yield_one_trivial_unifier() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f = crate::fact::proto_fact(crate::fact::Multiplicity::Linear, "P", vec![]);
     let res = unify_ln_fact_eqs(
         &h,
@@ -290,7 +290,7 @@ fn unify_ln_fact_eqs_two_vars() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = out_fact(msg_var("y", 0));
     let res = unify_ln_fact_eqs(&h, &[Equal { lhs: f1, rhs: f2 }]).unwrap();
@@ -304,7 +304,7 @@ fn unifiable_ln_facts_yes_no() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let f1 = out_fact(msg_var("x", 0));
     let f2 = out_fact(msg_var("y", 0));
     let f3 = in_fact(msg_var("y", 0));
@@ -317,7 +317,7 @@ fn unifiable_rule_ac_insts_same_shape() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let r1: RuleACInst = Rule::new(
         RuleInfo::Intr(IntrRuleACInfo::Coerce),
         vec![in_fact(msg_var("a", 0))],
@@ -338,7 +338,7 @@ fn unifiable_rule_ac_insts_different_info_no() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let h = MaudeHandle::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
     let r1: RuleACInst = Rule::new(
         RuleInfo::Intr(IntrRuleACInfo::Coerce),
         vec![in_fact(msg_var("a", 0))],
@@ -352,6 +352,71 @@ fn unifiable_rule_ac_insts_different_info_no() {
         vec![],
     );
     assert!(!unifiable_rule_ac_insts(&h, &r1, &r2).unwrap());
+}
+
+/// The shortcuts of `unifiable_rule_ac_insts` answer as its former order did:
+/// equal rules first, then different infos or fact counts, then the unifier.
+#[test]
+fn unifiable_rule_ac_insts_matches_the_equality_first_order() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let h = AlgebraSession::start(&path, tamarin_term::maude_sig::pair_maude_sig()).unwrap();
+    let reference = |r1: &RuleACInst, r2: &RuleACInst| -> bool {
+        if r1 == r2 {
+            return true;
+        }
+        if r1.info != r2.info
+            || r1.premises.len() != r2.premises.len()
+            || r1.conclusions.len() != r2.conclusions.len()
+        {
+            return false;
+        }
+        let pairs = r1
+            .premises
+            .iter()
+            .zip(&r2.premises)
+            .chain(r1.conclusions.iter().zip(&r2.conclusions));
+        unifiable_fact_eqs(&h, fact_term_eqs(pairs)).unwrap()
+    };
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let infos = [IntrRuleACInfo::Coerce, IntrRuleACInfo::ISend];
+    let mut rules: Vec<RuleACInst> = Vec::new();
+    for _ in 0..24 {
+        let facts = |below: &mut dyn FnMut(u64) -> u64| -> Vec<LNFact> {
+            (0..below(3))
+                .map(|_| {
+                    let v = msg_var(["a", "b"][below(2) as usize], below(2));
+                    if below(2) == 0 {
+                        in_fact(v)
+                    } else {
+                        out_fact(v)
+                    }
+                })
+                .collect()
+        };
+        let info = RuleInfo::Intr(infos[below(2) as usize].clone());
+        let premises = facts(&mut below);
+        let conclusions = facts(&mut below);
+        let actions = facts(&mut below);
+        rules.push(Rule::new(info, premises, conclusions, actions));
+    }
+    let (mut equal, mut unified) = (0, 0);
+    for r1 in &rules {
+        for r2 in &rules {
+            equal += usize::from(r1 == r2);
+            let got = unifiable_rule_ac_insts(&h, r1, r2).unwrap();
+            unified += usize::from(got && r1 != r2);
+            assert_eq!(got, reference(r1, r2), "{r1:?} vs {r2:?}");
+        }
+    }
+    assert!(equal >= rules.len() && unified > 0);
 }
 
 /// A rule with one distinguishable variable in each of its four
@@ -764,4 +829,105 @@ fn rule_attributes_ord_is_total_for_publicly_constructible_colours() {
     assert_ne!(nan.cmp(&finite), Ordering::Equal);
     assert_eq!(nan.partial_cmp(&finite), Some(nan.cmp(&finite)));
     assert_eq!(nan == finite, nan.cmp(&finite) == Ordering::Equal);
+}
+
+/// Rules whose `unifiability_key`s differ have different infos or fact
+/// counts, which `unifiable_rule_ac_insts` rejects before it asks the
+/// algebra; rules with equal infos and counts have equal keys. Checked on all
+/// pairs of rules over names that share lengths or suffixes, every intruder
+/// info, and infos that differ only past the name.
+#[test]
+fn unifiability_keys_differ_only_where_infos_or_counts_do() {
+    let proto = |name: Option<&str>, loop_breakers: Vec<PremIdx>, role: Option<&str>| {
+        RuleInfo::Proto(ProtoRuleACInstInfo {
+            name: match name {
+                None => ProtoRuleName::Fresh,
+                Some(n) => ProtoRuleName::Stand(tamarin_term::intern::intern_str(n)),
+            },
+            attributes: RuleAttributes {
+                role: role.map(str::to_string),
+                ..Default::default()
+            },
+            loop_breakers,
+        })
+    };
+    let fun = tamarin_term::function_symbols::FunSym::List;
+    let mut infos: Vec<RuleInfo<ProtoRuleACInstInfo, IntrRuleACInfo>> = vec![
+        proto(None, vec![], None),
+        proto(Some("a"), vec![], None),
+        proto(Some("b"), vec![], None),
+        proto(Some("ab"), vec![], None),
+        proto(Some("ba"), vec![], None),
+        proto(Some("rule_1"), vec![], None),
+        proto(Some("rule_11"), vec![], None),
+        proto(Some("xrule_11"), vec![], None),
+        proto(Some("a_long_rule_name_11"), vec![], None),
+        proto(Some("b_long_rule_name_11"), vec![], None),
+        proto(Some("rule_1"), vec![PremIdx(0)], None),
+        proto(Some("rule_1"), vec![], Some("R")),
+        RuleInfo::Intr(IntrRuleACInfo::ConstrRule {
+            name: b"pair".to_vec(),
+            fun,
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::ConstrRule {
+            name: b"sdec".to_vec(),
+            fun,
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::DestrRule {
+            name: b"pair".to_vec(),
+            remaining_applications: 0,
+            rhs_is_proper_subterm: true,
+            rhs_is_constant: false,
+            funs: vec![],
+        }),
+        RuleInfo::Intr(IntrRuleACInfo::DestrRule {
+            name: b"pair".to_vec(),
+            remaining_applications: 1,
+            rhs_is_proper_subterm: true,
+            rhs_is_constant: false,
+            funs: vec![],
+        }),
+    ];
+    infos.extend(
+        [
+            IntrRuleACInfo::Coerce,
+            IntrRuleACInfo::IRecv,
+            IntrRuleACInfo::ISend,
+            IntrRuleACInfo::PubConstr,
+            IntrRuleACInfo::NatConstr,
+            IntrRuleACInfo::FreshConstr,
+            IntrRuleACInfo::IEquality,
+        ]
+        .map(RuleInfo::Intr),
+    );
+    let mut rules: Vec<RuleACInst> = Vec::new();
+    for info in &infos {
+        for premises in 0..3 {
+            for conclusions in 0..3 {
+                rules.push(Rule::new(
+                    info.clone(),
+                    (0..premises).map(|i| in_fact(msg_var("p", i))).collect(),
+                    (0..conclusions)
+                        .map(|i| out_fact(msg_var("c", i)))
+                        .collect(),
+                    vec![],
+                ));
+            }
+        }
+    }
+    let (mut told_apart, mut differ) = (0, 0);
+    for r1 in &rules {
+        for r2 in &rules {
+            let same_shape = r1.info == r2.info
+                && r1.premises.len() == r2.premises.len()
+                && r1.conclusions.len() == r2.conclusions.len();
+            let keys_differ = unifiability_key(r1) != unifiability_key(r2);
+            assert!(!(same_shape && keys_differ), "{r1:?} vs {r2:?}");
+            differ += usize::from(!same_shape);
+            told_apart += usize::from(keys_differ);
+        }
+    }
+    // The key tells apart every pair but those whose infos differ only past
+    // the name (loop breakers, attributes, destructor fields).
+    assert!(told_apart * 10 >= differ * 9, "{told_apart} of {differ}");
 }

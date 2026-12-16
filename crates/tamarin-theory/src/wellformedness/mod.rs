@@ -10,7 +10,7 @@
 //! `factReports` group, [`lemmas`] the lemma annotations and the
 //! `--prove`/`--lemma` arguments, [`formulas`] (with [`check_terms`]) the
 //! lemma and restriction formulas, [`mult`] the multiplication restriction,
-//! and [`equations`] the subterm-convergence warning.
+//! and [`equations`] the subterm-convergence and AC-coherence warnings.
 //!
 //! [`check_wellformedness`] is HS's `checkWellformedness`
 //! (Wellformedness.hs): one pass over the translated theory that
@@ -30,8 +30,8 @@
 
 use std::collections::BTreeSet;
 
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{LNTerm, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::pretty::pretty_nterm;
 
 use crate::pretty_hpj::{self as hpj, Doc};
@@ -173,28 +173,29 @@ pub type WfReport = Vec<WfError>;
 /// (`checkTranslatedTheory`, TheoryLoader.hs), so `factReports`' two
 /// `inexistentActions` arms are unreachable and stay unported; the parameter
 /// is absent here.  HS's `SignatureWithMaude` argument reaches only
-/// `ruleVariantsReport`; every other check that needs the signature reads it
-/// off the theory (`get (sigpMaudeSig . thySignature) thy`,
-/// Wellformedness.hs), which is what
-/// `thy.signature` is here.
+/// `ruleVariantsReport` and `acCoherenceReport`; every other check that needs
+/// the signature reads it off the theory (`get (sigpMaudeSig . thySignature)
+/// thy`, Wellformedness.hs), which is what `thy.signature` is here.
 ///
 /// Variant checks need a live Maude process. Without it, theories declaring
 /// explicit families return an error, even if those families might be valid:
 /// missing validation must not become permission to use them after recovery.
 /// With a handle, call [`crate::tools::rule_variants::populate_rule_variants`]
 /// first: the no-variant check reads those cached computation results.
+/// `acCoherenceReport` (appended after the list) also asks the algebra
+/// backend, so it is absent without a handle.
 /// Frontends normally use [`crate::closed_theory::close_theory`],
 /// which owns that ordering and the subsequent fatal-error policy.
 pub fn check_wellformedness(
     thy: &Theory,
-    maude: Option<&MaudeHandle>,
+    algebra: Option<&AlgebraSession>,
 ) -> Result<WfReport, VariantsError> {
     // WF reports are plain text even when the interactive caller is building
     // an HTML document. Keep that invariant at the pass boundary so every
     // current and future sub-report is covered uniformly.
     let _plain = crate::pretty_hpj::HtmlDocGuard::disable();
-    let variants = match maude {
-        Some(maude) => variants::explicit_variants_report(thy, maude)?,
+    let variants = match algebra {
+        Some(algebra) => variants::explicit_variants_report(thy, algebra)?,
         None if thy.rules().any(|r| !r.rule_ac.is_empty()) => {
             return Err(VariantsError::MissingMaudeForExplicitVariants);
         }
@@ -212,6 +213,12 @@ pub fn check_wellformedness(
     report.extend(mult::mult_restricted_report(thy));
     report.extend(rules::nat_well_sorted_report(thy));
     report.extend(equations::subterm_convergence_report(&thy.signature));
+    // HS appends `acCoherenceReport sig` after the list. It asks the
+    // signature's algebra backend, so it is absent without a handle, like
+    // `ruleVariantsReport`.
+    if let Some(algebra) = algebra {
+        report.extend(equations::ac_coherence_report(algebra));
+    }
     Ok(report)
 }
 

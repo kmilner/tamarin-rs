@@ -8,9 +8,9 @@
 mod alignment;
 
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::function_symbols::{AcSym, FunSym};
 use tamarin_term::lterm::LNTerm;
-use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::term::Term;
 #[cfg(test)]
 use tamarin_term::{lterm::LVar, subst::Subst, vterm::var_term};
@@ -40,7 +40,7 @@ pub fn fatal_wf_errors(report: &[WfError]) -> WfReport {
 /// Report each rule in source order: invalid members, no variants, then added actions.
 pub fn explicit_variants_report(
     thy: &Theory,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
 ) -> Result<WfReport, VariantsError> {
     let mut report = Vec::new();
     let macros: Vec<_> = thy.macros().cloned().collect();
@@ -52,7 +52,7 @@ pub fn explicit_variants_report(
                 &parent.variants,
                 crate::theory::RuleVariants::Closed { variants, .. } if variants.is_empty()
             );
-            if empty_disjunction || open_rule_has_no_variants(maude, parent)? {
+            if empty_disjunction || open_rule_has_no_variants(algebra, parent)? {
                 report.push(super::rules::no_variants_report(&parent.rule));
             }
             continue;
@@ -64,7 +64,7 @@ pub fn explicit_variants_report(
             .map(|member| crate::rule::apply_macro_in_rule_preserving_new_vars(&macros, member))
             .collect();
         let source = crate::rule::apply_macro_in_rule(&macros, parent.rule_e().clone());
-        let mut computed = computed_variants(parent, source, maude)?;
+        let mut computed = computed_variants(parent, source, algebra)?;
         // A parsed member never reuses the parent's name, so a sole trivial
         // variant is compared under its numbered name.
         if let [computed] = computed.as_mut_slice() {
@@ -77,7 +77,7 @@ pub fn explicit_variants_report(
         let mut alignments = Vec::new();
         for member in &supplied_members {
             alignments.push(match by_name.get(&member.info.name) {
-                Some(computed) => alignment::align_rule(maude, member, computed)?,
+                Some(computed) => alignment::align_rule(algebra, member, computed)?,
                 None => None,
             });
         }
@@ -100,7 +100,7 @@ pub fn explicit_variants_report(
         }
         for (member, inherited) in supplied_members.iter().zip(alignments) {
             if let Some(inherited) = inherited {
-                report.extend(added_action_report(maude, member, &inherited));
+                report.extend(added_action_report(algebra, member, &inherited));
             }
         }
     }
@@ -115,14 +115,14 @@ fn rule_doc(rule: &ProtoRuleE) -> Doc {
 fn computed_variants(
     parent: &OpenProtoRule,
     source: ProtoRuleE,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
 ) -> Result<Vec<ProtoRuleE>, VariantsError> {
     // Validate against the original E rule, never a compiled member or its
     // cached abstraction/substitutions. Keep the unexpanded E half for the
     // same trivial-variant and naming decisions as HS ClosedProtoRule.
     let mut computed = OpenProtoRule::new(source);
     computed.rule_e = Some(Box::new(parent.rule_e().clone()));
-    computed.variants = variants_proto_rule(maude, &computed.rule)?;
+    computed.variants = variants_proto_rule(algebra, &computed.rule)?;
     if computed.variants == RuleVariants::NoVariants {
         return Ok(vec![]);
     }
@@ -133,7 +133,11 @@ fn computed_variants(
         .collect())
 }
 
-fn added_action_report(maude: &MaudeHandle, member: &ProtoRuleE, inherited: &[LNFact]) -> WfReport {
+fn added_action_report(
+    algebra: &AlgebraSession,
+    member: &ProtoRuleE,
+    inherited: &[LNFact],
+) -> WfReport {
     let mut added = member.actions.clone();
     for fact in inherited {
         if let Some(i) = added.iter().position(|f| f == fact) {
@@ -178,7 +182,7 @@ fn added_action_report(maude: &MaudeHandle, member: &ProtoRuleE, inherited: &[LN
     for term in added.iter().flat_map(|f| f.terms().iter()) {
         risky(
             term,
-            &maude.maude_sig().irreducible_fun_syms,
+            &algebra.maude_sig().irreducible_fun_syms,
             &covered,
             &mut uncovered,
         );
@@ -231,7 +235,7 @@ mod tests {
         let Some(path) = tamarin_test_support::require_maude_path() else {
             return;
         };
-        let maude = MaudeHandle::start(&path, Default::default()).unwrap();
+        let maude = AlgebraSession::start(&path, Default::default()).unwrap();
         let x = var_term(LVar::new("x", LSort::Msg, 0));
         let y = var_term(LVar::new("y", LSort::Msg, 0));
         let fact = |name, terms| proto_fact(Multiplicity::Linear, name, terms);

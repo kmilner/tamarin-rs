@@ -106,7 +106,9 @@ and non-UTF-8 Unix filenames out of the line-oriented protocol delimiters.
 `gate_common.sh` owns the shared plumbing: the OOM prologue, the three
 environment-line strip policies (`strip_env` removes volatile fields from the generated build stamp and run summary,
 `strip_env_lines` keeps `analyzed:` for the triage tools, `norm` blanks to
-placeholders for the sweeps), `flags_for`/parser-backed dependency hashing/
+placeholders for the sweeps; all three blank the header's `Maude version` line
+by the one rule in `maude_version_line.sed`, which `blank_maude_version` also
+applies to committed captures), `flags_for`/parser-backed dependency hashing/
 `ckey`, `input_content_key`, `binary_sha256`/`hs_fingerprint`/
 `execution_fingerprint`,
 `allowlist_guard` + the gate `filelist`, `rs_stale_check`, `oracle_rev_check`,
@@ -415,6 +417,12 @@ walks the RS test harness's ladder because its captures must use the maude
   is missing, empty, or fails its `relation` column. Env: `HS_PATH`, `MAUDE`
   (its own harness-mirroring ladder, not the shared resolver — and not
   `MAUDE_PATH`), `FILE_TIMEOUT` (120 s), `ALLOW_ORACLE_REV_MISMATCH`.
+- **`capture_server_refs.sh`** replays
+  `crates/tamarin-server/tests/fixtures/server_responses.tsv` against the
+  pinned Haskell `interactive` server and rewrites the captures under
+  `crates/tamarin-server/tests/fixtures/haskell-responses/` with their
+  `oracle_rev`; `server_responses.rs` replays the same table against the port.
+  `bump_submodule.sh` runs it.
 - **`capture_parse_refs.sh`** refreshes the Haskell accept/reject column in the
   parser test table. Run `cargo test -p tamarin-theory --test parse_table`
   to check the Rust outcomes.
@@ -534,6 +542,21 @@ a licence notice. See [the licensing notes](../docs/LICENSING.md).
   `SKIP_UNSUPPORTED_FLAGS`. Files whose special recipe is batch-only are opened
   bare in the web gate by explicit contract, rather than by filtering a batch
   command line.
+- **`backend_gate/smoke.tsv`**, **`backend_gate/corpus.tsv`** — the theory
+  lists of `backend_gate.py --smoke` and `--full`: one path per line relative
+  to the examples directory, then optionally a tab and the theory's extra
+  prover flags, so the lists do not depend on `file_flags.tsv`. The full list
+  leaves out the `--diff` theories.
+- **`backend_gate/pending.tsv`** — theories the proved-only backend is known
+  not to finish yet, each with its reason. The gate runs them, reports
+  `XFAIL`, and fails with `XPASS` once one finishes, so a fixed entry has to
+  be removed.
+- **`backend_gate/verdict_exceptions.tsv`** — lemmas whose proved-only
+  verdict is known to differ from Maude's, with both verdicts and the reason.
+  Only the listed pair is accepted; an entry that stops differing fails the
+  gate as `STALE_EXCEPTION`.
+- **`backend_gate/theories/`** — regression theories that exist only for the
+  backend gate.
 - **`parity_corpus.txt`** — the canonical proof gate corpus.
   It includes submodule examples and one repo-local fixture
   (`../../crates/tamarin-theory/tests/fixtures/nat_sort_regression.spthy`,

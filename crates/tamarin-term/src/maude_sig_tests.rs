@@ -38,6 +38,48 @@ fn wire_index_covers_every_emitted_signature_symbol() {
     }
 }
 
+/// HS `addFunSym`, `addMacroSym` and `addCtxtStRule` route through the
+/// monoid `<>` (Term/Maude/Signature.hs), which unions
+/// `stRulesConvergent`. So declaring a symbol or a rule after an
+/// `equations [convergent]:` block keeps the rules it marked, and merging two
+/// signatures keeps the marks of both.
+#[test]
+fn signature_updates_keep_the_convergent_marks() {
+    use crate::function_symbols::{Constructability, NoEqSym, Privacy};
+    let marked = || MaudeSig {
+        st_rules_convergent: BTreeSet::from([fst_dest_rule()]),
+        ..MaudeSig::default()
+    };
+    let g = NoEqSym::new(
+        b"g".to_vec(),
+        1,
+        Privacy::Public,
+        Constructability::Constructor,
+    );
+    let m = NoEqSym::new(
+        b"m".to_vec(),
+        1,
+        Privacy::Private,
+        Constructability::Destructor,
+    );
+    let expected = BTreeSet::from([fst_dest_rule()]);
+    let sig = marked().add_fun_sym(UserDefinedSym::NoEqUser(g));
+    assert_eq!(sig.st_rules_convergent, expected);
+    let sig = marked().add_macro_sym(m);
+    assert_eq!(sig.st_rules_convergent, expected);
+    let sig = marked().add_ctxt_st_rule(snd_dest_rule());
+    assert_eq!(sig.st_rules_convergent, expected);
+    let other = MaudeSig {
+        st_rules_convergent: BTreeSet::from([snd_dest_rule()]),
+        ..MaudeSig::default()
+    };
+    let sig = marked().merge(other);
+    assert_eq!(
+        sig.st_rules_convergent,
+        BTreeSet::from([fst_dest_rule(), snd_dest_rule()])
+    );
+}
+
 /// An `[AC]` symbol goes to `st_ac_fun_syms` and reaches the derived
 /// signature as `AC (ACfct …)` (HS `maudeSig`'s
 /// `S.union S.map (AC . ACfct) stACFunSyms`).

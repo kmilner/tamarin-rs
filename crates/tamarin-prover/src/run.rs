@@ -19,7 +19,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_theory::constraint::solver::search::{ProofNode, ProofStatus};
 use tamarin_theory::constraint::system::graph::{GraphOptions, SimplificationLevel};
 use tamarin_theory::constraint::system::System;
@@ -191,12 +191,46 @@ pub(crate) struct FileResult {
 /// `--help` and `--version` never reach this point — clap answers them
 /// inside `parse_args`' error path.
 pub fn run(args: &Args) -> Result<i32, RunError> {
+    args.algebra_backend.validate().map_err(RunError::Regular)?;
+    report_algebra_build(args);
+    if !args.algebra_backend.uses_maude() && matches!(args.subcommand, Subcommand::Test) {
+        return Err(RunError::Regular(format!(
+            "{} supports batch, interactive and variants modes; the installation self-test is not yet supported",
+            args.algebra_backend.name()
+        )));
+    }
+
     match args.subcommand {
         Subcommand::Batch => run_batch(args),
         Subcommand::Interactive => run_interactive(args),
         Subcommand::Variants => run_variants(args),
         Subcommand::Test => run_test(args),
         Subcommand::InputManifest => run_input_manifest(args),
+    }
+}
+
+/// On native and proved-only, one line on stderr saying which build of the
+/// Lean library answers and whether its proofs were checked when it was
+/// built (the line `--version` ends with). `--quiet` drops it, except when
+/// the proofs were not checked or the source is not the pinned revision.
+/// Standard output, and so every comparison of it, is unaffected. A run that
+/// asks the library nothing (`--parse-only`, `input-manifest`) prints no
+/// line, so its standard error is the Maude backend's, whichever backend is
+/// the default.
+fn report_algebra_build(args: &Args) {
+    use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision};
+    if args.algebra_backend.uses_maude()
+        || args.parse_only
+        || matches!(args.subcommand, Subcommand::InputManifest)
+    {
+        return;
+    }
+    let Some(build) = algebra_build() else {
+        return;
+    };
+    let pinned = pinned_algebra_revision();
+    if !args.quiet || build.is_unusual(pinned) {
+        eprintln!("{}", build.describe(pinned));
     }
 }
 
@@ -423,12 +457,22 @@ fn run_test(args: &Args) -> Result<i32, RunError> {
 /// bilinear-pairing intruder variants, and with `-O` write them to files
 /// (`writeRules`).
 fn run_variants(args: &Args) -> Result<i32, RunError> {
+    // The pair tests that minimise the intruder rules run on the pool on a
+    // backend that answers in this process, and the unifier's recursion
+    // needs the pool's large stacks.
+    init_rayon_pool(args);
     let maude_path = maude_invocation_path(args);
     // HS runs `ensureMaude` before starting either handle; its verdict is
     // discarded.
     let _ = ensure_maude(args, &maude_path);
-    let start_maude = |sig| {
-        MaudeHandle::start(&maude_path, sig).map_err(|e| {
+    let start_algebra = |sig| {
+        AlgebraSession::start_for_tamarin_theory(
+            &maude_path,
+            sig,
+            args.algebra_backend,
+            Default::default(),
+        )
+        .map_err(|e| {
             RunError::Regular(format!(
                 "failed to start maude at {:?}: {:?}",
                 maude_path, e
@@ -438,15 +482,15 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // Two separate handles, as HS: `dhIntruderRules False` on `dhMaudeSig`,
     // then `bpIntruderRules False` on `bpMaudeSig`, generated at runtime.
     // HS computes the variants purely, so a Maude failure aborts the mode.
-    let generation_failed = |e: tamarin_term::maude_proc::MaudeError| {
+    let generation_failed = |e: tamarin_term::algebra_session::AlgebraError| {
         RunError::Regular(format!("intruder variant generation failed: {e}"))
     };
-    let maude = start_maude(tamarin_term::maude_sig::dh_maude_sig())?;
+    let algebra = start_algebra(tamarin_term::maude_sig::dh_maude_sig())?;
     let dh_rules =
-        tamarin_theory::intruder_rules::dh_intruder_rules(&maude).map_err(generation_failed)?;
-    let bp_maude = start_maude(tamarin_term::maude_sig::bp_maude_sig())?;
-    let bp_rules =
-        tamarin_theory::intruder_rules::bp_intruder_rules(&bp_maude).map_err(generation_failed)?;
+        tamarin_theory::intruder_rules::dh_intruder_rules(&algebra).map_err(generation_failed)?;
+    let bp_algebra = start_algebra(tamarin_term::maude_sig::bp_maude_sig())?;
+    let bp_rules = tamarin_theory::intruder_rules::bp_intruder_rules(&bp_algebra)
+        .map_err(generation_failed)?;
     // HS `putStrLn (dhS ++ bpS)` where each block is `renderDoc .
     // prettyIntruderVariants` (Theory/Model/Rule.hs):
     // blank-line-separated `rule (modulo AC) NAME:` rules with HughesPJ body
@@ -454,6 +498,10 @@ fn run_variants(args: &Args) -> Result<i32, RunError> {
     // so the DH and BP blocks abut (the DH `d_inv` body directly precedes the
     // BP `c_pmult` header with no separating newline).  `putStrLn` appends the
     // single trailing newline.
+    algebra.check_backend_status().map_err(generation_failed)?;
+    bp_algebra
+        .check_backend_status()
+        .map_err(generation_failed)?;
     let dh_s = tamarin_theory::pretty_formula::pretty_intruder_variants(&dh_rules);
     let bp_s = tamarin_theory::pretty_formula::pretty_intruder_variants(&bp_rules);
     print!("{}{}", dh_s, bp_s);
@@ -676,6 +724,9 @@ fn stop_on_trace_cut(
 /// HS `ensureMaude` (Console.hs) on `maude_path`, reporting the name HS
 /// would: the `--with-maude` value, else the default's basename.
 fn ensure_maude(args: &Args, maude_path: &str) -> (bool, String) {
+    if !args.algebra_backend.uses_maude() {
+        return (true, format!("not used ({})", args.algebra_backend.name()));
+    }
     let reported: &str = if args.maude_path.is_some() {
         maude_path
     } else {
@@ -691,6 +742,10 @@ fn ensure_maude(args: &Args, maude_path: &str) -> (bool, String) {
 /// else the probed default.  HS `ensureMaude` reads the same `maudePath`
 /// for both the version check and every later maude spawn (Console.hs), so the reported version is always the invoked binary's.
 fn maude_invocation_path(args: &Args) -> String {
+    if !args.algebra_backend.uses_maude() {
+        // Do not even resolve/probe a default binary on native or proved-only.
+        return args.maude_path.clone().unwrap_or_default();
+    }
     args.maude_path.clone().unwrap_or_else(default_maude_path)
 }
 
@@ -973,6 +1028,7 @@ fn mk_theory_load_options(args: &Args, maude_path: String) -> Result<TheoryLoadO
         // `--processors=1` means one shared Maude: byte-identical to sequential.
         maude_processes: args.effective_maude_processes(),
         quiet: args.quiet,
+        algebra_backend: args.algebra_backend,
     })
 }
 
@@ -1027,7 +1083,7 @@ fn build_prover_session(
 ) -> Result<tamarin_theory::prove::ProverSession, RunError> {
     Ok(tamarin_theory::prove::ProverSession::build(
         &st.theory,
-        st.maude.clone(),
+        st.algebra.clone(),
         tamarin_theory::prove::ProverSessionOptions {
             maude_pool: st.maude_pool.clone(),
             cli_heuristic,
@@ -1116,6 +1172,12 @@ fn prove_theory(
     // The session joins active proofs and returns results in declaration order.
     let lemma_results =
         session.map_lemma_proofs(|lemma| is_target(lemma).then_some(target_bound), render)?;
+    // Each proof was released only while the backend was intact
+    // (`publish_proof`); a failure latched by a later job of the batch still
+    // withdraws them all.
+    st.algebra
+        .check_backend_status()
+        .map_err(|e| RunError::Regular(e.to_string()))?;
     let mut outcome = ClosedOutcome {
         results: Vec::new(),
         proved_lemmas: Vec::new(),
@@ -1366,13 +1428,35 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
         // renderDoc-time stderr order — see `precompute_pending`.
         for st in &precompute_pending {
             st.print_partial_evaluation_trace();
+            // A variant computation that did not finish stops the run here,
+            // before the report that explains it is printed.
             let session = build_prover_session(
                 args,
                 st,
                 &opts,
                 tamarin_theory::prove::CliHeuristic::default(),
-            )?;
+            )
+            .and_then(|session| {
+                st.algebra
+                    .check_backend_status()
+                    .map_err(|e| RunError::Regular(e.to_string()))?;
+                Ok(session)
+            })
+            .inspect_err(|e| {
+                tamarin_server::theory_loader::print_equation_warnings(
+                    &opts,
+                    &st.theory.signature,
+                    &st.theory.signature,
+                    Some(&st.wf_report),
+                    &e.to_string(),
+                )
+            })?;
             let stats = session.precomputation_stats().map_err(RunError::from)?;
+            session
+                .template_context()
+                .algebra
+                .check_backend_status()
+                .map_err(|e| RunError::Regular(e.to_string()))?;
             let wf_len = st.wf_report.len();
             let mut doc = String::new();
             // `ppWf` (Batch.hs) joined by `$--$`: exactly one blank

@@ -13,7 +13,7 @@
 //! deadline (`TAM_PROVE_DEADLINE_MS`, see `ProofTimeLimit`).
 
 use std::collections::BTreeMap;
-use tamarin_term::maude_proc::OwnedPooledMaude;
+use tamarin_term::algebra_session::OwnedPooledMaude;
 use tamarin_utils::cancellation;
 pub use tamarin_utils::cancellation::CancellationGuard as ProofCancellationGuard;
 
@@ -291,6 +291,8 @@ fn forks(ctx: &ProofContext, cases: usize) -> bool {
 }
 
 /// Visit cases in order on several workers, up to the first solved one.
+/// A case is a job of its own: a failed algebra query in a case that turns
+/// out not to be needed fails nothing else.
 /// A worker other than the caller looks for a pooled process of its own
 /// before each case. The cases of workers without one share the caller's,
 /// whose Maude calls then queue.
@@ -346,6 +348,10 @@ fn visit_forked(
                 super::cancellation_tests::Work::Search,
             );
             visit(&worker_ctx, &mut search, &mut child, depth + 1)?;
+            // A case that went on past a failed algebra query holds a
+            // subtree built on a placeholder. Its result is the failure, so
+            // that the cases are cut where a returned error cuts them.
+            worker_ctx.algebra.check_backend_status()?;
             Ok((name, child, search.depth_limit_hit))
         };
         let solved = |(_, child, _): &(_, ProofNode, _)| matches!(child.status, NodeStatus::Solved);
@@ -594,6 +600,9 @@ pub(crate) fn run_proof_search_at_depth(
     {
         extract_solved_path(&mut root);
     }
+    // Simplifier passes without an error channel record a failed algebra
+    // query and continue. Such a tree is not a result.
+    ctx.algebra.check_backend_status()?;
     Ok(root)
 }
 
@@ -1284,7 +1293,7 @@ mod tests {
     /// hide that error and skip every maude-backed test in this file.
     fn ctx() -> Option<ProofContext> {
         let path = require_maude_path()?;
-        let h = tamarin_term::maude_proc::MaudeHandle::start(&path, pair_maude_sig())
+        let h = tamarin_term::algebra_session::AlgebraSession::start(&path, pair_maude_sig())
             .unwrap_or_else(|e| {
                 panic!(
                     "maude at {path} failed to start: {e:?} — every maude-backed \
@@ -1337,11 +1346,11 @@ mod tests {
     fn search_pool(
         ctx: &ProofContext,
         size: usize,
-    ) -> std::sync::Arc<tamarin_term::maude_proc::MaudePool> {
+    ) -> std::sync::Arc<tamarin_term::algebra_session::MaudePool> {
         std::sync::Arc::new(
-            tamarin_term::maude_proc::MaudePool::new(
+            tamarin_term::algebra_session::MaudePool::new(
                 &require_maude_path().unwrap(),
-                (*ctx.maude.maude_sig()).clone(),
+                (*ctx.algebra.maude_sig()).clone(),
                 size,
                 Default::default(),
             )
@@ -1406,12 +1415,12 @@ mod tests {
         .unwrap();
         let (theory, _) = crate::closed_theory::close_theory(
             crate::elaborate::elaborate(&theory).unwrap(),
-            &ctx.maude,
+            &ctx.algebra,
             None,
         )
         .unwrap();
         let session =
-            crate::prove::ProverSession::build(&theory, ctx.maude.clone(), Default::default())
+            crate::prove::ProverSession::build(&theory, ctx.algebra.clone(), Default::default())
                 .unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let mut releases = Vec::new();

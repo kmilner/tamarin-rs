@@ -40,7 +40,7 @@ fn singleton_and_factor_simplification_propagate_transport_failure() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::MaudeHandle::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::mset_maude_sig(),
     )
@@ -69,7 +69,7 @@ fn singleton_and_factor_simplification_propagate_transport_failure() {
     assert!(healthy
         .foreach_disj(&maude, &mut Default::default(), simp_singleton)
         .unwrap());
-    let maude = tamarin_term::maude_proc::MaudeHandle::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::mset_maude_sig(),
     )
@@ -201,7 +201,7 @@ fn perform_split_cases_follow_ordered_substs() {
     // Pushed verbatim: `add_disj` would apply the raw `Ord` sort itself.
     store.conj.push(EqDisj {
         split_id: SplitId(0),
-        substs: substs.clone(),
+        substs: substs.clone().into(),
     });
     store.next_split = SplitId(1);
     let cases: Vec<LNSubstVFresh> = store
@@ -262,7 +262,7 @@ fn simp_is_idempotent_on_a_consistent_store() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::MaudeHandle::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::pair_maude_sig(),
     )
@@ -302,7 +302,7 @@ fn simp_abstract_name_factors_common_constant() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = tamarin_term::maude_proc::MaudeHandle::start(
+    let maude = tamarin_term::algebra_session::AlgebraSession::start(
         &path,
         tamarin_term::maude_sig::pair_maude_sig(),
     )
@@ -333,7 +333,7 @@ fn add_eqs_xor_produces_disjunction() {
         return;
     };
     let sig = tamarin_term::maude_sig::xor_maude_sig();
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     // x XOR a =? b XOR y has multiple AC unifiers.
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::term::{f_app_ac, Term};
@@ -368,7 +368,7 @@ fn remove_permutations_drops_renamed_variants() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     use tamarin_term::function_symbols::{pair_sym, FunSym};
     use tamarin_term::term::{f_app, Term};
     use tamarin_term::vterm::Lit;
@@ -400,6 +400,414 @@ fn remove_permutations_drops_renamed_variants() {
     assert_eq!(kept, &vec![keep, wider]);
 }
 
+// -------------------------------------------------------------------------
+// `remove_permutations` against the pairwise procedure it replaced.
+// -------------------------------------------------------------------------
+
+/// A small deterministic generator (xorshift64) for the comparisons below.
+struct PermRng(u64);
+
+impl PermRng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// The signature of the comparisons: xor (AC), `em` (C), `pmult` and
+/// `pair` (free), and the zero-arity `one`.
+fn perm_test_sig() -> tamarin_term::maude_sig::MaudeSig {
+    use tamarin_term::maude_sig::{bp_maude_sig, pair_maude_sig, xor_maude_sig};
+    xor_maude_sig()
+        .merge(bp_maude_sig())
+        .merge(pair_maude_sig())
+}
+
+/// The backends this build can start, each in a session of its own.
+fn perm_test_handles(path: &str) -> Vec<tamarin_term::algebra_session::AlgebraSession> {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    [
+        AlgebraBackend::Maude,
+        AlgebraBackend::Native,
+        AlgebraBackend::ProvedOnly,
+    ]
+    .into_iter()
+    .filter(|backend| backend.validate().is_ok())
+    .map(|backend| {
+        tamarin_term::algebra_session::AlgebraSession::start_with_backend(
+            path,
+            perm_test_sig(),
+            backend,
+        )
+        .expect("start")
+    })
+    .collect()
+}
+
+/// A random term over the test signature whose variables are `vars` and
+/// whose names are a few public and fresh constants. The arguments of an
+/// xor are distinct and none is an xor.
+fn perm_test_term(rng: &mut PermRng, vars: &[LVar], depth: usize) -> LNTerm {
+    use tamarin_term::function_symbols::{one_sym, pair_sym, pmult_sym, AcSym, CSym, FunSym};
+    use tamarin_term::lterm::{fresh_term, pub_term};
+    use tamarin_term::term::{f_app, f_app_ac, f_app_c};
+    use tamarin_term::vterm::var_term;
+    let leaf = |rng: &mut PermRng| -> LNTerm {
+        match rng.below(8) {
+            0 => pub_term("a"),
+            1 => pub_term("b"),
+            2 => fresh_term("n"),
+            3 => f_app(FunSym::NoEq(one_sym()), vec![]),
+            _ => var_term(vars[rng.below(vars.len())]),
+        }
+    };
+    if depth == 0 || rng.below(3) == 0 {
+        return leaf(rng);
+    }
+    match rng.below(6) {
+        0 => f_app(
+            FunSym::NoEq(pair_sym()),
+            vec![
+                perm_test_term(rng, vars, depth - 1),
+                perm_test_term(rng, vars, depth - 1),
+            ],
+        ),
+        1 => f_app(
+            FunSym::NoEq(pmult_sym()),
+            vec![
+                perm_test_term(rng, vars, depth - 1),
+                perm_test_term(rng, vars, depth - 1),
+            ],
+        ),
+        2 => f_app_c(
+            CSym::EMap,
+            vec![
+                perm_test_term(rng, vars, depth - 1),
+                perm_test_term(rng, vars, depth - 1),
+            ],
+        ),
+        _ => {
+            let mut args: Vec<LNTerm> = Vec::new();
+            for _ in 0..2 + rng.below(3) {
+                let arg = perm_test_term(rng, vars, depth - 1);
+                let nested = matches!(&arg, tamarin_term::term::Term::App(FunSym::Ac(_), _));
+                if !nested && !args.contains(&arg) {
+                    args.push(arg);
+                }
+            }
+            match args.len() {
+                0 => return leaf(rng),
+                1 => return args.pop().expect("one argument"),
+                _ => {}
+            }
+            f_app_ac(AcSym::Xor, args)
+        }
+    }
+}
+
+/// `t` with some of its subterms replaced by pattern variables, so that the
+/// result matches `t`, and the same variable sometimes used twice, so that
+/// it may not.
+fn perm_test_generalise(rng: &mut PermRng, t: &LNTerm, next: &mut u64) -> LNTerm {
+    use tamarin_term::term::{f_app, Term};
+    use tamarin_term::vterm::var_term;
+    if rng.below(4) == 0 {
+        let idx = if rng.below(5) == 0 && *next > 100 {
+            *next - 1
+        } else {
+            *next += 1;
+            *next
+        };
+        return var_term(LVar::new("p", LSort::Msg, idx));
+    }
+    match t {
+        Term::Lit(_) => t.clone(),
+        Term::App(f, args) => f_app(
+            *f,
+            args.iter()
+                .map(|a| perm_test_generalise(rng, a, next))
+                .collect(),
+        ),
+    }
+}
+
+/// The verdict of `may_match` never contradicts the matcher: when it says
+/// no matcher exists, the backend finds none. Patterns come both from
+/// generalising the subject (mostly matching) and from fresh draws (mostly
+/// not), and the test counts that both verdicts occur.
+#[test]
+fn may_match_rejects_only_pairs_the_matcher_rejects() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    use tamarin_term::rewriting::Equal;
+    let subject_vars: Vec<LVar> = (0..3).map(|i| LVar::new("s", LSort::Msg, i)).collect();
+    let pattern_vars: Vec<LVar> = (100..104).map(|i| LVar::new("p", LSort::Msg, i)).collect();
+    for h in perm_test_handles(&path) {
+        let mut rng = PermRng(0x9e37_79b9_7f4a_7c15);
+        let (mut rejected, mut matched) = (0, 0);
+        for round in 0..2000 {
+            let subject = perm_test_term(&mut rng, &subject_vars, 3);
+            let pattern = if round % 2 == 0 {
+                let mut next = 100;
+                perm_test_generalise(&mut rng, &subject, &mut next)
+            } else {
+                perm_test_term(&mut rng, &pattern_vars, 3)
+            };
+            let exists = h
+                .has_match_eqs(&[Equal {
+                    lhs: subject.clone(),
+                    rhs: pattern.clone(),
+                }])
+                .expect("match");
+            if !may_match(&pattern, &subject) {
+                rejected += 1;
+                assert!(
+                    !exists,
+                    "may_match rejected a pattern that matches: {pattern:?} <=? {subject:?}"
+                );
+            }
+            matched += usize::from(exists);
+        }
+        assert!(rejected > 250 && matched > 250, "{rejected} {matched}");
+    }
+}
+
+/// `removePermutations` as it was before the per-substitution precomputing,
+/// the `may_match` filter and the session memo: every pair goes through
+/// both `equalUpToRenaming` calls.
+fn reference_remove_permutations(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    substs: &[LNSubstVFresh],
+    v1: &LVar,
+    v2: &LVar,
+) -> Vec<LNSubstVFresh> {
+    use tamarin_term::lterm::rename_avoiding_ignoring;
+    use tamarin_term::subst::apply_vterm;
+    use tamarin_term::term::{f_app_list, Term};
+    use tamarin_term::vterm::var_term;
+
+    let is_perm = |s1: &LNSubstVFresh, s2: &LNSubstVFresh| -> bool {
+        if s1.len() != s2.len() {
+            return false;
+        }
+        let others_shared = s1
+            .iter()
+            .all(|(x, t)| x == v1 || x == v2 || s2.image_of(x).is_some_and(|u| u == t));
+        if others_shared && s1.image_of(v1) == s2.image_of(v2) && s1.image_of(v2) == s2.image_of(v1)
+        {
+            return true;
+        }
+        let fixing1 = subst_fixing(s1.range());
+        let subst1_fixed: Vec<(LVar, LNTerm)> = s1
+            .to_list()
+            .into_iter()
+            .map(|(v, t)| (v, apply_vterm(&fixing1, t)))
+            .collect();
+        let subst1_permuted: Vec<(LVar, LNTerm)> =
+            LNSubstVFresh::from_list(subst1_fixed.iter().map(|(v, t)| {
+                let key = if v == v1 {
+                    *v2
+                } else if v == v2 {
+                    *v1
+                } else {
+                    *v
+                };
+                (key, t.clone())
+            }))
+            .to_list();
+        let avoid_ctx: LNTerm = f_app_list(
+            [var_term(*v1), var_term(*v2)]
+                .into_iter()
+                .chain(subst1_fixed.iter().map(|(v, _)| var_term(*v)))
+                .chain(subst1_fixed.iter().map(|(_, t)| t.clone()))
+                .collect(),
+        );
+        let fixing2 = subst_fixing(s2.range());
+        let keys2: Vec<LVar> = s2.dom().copied().collect();
+        let packed2: LNTerm = f_app_list(
+            s2.range()
+                .map(|t| apply_vterm(&fixing2, t.clone()))
+                .collect(),
+        );
+        let renamed2 = match rename_avoiding_ignoring(packed2, &avoid_ctx, &keys2) {
+            Term::App(tamarin_term::function_symbols::FunSym::List, args) => args.to_vec(),
+            other => vec![other],
+        };
+        equal_subst_up_to_renaming(algebra, &subst1_permuted, &renamed2).expect("match")
+            || equal_subst_up_to_renaming(algebra, &subst1_fixed, &renamed2).expect("match")
+    };
+
+    let mut rest: Vec<LNSubstVFresh> = substs.to_vec();
+    rest.sort();
+    rest.dedup();
+    let mut kept: Vec<LNSubstVFresh> = Vec::new();
+    while !rest.is_empty() {
+        let s = rest.remove(0);
+        kept.retain(|x| !is_perm(&s, x));
+        rest.retain(|x| !is_perm(&s, x));
+        kept.push(s);
+    }
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+/// A random disjunction over the domain `{v1, v2, k, m}` (`k` fresh, the
+/// rest msg), seeded with literal swaps, renamings and swapped renamings of
+/// its members so that every branch of `isPerm` is taken.
+fn perm_test_disjunction(rng: &mut PermRng, v1: LVar, v2: LVar) -> Vec<LNSubstVFresh> {
+    use tamarin_term::vterm::var_term;
+    let k = LVar::new("k", LSort::Fresh, 0);
+    let m = LVar::new("m", LSort::Msg, 0);
+    let range_vars: Vec<LVar> = (10..13)
+        .map(|i| LVar::new("x", LSort::Msg, i))
+        .chain((13..15).map(|i| LVar::new("f", LSort::Fresh, i)))
+        .collect();
+    let mut out: Vec<LNSubstVFresh> = Vec::new();
+    for _ in 0..3 + rng.below(4) {
+        let mut binds = vec![
+            (v1, perm_test_term(rng, &range_vars, 2)),
+            (v2, perm_test_term(rng, &range_vars, 2)),
+            (k, var_term(range_vars[3 + rng.below(2)])),
+        ];
+        if rng.below(4) != 0 {
+            binds.push((m, perm_test_term(rng, &range_vars, 1)));
+        }
+        let base = LNSubstVFresh::from_list(binds.clone());
+        out.push(base.clone());
+        // The images of `v1` and `v2` exchanged.
+        if rng.below(2) == 0 {
+            let swapped = binds
+                .iter()
+                .map(|(v, t)| {
+                    let key = if *v == v1 {
+                        v2
+                    } else if *v == v2 {
+                        v1
+                    } else {
+                        *v
+                    };
+                    (key, t.clone())
+                })
+                .collect::<Vec<_>>();
+            out.push(LNSubstVFresh::from_list(swapped));
+        }
+        // The msg range variables renamed, optionally with the swap.
+        if rng.below(2) == 0 {
+            let shift = 20 + rng.below(3) as u64;
+            let renamed = binds
+                .iter()
+                .map(|(v, t)| {
+                    let t = tamarin_term::term::map_lits(t, &mut |lit| match lit {
+                        tamarin_term::vterm::Lit::Var(x) if x.sort == LSort::Msg => {
+                            tamarin_term::vterm::Lit::Var(LVar::new(x.name, x.sort, x.idx + shift))
+                        }
+                        other => *other,
+                    });
+                    let key = if rng.below(2) == 0 && *v == v1 {
+                        v2
+                    } else if *v == v2 && rng.below(2) == 0 {
+                        v1
+                    } else {
+                        *v
+                    };
+                    (key, t)
+                })
+                .collect::<Vec<_>>();
+            if renamed
+                .iter()
+                .map(|(v, _)| *v)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == renamed.len()
+            {
+                out.push(LNSubstVFresh::from_list(renamed));
+            }
+        }
+        // A generalisation or an instance of a member.
+        if rng.below(3) == 0 {
+            let image = perm_test_term(rng, &range_vars, 1);
+            let narrowed = binds
+                .iter()
+                .map(|(v, t)| (*v, if *v == m { image.clone() } else { t.clone() }))
+                .collect::<Vec<_>>();
+            out.push(LNSubstVFresh::from_list(narrowed));
+        }
+    }
+    out
+}
+
+/// `remove_permutations` keeps exactly what the pairwise procedure keeps,
+/// on the first call and on a repeat that the session memo answers, on
+/// every backend the build can start. A first call asks the matcher once
+/// for every query the pairwise procedure asks on proved-only, where no
+/// Rust shortcut may settle a match, and for fewer of them elsewhere.
+#[test]
+fn remove_permutations_matches_the_pairwise_reference() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    use tamarin_term::algebra_provenance::Command;
+    let v1 = LVar::new("x", LSort::Msg, 1);
+    let v2 = LVar::new("x", LSort::Msg, 2);
+    for h in perm_test_handles(&path) {
+        let asked = || h.provenance().total(Command::Match);
+        let proved_only = h.backend() == tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly;
+        let mut rng = PermRng(0x2545_f491_4f6c_dd1d);
+        let mut seen: BTreeSet<Vec<LNSubstVFresh>> = BTreeSet::new();
+        let (mut dropped, mut reference_queries, mut first_queries) = (0, 0, 0);
+        for _ in 0..200 {
+            let substs = perm_test_disjunction(&mut rng, v1, v2);
+            let mut distinct = substs.clone();
+            distinct.sort();
+            distinct.dedup();
+            // A disjunction drawn before is a repeat for the memo.
+            let fresh_key = seen.insert(distinct.clone());
+            let before = asked();
+            let want = reference_remove_permutations(&h, &substs, &v1, &v2);
+            let by_reference = asked() - before;
+            for repeat in 0..2 {
+                let before = asked();
+                let mut store = EquationStore::empty();
+                let id = store.add_disj(substs.clone());
+                let store = store
+                    .remove_permutations(&h, id, &v1, &v2)
+                    .expect("remove_permutations");
+                let got = &store
+                    .conj
+                    .iter()
+                    .find(|d| d.split_id == id)
+                    .expect("split survives")
+                    .substs;
+                assert_eq!(got, &want, "{substs:?}");
+                let by_call = asked() - before;
+                if repeat == 1 || !fresh_key {
+                    assert_eq!(by_call, 0, "the memo answers the repeat");
+                } else if proved_only {
+                    assert_eq!(by_call, by_reference, "a pair settled without the matcher");
+                } else {
+                    assert!(by_call <= by_reference, "{by_call} > {by_reference}");
+                }
+                if repeat == 0 && fresh_key {
+                    reference_queries += by_reference;
+                    first_queries += by_call;
+                }
+            }
+            dropped += distinct.len() - want.len();
+        }
+        assert!(dropped > 100, "only {dropped} substitutions dropped");
+        if !proved_only {
+            assert!(
+                first_queries < reference_queries,
+                "the shortcut settled nothing: {first_queries} of {reference_queries}"
+            );
+        }
+    }
+}
+
 // =========================================================================
 // Haskell-faithfulness invariants for `add_eqs`: the eq-store's
 // orientation choices.
@@ -420,7 +828,7 @@ fn add_eqs_ac_free_var_var_uses_haskell_orientation() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
 
     let t1 = LVar::new("t", LSort::Msg, 1);
     let e10 = LVar::new("e", LSort::Msg, 10);
@@ -455,7 +863,7 @@ fn add_eqs_idempotent_for_already_implied_eq() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     let x = LVar::new("x", LSort::Msg, 0);
     let y = LVar::new("y", LSort::Msg, 5);
     use tamarin_term::term::Term;
@@ -490,6 +898,39 @@ fn add_eqs_idempotent_for_already_implied_eq() {
     );
 }
 
+/// The free unifier sorts an application by its result sort alone, so it
+/// binds `n:Nat` to the open sum `m:Msg %+ %1`, whose operand is not a
+/// natural number. Such a request goes to the backend whole, as the
+/// backend's own factoring sends it, and the free unifier's binding is not
+/// the answer. A theory that passes the "Nat Sorts" wellformedness check
+/// never has such a sum.
+#[test]
+fn add_eqs_sends_an_open_natural_sum_to_the_backend() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    use tamarin_term::function_symbols::{nat_one_sym, AcSym, FunSym};
+    use tamarin_term::term::{f_app_ac, Term};
+    use tamarin_term::vterm::Lit;
+    let n = LVar::new("n", LSort::Nat, 1);
+    let m = LVar::new("m", LSort::Msg, 2);
+    let one: LNTerm = Term::App(FunSym::NoEq(nat_one_sym()), Vec::new().into());
+    let sum = f_app_ac(AcSym::NatPlus, vec![Term::Lit(Lit::Var(m)), one]);
+    let eq = tamarin_term::rewriting::Equal {
+        lhs: Term::Lit(Lit::Var(n)),
+        rhs: sum.clone(),
+    };
+    let (free, residual) =
+        tamarin_term::unification::unify_lnterm_factored(vec![eq.clone()]).unwrap();
+    assert!(residual.is_empty());
+    assert_eq!(free.image_of(&n), Some(&sum));
+    let sig = tamarin_term::maude_sig::nat_maude_sig();
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
+    let mut store = EquationStore::empty();
+    store.add_eqs(&h, &[eq]).expect("add_eqs");
+    assert_ne!(store.subst.image_of(&n), Some(&sum), "{store:?}");
+}
+
 /// `add_eqs` with an unsatisfiable input marks the store false.
 ///
 /// Constructor mismatch (pair vs pk) is unsatisfiable in non-AC.
@@ -501,7 +942,7 @@ fn add_eqs_unsatisfiable_sets_store_false() {
         return;
     };
     let sig = tamarin_term::maude_sig::pair_maude_sig();
-    let h = tamarin_term::maude_proc::MaudeHandle::start(&path, sig).expect("start");
+    let h = tamarin_term::algebra_session::AlgebraSession::start(&path, sig).expect("start");
     use tamarin_term::builtin::{msg_var, pair, pk};
     let lhs: LNTerm = pair(msg_var("a", 1), msg_var("b", 2));
     let rhs: LNTerm = pk(msg_var("c", 3));
@@ -545,7 +986,7 @@ fn hf_shifted<T: HasFrees>(t: T) -> T {
 fn hf_disj() -> EqDisj {
     EqDisj {
         split_id: SplitId(5),
-        substs: vec![hf_subst(2, 8), hf_subst(1, 7)],
+        substs: vec![hf_subst(2, 8), hf_subst(1, 7)].into(),
     }
 }
 
@@ -584,7 +1025,7 @@ fn eq_disj_map_rebuilds_set_order_and_keeps_ranges_and_split_id() {
 fn eq_disj_arbitrary_map_deduplicates_collapsed_substitutions() {
     let mapped = EqDisj {
         split_id: SplitId(5),
-        substs: vec![hf_subst(1, 7), hf_subst(2, 7)],
+        substs: vec![hf_subst(1, 7), hf_subst(2, 7)].into(),
     }
     .map_free(&mut |_| hf_var("x", 0));
     assert_eq!(mapped.substs, vec![hf_subst(0, 7)]);
@@ -599,7 +1040,7 @@ fn eq_store_walks_the_substitution_then_the_conjunction() {
         subst: LNSubst::from_list(vec![(hf_var("a", 1), hf_term("b", 2))]),
         conj: vec![EqDisj {
             split_id: SplitId(9),
-            substs: vec![hf_subst(3, 4)],
+            substs: vec![hf_subst(3, 4)].into(),
         }],
         next_split: SplitId(11),
     };
@@ -656,8 +1097,8 @@ fn simp_minimize_pairwise<F: Fn(&LNSubstVFresh) -> bool>(
                 seen.retain(|s| !is_contr(s));
             }
         }
-        if seen.len() != original_len || seen != d.substs {
-            d.substs = seen;
+        if seen.len() != original_len || d.substs != seen {
+            d.substs = seen.into();
             changed = true;
         }
     }
@@ -672,7 +1113,7 @@ fn assert_simp_minimize_matches_pairwise(substs_per_disj: Vec<Vec<LNSubstVFresh>
     for (i, substs) in substs_per_disj.into_iter().enumerate() {
         store.conj.push(EqDisj {
             split_id: SplitId(i as i64),
-            substs,
+            substs: substs.into(),
         });
     }
     let mut expected = store.clone();
@@ -756,4 +1197,31 @@ fn abstract_fun_rejects_a_list_arity_mismatch() {
         LNSubstVFresh::from_list(vec![(x, list(3))]),
     ];
     let _ = simp_abstract_fun(&mut Default::default(), &LNSubst::empty(), &substs);
+}
+
+/// A store's copies share each disjunction's substitutions until one copy
+/// writes to them; the shared form compares, orders and prints as the `Vec`
+/// it holds, so stores and disjunctions compare as before.
+#[test]
+fn disjunction_substitutions_are_copied_on_write_and_compare_as_vecs() {
+    let a = vec![fresh_subst_n(0), fresh_subst_n(1)];
+    let b = vec![fresh_subst_n(0), fresh_subst_n(2)];
+    let shared = DisjSubsts::from(a.clone());
+    let mut copy = shared.clone();
+    assert!(std::ptr::eq(shared.as_ptr(), copy.as_ptr()));
+    copy.push(fresh_subst_n(3));
+    assert!(!std::ptr::eq(shared.as_ptr(), copy.as_ptr()));
+    assert_eq!(shared, a);
+    assert_eq!(copy.len(), 3);
+    for (x, y) in [(&a, &b), (&b, &a), (&a, &a)] {
+        let (dx, dy) = (DisjSubsts::from(x.clone()), DisjSubsts::from(y.clone()));
+        assert_eq!(dx == dy, x == y);
+        assert_eq!(dx.cmp(&dy), x.cmp(y));
+        assert_eq!(format!("{dx:?}"), format!("{x:?}"));
+        assert_eq!(dx.is_set_ordered(), x.windows(2).all(|w| w[0] < w[1]));
+    }
+    let unsorted = DisjSubsts::from(vec![fresh_subst_n(1), fresh_subst_n(0)]);
+    assert!(!unsorted.is_set_ordered());
+    let repeated = DisjSubsts::from(vec![fresh_subst_n(0), fresh_subst_n(0)]);
+    assert!(!repeated.is_set_ordered());
 }

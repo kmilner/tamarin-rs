@@ -55,7 +55,7 @@ pub fn is_finished(
     }
     // Haskell only forces the witness check once no open goals remain.
     Ok(Some(
-        if super::subterm_witness::finished_subterms(&ctx.maude.maude_sig(), sys) {
+        if super::subterm_witness::finished_subterms(&ctx.algebra.maude_sig(), sys) {
             Result::Solved
         } else {
             Result::Unfinishable
@@ -144,7 +144,7 @@ fn process(ctx: &ProofContext, cases: Vec<(String, System)>) -> Vec<(String, Sys
         .filter(|(_, s)| !s.eq_store().is_false())
         .map(|(name, s)| (name, s.cleanup()))
         .collect();
-    let msig = ctx.maude.maude_sig();
+    let msig = ctx.algebra.maude_sig();
     let deduped = crate::constraint::solver::sources::remove_redundant_cases(
         msig.enable_bp,
         msig.enable_mset,
@@ -302,7 +302,7 @@ mod tests {
     /// test in this file.
     fn ctx() -> Option<ProofContext> {
         let path = require_maude_path()?;
-        let h = tamarin_term::maude_proc::MaudeHandle::start(&path, pair_maude_sig())
+        let h = tamarin_term::algebra_session::AlgebraSession::start(&path, pair_maude_sig())
             .unwrap_or_else(|e| {
                 panic!(
                     "maude at {path} failed to start: {e:?} — every maude-backed \

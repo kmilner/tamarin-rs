@@ -9,7 +9,7 @@
 //! (`subterm_constructor_rules` / `construction_rules`), and the
 //! narrowing-based destruction-rule generators for user-defined
 //! function symbols (`destruction_rules_no_eq` / `destruction_rules_ac`,
-//! all built on the `variants_intruder` pipeline that drives Maude).
+//! using native application values or the `variants_intruder` pipeline).
 //! The production BP intruder rules are loaded from the cached file via
 //! `intruder_variants.rs`.
 //!
@@ -17,16 +17,16 @@
 //! no `iequality` rule, the closed-rhs and conclusion-frees filters always
 //! apply, and minimisation always uses subset subsumption.
 
+use tamarin_term::algebra_session::AlgebraError;
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeError;
 use tamarin_term::vterm::var_term;
 use tamarin_utils::fresh::{after_index, FastFreshState};
 
 use crate::fact::{fresh_fact, in_fact, k_log_fact, kd_fact, ku_fact, out_fact, FactTag, LNFact};
 use crate::rule::{
     equal_duplicate_rule_up_to_renaming, equal_rule_up_to_renaming,
-    equal_subset_rule_up_to_renaming, IntrRuleAC, IntrRuleACInfo, Rule,
+    equal_subset_rule_up_to_renaming, rule_facts, IntrRuleAC, IntrRuleACInfo, Rule,
 };
 
 /// `specialIntruderRules False` returns the intruder rules that are
@@ -277,7 +277,7 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 /// `subtermConstructorRules` — direct port:
 ///
 /// ```haskell
-/// subtermConstructorRules :: Bool -> MaudeHandle -> MaudeSig -> [IntrRuleAC]
+/// subtermConstructorRules :: Bool -> AlgebraSession -> MaudeSig -> [IntrRuleAC]
 /// subtermConstructorRules diff hnd maudeSig =
 ///     minimizeIntruderRules diff hnd
 ///       (constructionRules (userDefinedSTFunSyms maudeSig)
@@ -290,12 +290,12 @@ pub fn show_fun_sym_name(f: &FunSym) -> std::borrow::Cow<'static, str> {
 /// generated separately by the narrowing-based [`destruction_rules_no_eq`]
 /// / [`destruction_rules_ac`].
 pub fn subterm_constructor_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     sig: &tamarin_term::maude_sig::MaudeSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     let mut out = construction_rules(&sig.user_defined_st_fun_syms());
     out.extend(private_constructor_rules(&sig.st_rules));
-    minimize_intruder_rules(maude, out)
+    minimize_intruder_rules(algebra, out)
 }
 
 /// `privateConstructorRules` — port of IntruderRules.hs.
@@ -420,30 +420,107 @@ fn private_constructor_rules(
 /// Every generator feeding this pass emits rules with one conclusion, which
 /// HS's `head co` in `equalSubsetRuleUpToRenaming` needs.
 fn minimize_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     rules: Vec<IntrRuleAC>,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     debug_assert!(rules.iter().all(|r| !r.conclusions.is_empty()));
-    let mut kept: Vec<bool> = vec![false; rules.len()];
+    let n = rules.len();
+    let rules = std::sync::Arc::new(rules);
+    let mut ahead = pair_tests_ahead(algebra, &rules)?;
+    let mut kept: Vec<bool> = vec![false; n];
     for (i, r) in rules.iter().enumerate() {
         let mut dropped = false;
         for (j, peer) in rules.iter().enumerate() {
-            if (j > i || (j < i && kept[j]))
-                && (equal_duplicate_rule_up_to_renaming(maude, r, peer)?
-                    || equal_subset_rule_up_to_renaming(maude, r, peer)?)
-            {
+            if !(j > i || (j < i && kept[j])) {
+                continue;
+            }
+            // A test answered ahead is the answer this call would compute.
+            let (duplicate_ahead, subset_ahead) = match ahead.as_mut() {
+                Some(ahead) => {
+                    let answers = &mut ahead[i * n + j];
+                    (answers.0.take(), answers.1.take())
+                }
+                None => (None, None),
+            };
+            if match duplicate_ahead {
+                Some(answer) => answer,
+                None => equal_duplicate_rule_up_to_renaming(algebra, r, peer)?,
+            } || match subset_ahead {
+                Some(answer) => answer,
+                None => equal_subset_rule_up_to_renaming(algebra, r, peer)?,
+            } {
                 dropped = true;
                 break;
             }
         }
         kept[i] = !dropped;
     }
+    let rules = std::sync::Arc::try_unwrap(rules).unwrap_or_else(|shared| (*shared).clone());
     Ok(rules
         .into_iter()
         .zip(kept)
         .filter(|(r, keep)| *keep && !is_double_premise_rule(r))
         .map(|(r, _)| r)
         .collect())
+}
+
+/// The answers of the pair tests of `minimize_intruder_rules`, computed in
+/// parallel before its walk, at `i * n + j` for the pair `(i, j)`: of
+/// [`equal_duplicate_rule_up_to_renaming`], and of
+/// [`equal_subset_rule_up_to_renaming`] unless the first answered true.
+/// `None` where nothing was computed ahead, or the computation failed.
+///
+/// Each answer is a function of the two rules and the session alone: the
+/// tests ask the backend for unifiers, which do not depend on what was asked
+/// before, and allocate no session variables. So an answer computed here is
+/// the one the walk would compute, and the walk takes it in place of the
+/// call. Which tests the walk makes, and in which order, does not change.
+/// A test that fails here runs again in the walk, where its error is
+/// reported as before: it runs as a job of its own
+/// ([`tamarin_utils::cancellation::CancellationScope::job`]), which holds any
+/// failure of the session that a backend call records, and the failure is
+/// dropped with the job.
+///
+/// Only on a backend that answers in this process, and with more than one
+/// worker: on the Maude backend the tests would take turns on its process.
+/// Tests the walk never makes are computed too (the peers after the one
+/// that drops a rule, and those of a dropped peer); that costs processor
+/// time, not time to the answer.
+#[allow(clippy::type_complexity)]
+fn pair_tests_ahead(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    rules: &std::sync::Arc<Vec<IntrRuleAC>>,
+) -> Result<Option<Vec<(Option<bool>, Option<bool>)>>, AlgebraError> {
+    use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope};
+    let n = rules.len();
+    if algebra.backend().uses_maude() || rayon::current_num_threads() < 2 || n < 2 {
+        return Ok(None);
+    }
+    let pairs: Vec<usize> = (0..n * n).filter(|k| k / n != k % n).collect();
+    let handle = algebra.clone();
+    let shared = rules.clone();
+    let answers = tamarin_utils::parallel::map_independent(pairs, move |k| {
+        let (r1, r2) = (&shared[k / n], &shared[k % n]);
+        let job = CancellationScope::job(cancellation::current());
+        let _guard = CancellationGuard::new(Some(job.token()));
+        let duplicate = equal_duplicate_rule_up_to_renaming(&handle, r1, r2).ok();
+        // The walk asks for the subset test only after a duplicate test
+        // that answered false.
+        let subset = (duplicate == Some(false))
+            .then(|| equal_subset_rule_up_to_renaming(&handle, r1, r2).ok())
+            .flatten();
+        // An answer computed after a failure the job holds may rest on a
+        // placeholder.
+        if job.token().failure().is_some() {
+            return (k, None, None);
+        }
+        (k, duplicate, subset)
+    })?;
+    let mut table = vec![(None, None); n * n];
+    for (k, duplicate, subset) in answers {
+        table[k] = (duplicate, subset);
+    }
+    Ok(Some(table))
 }
 
 /// `isDoublePremiseRule` (IntruderRules.hs).
@@ -774,9 +851,9 @@ pub fn is_private_function(t: &LNTerm) -> bool {
 /// (the built-in destructor names are skipped), narrowed and decomposed
 /// into concrete destructor rules.
 pub fn destruction_rules_ac(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::AcFctFunSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::{AcSym, Privacy};
     use tamarin_term::term::f_app_ac;
 
@@ -804,10 +881,10 @@ pub fn destruction_rules_ac(
             vec![concfact.clone()],
             vec![concfact],
         );
-        let variants = variants_intruder(maude, &base)?;
+        let variants = variants_intruder(algebra, &base)?;
         generated.extend(decompose_not_subterm(fun, &variants));
     }
-    minimize_intruder_rules(maude, generated)
+    minimize_intruder_rules(algebra, generated)
 }
 
 /// `decomposeNotSubterm` — port of
@@ -891,9 +968,9 @@ fn decompose_not_subterm(f: FunSym, rules: &[IntrRuleAC]) -> Vec<IntrRuleAC> {
 /// KU premises carry `x_0 .. x_{k-2}`, and the conclusion applies `f` to
 /// the REVERSED variable list `f(x_{k-1}, .., x_0)`.
 pub fn destruction_rules_no_eq(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     f_sig: &tamarin_term::function_symbols::NoEqFunSig,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::function_symbols::Privacy;
     use tamarin_term::term::f_app_no_eq;
 
@@ -926,12 +1003,12 @@ pub fn destruction_rules_no_eq(
             let concfact = kd_fact(f_app_no_eq(*f, vec![]));
             Rule::new(info, vec![], vec![concfact.clone()], vec![concfact])
         };
-        let variants = variants_intruder(maude, &base)?;
+        let variants = variants_intruder(algebra, &base)?;
         generated.extend(decompose_not_subterm(FunSym::NoEq(*f), &variants));
     }
-    minimize_intruder_rules(maude, generated)?
+    minimize_intruder_rules(algebra, generated)?
         .into_iter()
-        .map(|r| max_applications(maude, r))
+        .map(|r| max_applications(algebra, r))
         .collect()
 }
 
@@ -957,9 +1034,9 @@ pub fn destruction_rules_no_eq(
 /// not); only rules failing that pattern reach the built-in-suffix
 /// passthrough and the subterm=False error clause.
 fn max_applications(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     mut ir: IntrRuleAC,
-) -> Result<IntrRuleAC, MaudeError> {
+) -> Result<IntrRuleAC, AlgebraError> {
     use tamarin_term::lterm::contains_only_no_eq;
     use tamarin_term::positions::positions;
     use tamarin_term::rewriting::Equal;
@@ -985,7 +1062,7 @@ fn max_applications(
         if let (Some(t), Some(rhs)) = (kd_prem_t, kd_conc_rhs) {
             let budget: i64 = if contains_only_no_eq(rhs)
                 && contains_only_no_eq(t)
-                && maude.unifiable(&[Equal {
+                && algebra.unifiable(&[Equal {
                     lhs: rhs.clone(),
                     rhs: t.clone(),
                 }])? {
@@ -1069,12 +1146,12 @@ fn max_applications(
 /// Every HS caller passes `applyFilters = True`, so the filters always apply
 /// here.
 pub fn variants_intruder(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // HS hardcodes `minimizeVariants = id` for every call except the BP
     // `em` destructor (`variantsIntruder hnd id True diff ...`).
-    variants_intruder_with(maude, &|s| s, ru)
+    variants_intruder_with(algebra, &|s| s, ru)
 }
 
 /// Core of `variantsIntruder` parameterised by the `minimizeVariants`
@@ -1082,7 +1159,7 @@ pub fn variants_intruder(
 ///
 /// HS:
 /// ```haskell
-/// variantsIntruder :: MaudeHandle -> ([LNSubstVFresh] -> [LNSubstVFresh])
+/// variantsIntruder :: AlgebraSession -> ([LNSubstVFresh] -> [LNSubstVFresh])
 ///                  -> Bool -> Bool -> IntrRuleAC -> [IntrRuleAC]
 /// variantsIntruder hnd minimizeVariants applyFilters diff ru = go [] $ reverse $ do
 ///     let ruleTerms = concatMap factTerms (rPrems ++ rConcs ++ rActs)
@@ -1097,17 +1174,32 @@ pub fn variants_intruder(
 /// exactly; the BP `emap` destructor passes `nub . map canonize` via
 /// [`bp_variants_intruder`].
 fn variants_intruder_with(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-    minimize_variants: &dyn Fn(
-        Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
-    ) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    minimize_variants: &MinimizeVariants,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
-    use tamarin_term::function_symbols::AcSym;
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
+    let candidates = intruder_variant_candidates(algebra, minimize_variants, ru)?;
+    let produced = screen_intruder_variants(ru, candidates);
+    dedup_intruder_variants(algebra, produced)
+}
+
+/// HS `variantsIntruder`'s `minimizeVariants` hook.
+type MinimizeVariants = dyn Fn(
+    Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh>;
+
+/// One candidate rule per variant of `ru`'s terms, before
+/// [`screen_intruder_variants`]: the variant substitution applied to `ru`
+/// and every term normalized by `algebra`.
+fn intruder_variant_candidates(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    minimize_variants: &MinimizeVariants,
+    ru: &IntrRuleAC,
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     use tamarin_term::lterm::frees;
     use tamarin_term::subst::{apply_vterm, Subst};
     use tamarin_term::subst_vfresh::LNSubstVFresh;
-    use tamarin_term::term::{f_app_list, Term};
+    use tamarin_term::term::f_app_list;
 
     // `ruleTerms = concatMap factTerms (prems ++ concs ++ acts)`; HS leaves
     // out `nvs` here.
@@ -1124,11 +1216,17 @@ fn variants_intruder_with(
     let packed_frees = frees(&packed);
 
     // HS computes the variants purely, so a failed backend aborts.
-    let raw_substs = maude.variants(&packed)?;
+    let raw_substs = algebra.variants(&packed)?;
 
+    // `removeRenamings` is HS's reply conversion, which Maude's replies have
+    // had already; the in-process backends' families have not.
     let cleaned: Vec<LNSubstVFresh> = raw_substs
         .into_iter()
-        .map(|pairs| LNSubstVFresh::from_list(pairs).restrict(&packed_frees))
+        .map(|pairs| {
+            LNSubstVFresh::from_list(pairs)
+                .remove_renamings()
+                .restrict(&packed_frees)
+        })
         .collect();
 
     // `fsigma <- minimizeVariants $ computeVariants ...` — apply the
@@ -1144,7 +1242,7 @@ fn variants_intruder_with(
         .map_or(0, after_index);
 
     // Build one candidate variant rule per (minimized) variant subst.
-    let mut produced: Vec<IntrRuleAC> = Vec::new();
+    let mut candidates = Vec::with_capacity(minimized.len());
     for s_fresh in minimized {
         // `freshToFreeAvoiding ruleTerms` — convert VFresh → free Subst.
         let sigma: Subst<tamarin_term::lterm::Name, LVar> = {
@@ -1155,8 +1253,8 @@ fn variants_intruder_with(
         // Build the variant rule by applying sigma + normalising every term
         // (`normRule'`).
         let norm_t =
-            |t: LNTerm| -> Result<LNTerm, MaudeError> { maude.reduce(&apply_vterm(&sigma, t)) };
-        let map_facts = |fs: &[LNFact]| -> Result<Vec<LNFact>, MaudeError> {
+            |t: LNTerm| -> Result<LNTerm, AlgebraError> { algebra.reduce(&apply_vterm(&sigma, t)) };
+        let map_facts = |fs: &[LNFact]| -> Result<Vec<LNFact>, AlgebraError> {
             fs.iter()
                 .map(|f| {
                     // norm/subst rebuild — frees can change; recompute the bloom.
@@ -1178,14 +1276,29 @@ fn variants_intruder_with(
             .cloned()
             .map(norm_t)
             .collect::<Result<_, _>>()?;
-        let ruvariant: IntrRuleAC = Rule {
+        candidates.push(Rule {
             info: ru.info.clone(),
             premises: new_prems,
             conclusions: new_concs,
             actions: new_acts,
             new_vars: new_nvs,
-        };
+        });
+    }
+    Ok(candidates)
+}
 
+/// The guards of HS `variantsIntruder` on each candidate rule, which look at
+/// the candidate alone (no algebra).
+fn screen_intruder_variants(
+    ru: &IntrRuleAC,
+    candidates: impl IntoIterator<Item = IntrRuleAC>,
+) -> Vec<IntrRuleAC> {
+    use tamarin_term::function_symbols::AcSym;
+    use tamarin_term::lterm::frees;
+    use tamarin_term::term::Term;
+
+    let mut produced = Vec::new();
+    for ruvariant in candidates {
         // HS `guard`, at `applyFilters = True`: the conclusions have free
         // variables, the variant is not the rule itself, and
         // `rConcs \\ rPrems /= []`.
@@ -1238,7 +1351,15 @@ fn variants_intruder_with(
 
         produced.push(ruvariant);
     }
+    produced
+}
 
+/// HS `variantsIntruder`'s `go [] $ reverse $ ...`: drop each rule that is
+/// equal up to renaming to a peer.
+fn dedup_intruder_variants(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    mut produced: Vec<IntrRuleAC>,
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
     // `go [] $ reverse $ ...` — HS walks the reversed-produced list and
     // prepends each kept rule via `r:checked`.  At walk-step `p` the peer
     // set is `checked ++ unchecked` = {kept so far} ∪ {rev[p+1..]}; a
@@ -1256,7 +1377,7 @@ fn variants_intruder_with(
         // peers = {kept so far} ∪ {rev[p+1..]}
         let mut dup = false;
         for peer in kept_idx.iter().map(|&k| &rev[k]).chain(rev[p + 1..].iter()) {
-            if equal_rule_up_to_renaming(maude, r, peer)? {
+            if equal_rule_up_to_renaming(algebra, r, peer)? {
                 dup = true;
                 break;
             }
@@ -1321,8 +1442,23 @@ fn intr_mk_empty(_: LNFact) -> Vec<LNFact> {
 /// ([`crate::intruder_variants::mk_dh_intruder_variants`]); this generator
 /// serves the `variants` command, which regenerates that file.
 pub fn dh_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
+    let (constrs, [exp_destr, inv_destr]) = dh_intruder_rule_bases();
+    // `concatMap (variantsIntruder hnd id True diff) [exp-destr, inv-destr]`.
+    let mut destr_variants: Vec<IntrRuleAC> = Vec::new();
+    destr_variants.extend(variants_intruder(algebra, &exp_destr)?);
+    destr_variants.extend(variants_intruder(algebra, &inv_destr)?);
+
+    // `minimizeIntruderRules diff hnd $ constrs ++ destr_variants`.
+    let mut all = constrs;
+    all.extend(destr_variants);
+    minimize_intruder_rules(algebra, all)
+}
+
+/// The rules [`dh_intruder_rules`] starts from: its five constructor rules
+/// and the `_exp` and `_inv` destructor rules whose variants it lists.
+fn dh_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
     use tamarin_term::builtin::{dh_neutral, exp, inv, mult, one_const};
     use tamarin_term::function_symbols::{
         dh_neutral_sym, exp_sym, inv_sym, one_sym, AcSym, DH_NEUTRAL_SYM_STRING, EXP_SYM_STRING,
@@ -1429,7 +1565,6 @@ pub fn dh_intruder_rules(
         ),
     ];
 
-    // `concatMap (variantsIntruder hnd id True diff) [exp-destr, inv-destr]`.
     let exp_destr = exp_rule(
         intr_destr_info(EXP_SYM_STRING, vec![FunSym::NoEq(exp_sym())]),
         kd_fact,
@@ -1440,15 +1575,7 @@ pub fn dh_intruder_rules(
         kd_fact,
         intr_mk_empty,
     );
-
-    let mut destr_variants: Vec<IntrRuleAC> = Vec::new();
-    destr_variants.extend(variants_intruder(maude, &exp_destr)?);
-    destr_variants.extend(variants_intruder(maude, &inv_destr)?);
-
-    // `minimizeIntruderRules diff hnd $ constrs ++ destr_variants`.
-    let mut all = constrs;
-    all.extend(destr_variants);
-    minimize_intruder_rules(maude, all)
+    (constrs, [exp_destr, inv_destr])
 }
 
 /// HS `bpIntruderRules` (IntruderRules.hs): the `_pmult` and `_em`
@@ -1461,8 +1588,24 @@ pub fn dh_intruder_rules(
 /// `data/intruder_variants_bp.spthy`
 /// ([`crate::intruder_variants::mk_bp_intruder_variants`]).
 pub fn bp_intruder_rules(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
+    let (constrs, [pmult_destr, emap_destr]) = bp_intruder_rule_bases();
+    // pmult destructor variants — `variantsIntruder hnd id True diff`
+    // (like DH `exp`).
+    let mut all = constrs;
+    all.extend(variants_intruder(algebra, &pmult_destr)?);
+    // em destructor variants — `bpVariantsIntruder diff hnd`
+    // (canonicalised + KD→KU post-process).
+    all.extend(bp_variants_intruder(algebra, &emap_destr)?);
+
+    // `minimizeIntruderRules diff hnd $ ...`.
+    minimize_intruder_rules(algebra, all)
+}
+
+/// The rules [`bp_intruder_rules`] starts from: its two constructor rules
+/// and the `_pmult` and `_em` destructor rules whose variants it lists.
+fn bp_intruder_rule_bases() -> (Vec<IntrRuleAC>, [IntrRuleAC; 2]) {
     use tamarin_term::builtin::{emap, pmult};
     use tamarin_term::function_symbols::{pmult_sym, CSym, EMAP_SYM_STRING, PMULT_SYM_STRING};
 
@@ -1514,27 +1657,17 @@ pub fn bp_intruder_rules(
         ),
     ];
 
-    // pmult destructor variants — `variantsIntruder hnd id True diff`
-    // (like DH `exp`).
     let pmult_destr = pmult_rule(
         intr_destr_info(PMULT_SYM_STRING, vec![FunSym::NoEq(pmult_sym())]),
         kd_fact,
         intr_mk_empty,
     );
-    let mut all = constrs;
-    all.extend(variants_intruder(maude, &pmult_destr)?);
-
-    // em destructor variants — `bpVariantsIntruder diff hnd`
-    // (canonicalised + KD→KU post-process).
     let emap_destr = emap_rule(
         intr_destr_info(EMAP_SYM_STRING, vec![FunSym::C(CSym::EMap)]),
         kd_fact,
         intr_mk_empty,
     );
-    all.extend(bp_variants_intruder(maude, &emap_destr)?);
-
-    // `minimizeIntruderRules diff hnd $ ...`.
-    minimize_intruder_rules(maude, all)
+    (constrs, [pmult_destr, emap_destr])
 }
 
 /// `bpVariantsIntruder` — port of
@@ -1565,60 +1698,223 @@ pub fn bp_intruder_rules(
 /// `x, pmult(y,z) -> em(x,z)^y` / `pmult(y,z), x -> em(z,x)^y` variants a
 /// KU premise (the `x` becomes adversary-known).
 fn bp_variants_intruder(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     ru: &IntrRuleAC,
-) -> Result<Vec<IntrRuleAC>, MaudeError> {
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
+    let variants = variants_intruder_with(algebra, &bp_em_minimize_variants, ru)?;
+    Ok(variants.into_iter().map(bp_em_premise_to_ku).collect())
+}
+
+/// `bpVariantsIntruder`'s `minimizeVariants = nub . map canonize`.
+///   canonize subst = canonizeSubst . substFromListVFresh $
+///                       zip doms (sort rngs)
+/// where (doms, rngs) = unzip (substToListVFresh subst), i.e. the
+/// domain keys in `to_list` order zipped with the SORTED range terms.
+fn bp_em_minimize_variants(
+    substs: Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh> {
     use tamarin_term::subst_vfresh::LNSubstVFresh;
     use tamarin_term::subsumption::canonize_subst;
+    let mut out: Vec<LNSubstVFresh> = Vec::new();
+    for s in substs {
+        let mappings = s.to_list();
+        let doms: Vec<LVar> = mappings.iter().map(|(d, _)| *d).collect();
+        let mut rngs: Vec<LNTerm> = mappings.iter().map(|(_, t)| t.clone()).collect();
+        // `sort rngs` — `Ord LNTerm`.
+        rngs.sort();
+        let rezipped = LNSubstVFresh::from_list(doms.into_iter().zip(rngs).collect::<Vec<_>>());
+        let canon = canonize_subst(&rezipped);
+        // `nub` — keep first occurrence, drop later duplicates
+        // (structural `Eq` on the canonicalised subst).
+        if !out.iter().any(|existing| existing == &canon) {
+            out.push(canon);
+        }
+    }
+    out
+}
+
+/// `bpVariantsIntruder`'s KD→KU post-process (IntruderRules.hs): if the
+/// first premise is a KD-fact whose single arg is a bare Var, rewrite that
+/// premise's tag KD→KU (keeping the same args/annotations); else the
+/// symmetric case where the SECOND premise is the bare-Var KD-fact.
+fn bp_em_premise_to_ku(mut rv: IntrRuleAC) -> IntrRuleAC {
     use tamarin_term::term::Term;
     use tamarin_term::vterm::Lit;
-
-    // `minimizeVariants = nub . map canonize`.
-    //   canonize subst = canonizeSubst . substFromListVFresh $
-    //                       zip doms (sort rngs)
-    // where (doms, rngs) = unzip (substToListVFresh subst), i.e. the
-    // domain keys in `to_list` order zipped with the SORTED range terms.
-    let minimize_variants = |substs: Vec<LNSubstVFresh>| -> Vec<LNSubstVFresh> {
-        let mut out: Vec<LNSubstVFresh> = Vec::new();
-        for s in substs {
-            let mappings = s.to_list();
-            let doms: Vec<LVar> = mappings.iter().map(|(d, _)| *d).collect();
-            let mut rngs: Vec<LNTerm> = mappings.iter().map(|(_, t)| t.clone()).collect();
-            // `sort rngs` — `Ord LNTerm`.
-            rngs.sort();
-            let rezipped = LNSubstVFresh::from_list(doms.into_iter().zip(rngs).collect::<Vec<_>>());
-            let canon = canonize_subst(&rezipped);
-            // `nub` — keep first occurrence, drop later duplicates
-            // (structural `Eq` on the canonicalised subst).
-            if !out.iter().any(|existing| existing == &canon) {
-                out.push(canon);
-            }
-        }
-        out
-    };
-
-    let variants = variants_intruder_with(maude, &minimize_variants, ru)?;
-
-    // KD→KU post-process (IntruderRules.hs): if the first premise
-    // is a KD-fact whose single arg is a bare Var, rewrite that premise's
-    // tag KD→KU (keeping the same args/annotations); else the symmetric
-    // case where the SECOND premise is the bare-Var KD-fact.
     let is_bare_var_kd = |f: &LNFact| -> bool {
         f.tag == FactTag::Kd && f.arity() == 1 && matches!(f.terms()[0], Term::Lit(Lit::Var(_)))
     };
-    Ok(variants
-        .into_iter()
-        .map(|mut rv| {
-            if rv.premises.len() == 2 {
-                if is_bare_var_kd(&rv.premises[0]) {
-                    rv.premises[0].tag = FactTag::Ku;
-                } else if is_bare_var_kd(&rv.premises[1]) {
-                    rv.premises[1].tag = FactTag::Ku;
-                }
-            }
-            rv
+    if rv.premises.len() == 2 {
+        if is_bare_var_kd(&rv.premises[0]) {
+            rv.premises[0].tag = FactTag::Ku;
+        } else if is_bare_var_kd(&rv.premises[1]) {
+            rv.premises[1].tag = FactTag::Ku;
+        }
+    }
+    rv
+}
+
+// =============================================================================
+// The rules of the two generators before they compare rules with each other.
+// =============================================================================
+
+/// The rules [`dh_intruder_rules`] (`bp` false) or [`bp_intruder_rules`]
+/// (`bp` true) builds before its two passes that compare rules with each
+/// other (the deduplication of `variantsIntruder` and
+/// [`minimize_intruder_rules`]): the constructor rules, then for each
+/// destructor rule one rule per variant of its terms that `algebra` lists,
+/// normalized by `algebra` and kept by HS `variantsIntruder`'s guards.
+///
+/// The variants and normal forms are the only algebra in these rules, and
+/// both come from `algebra`. Proved-only checks the precomputed files against
+/// them (`intruder_variants::certify_intruder_variant_rules`).
+pub fn intruder_rule_candidates(
+    bp: bool,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<Vec<IntrRuleAC>, AlgebraError> {
+    let (mut all, destrs) = if bp {
+        bp_intruder_rule_bases()
+    } else {
+        dh_intruder_rule_bases()
+    };
+    for (index, destr) in destrs.iter().enumerate() {
+        // The em destructor (the second of the BP bases) goes through
+        // `bpVariantsIntruder`, the other three through `variantsIntruder`.
+        let em = bp && index == 1;
+        let minimize: &MinimizeVariants = if em { &bp_em_minimize_variants } else { &|s| s };
+        let candidates = intruder_variant_candidates(algebra, minimize, destr)?;
+        let screened = screen_intruder_variants(destr, candidates);
+        if em {
+            all.extend(screened.into_iter().map(bp_em_premise_to_ku));
+        } else {
+            all.extend(screened);
+        }
+    }
+    Ok(all)
+}
+
+/// The facts `general` are the facts `rule`, in order, up to an injective,
+/// sort-preserving renaming of the variables of `general`. Asks `algebra` for
+/// the matches of `general`'s terms onto `rule`'s and looks for one that is
+/// such a renaming. Fact tags, annotations and arities must agree.
+fn renames_onto(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    general: &[&LNFact],
+    rule: &[&LNFact],
+) -> Result<bool, AlgebraError> {
+    use tamarin_term::rewriting::Equal;
+    use tamarin_term::subst_vfresh::LNSubstVFresh;
+    if general.len() != rule.len()
+        || general.iter().zip(rule).any(|(g, r)| {
+            g.tag != r.tag || g.annotations != r.annotations || g.arity() != r.arity()
         })
-        .collect())
+    {
+        return Ok(false);
+    }
+    let subject: Vec<LNTerm> = rule
+        .iter()
+        .flat_map(|f| f.terms().iter().cloned())
+        .collect();
+    let pattern: Vec<LNTerm> = general
+        .iter()
+        .flat_map(|f| f.terms().iter().cloned())
+        .collect();
+    // Match variables are bound only on the pattern side: rename it apart.
+    let pattern = tamarin_term::lterm::rename_avoiding(pattern, &subject);
+    let pattern_vars = tamarin_term::lterm::frees(&pattern);
+    let eqs: Vec<Equal<LNTerm>> = subject
+        .into_iter()
+        .zip(pattern)
+        .map(|(lhs, rhs)| Equal { lhs, rhs })
+        .collect();
+    for matcher in algebra.match_eqs(&eqs)? {
+        let matcher = LNSubstVFresh::from_list(matcher).restrict(&pattern_vars);
+        if matcher.to_list().len() == pattern_vars.len() && matcher.is_renaming() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `a` and `b` are the same intruder rule up to a renaming of variables:
+/// the same info, and the same facts in the same order up to an injective,
+/// sort-preserving renaming of `a`'s variables (terms compared modulo the
+/// theory by `algebra`'s matcher).
+pub fn same_intruder_rule_up_to_renaming(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    a: &IntrRuleAC,
+    b: &IntrRuleAC,
+) -> Result<bool, AlgebraError> {
+    if a.info != b.info
+        || a.premises.len() != b.premises.len()
+        || a.conclusions.len() != b.conclusions.len()
+        || a.actions.len() != b.actions.len()
+        || a.new_vars != b.new_vars
+    {
+        return Ok(false);
+    }
+    let a_facts: Vec<&LNFact> = rule_facts(a).collect();
+    let b_facts: Vec<&LNFact> = rule_facts(b).collect();
+    renames_onto(algebra, &a_facts, &b_facts)
+}
+
+/// `general` makes `rule` redundant: up to an injective, sort-preserving
+/// renaming of `general`'s variables, the two have the same conclusions and
+/// the same actions, and every premise of `general` is a premise of `rule`.
+/// HS `minimizeIntruderRules` drops such a `rule`
+/// (`equalSubsetRuleUpToRenaming`). The intruder rules built from variants
+/// have no actions; comparing them anyway keeps a rule whose actions differ
+/// from being taken as redundant.
+pub fn intruder_rule_subsumes(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+    general: &IntrRuleAC,
+    rule: &IntrRuleAC,
+) -> Result<bool, AlgebraError> {
+    if general.conclusions.len() != rule.conclusions.len()
+        || general.actions.len() != rule.actions.len()
+        || general.premises.len() > rule.premises.len()
+    {
+        return Ok(false);
+    }
+    // Each premise of `general` against each choice of a premise of `rule`.
+    let k = general.premises.len();
+    let n = rule.premises.len();
+    let mut choice = vec![0usize; k];
+    loop {
+        let general_facts: Vec<&LNFact> = general
+            .conclusions
+            .iter()
+            .chain(general.actions.iter())
+            .chain(general.premises.iter())
+            .collect();
+        let rule_facts: Vec<&LNFact> = rule
+            .conclusions
+            .iter()
+            .chain(rule.actions.iter())
+            .chain(choice.iter().map(|&i| &rule.premises[i]))
+            .collect();
+        if renames_onto(algebra, &general_facts, &rule_facts)? {
+            return Ok(true);
+        }
+        // Next choice, as a k-digit number in base n.
+        let mut digit = 0;
+        loop {
+            if digit == k {
+                return Ok(false);
+            }
+            choice[digit] += 1;
+            if choice[digit] < n {
+                break;
+            }
+            choice[digit] = 0;
+            digit += 1;
+        }
+    }
+}
+
+/// Whether [`minimize_intruder_rules`] drops `r` on its own
+/// (`isDoublePremiseRule`).
+pub fn is_double_premise_intruder_rule(r: &IntrRuleAC) -> bool {
+    is_double_premise_rule(r)
 }
 
 #[cfg(test)]

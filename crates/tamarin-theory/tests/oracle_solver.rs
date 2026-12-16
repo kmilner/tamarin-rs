@@ -325,7 +325,7 @@ impl Drop for WatchdogGuard {
 /// Spawn a watchdog thread that kills `h`'s subprocess after `dur`, unless
 /// the returned guard is finished/dropped first.
 fn spawn_kill_watchdog(
-    h: tamarin_term::maude_proc::MaudeHandle,
+    h: tamarin_term::algebra_session::AlgebraSession,
     dur: std::time::Duration,
 ) -> WatchdogGuard {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -361,7 +361,7 @@ fn spawn_kill_watchdog(
 /// already restricts that case to the explicit `TAM_ALLOW_NO_MAUDE=1`
 /// opt-out.
 fn rule_free_context() -> Option<tamarin_theory::constraint::solver::context::ProofContext> {
-    let h = tamarin_term::maude_proc::MaudeHandle::start(
+    let h = tamarin_term::algebra_session::AlgebraSession::start(
         &require_maude_path()?,
         tamarin_term::maude_sig::pair_maude_sig(),
     )
@@ -719,7 +719,8 @@ fn verdict_match_suite_all_solved_against_tamarin() {
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", fixture, e));
         let theory = parse_theory(&src, &[]).expect("parse");
         let elab = tamarin_theory::elaborate::elaborate(&theory).expect("elaborate");
-        let h = tamarin_term::maude_proc::MaudeHandle::start(&mp, elab.signature.clone()).unwrap();
+        let h = tamarin_term::algebra_session::AlgebraSession::start(&mp, elab.signature.clone())
+            .unwrap();
         let root = prove_lemma(std::sync::Arc::new(elab), lemma, h, 2000)
             .unwrap_or_else(|e| panic!("prove_lemma({}/{}): {:?}", fixture, lemma, e));
         assert_eq!(
@@ -794,6 +795,7 @@ fn corpus_proof_skeleton_match_probe() {
     // can recurse deeper than rayon's default 2 MiB worker stack on
     // typing-class lemmas.
     let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(tamarin_test_support::corpus_workers())
         .stack_size(64 * 1024 * 1024)
         .build_global();
 
@@ -939,11 +941,13 @@ fn corpus_proof_skeleton_match_probe() {
         .par_iter()
         .map(|w| {
             let _deadline = ProofDeadlineGuard::set_ms(10_000);
-            let h =
-                match tamarin_term::maude_proc::MaudeHandle::start(&mp, w.elab.signature.clone()) {
-                    Ok(h) => h,
-                    Err(_) => return Outcome::Incomparable,
-                };
+            let h = match tamarin_term::algebra_session::AlgebraSession::start(
+                &mp,
+                w.elab.signature.clone(),
+            ) {
+                Ok(h) => h,
+                Err(_) => return Outcome::Incomparable,
+            };
             let watchdog = spawn_kill_watchdog(h.clone(), std::time::Duration::from_secs(20));
             // Catch panics — pre-existing overflow bugs in
             // reduction.rs::bounds_max+1 sites surface on some corpus

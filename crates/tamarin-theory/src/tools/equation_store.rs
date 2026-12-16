@@ -29,8 +29,8 @@ use tamarin_utils::fresh::{after_index, FastFreshState};
 
 use std::cmp::Ordering;
 
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::lterm::{sort_compare, HasFrees, LNTerm, LSort, LVar, Name};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
 use tamarin_term::subst::Subst;
 use tamarin_term::subst_vfresh::SubstVFresh;
 use tamarin_term::term::Term;
@@ -68,7 +68,76 @@ fn without_key(s: &LNSubstVFresh, v: &LVar) -> Vec<(LVar, LNTerm)> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EqDisj {
     pub split_id: SplitId,
-    pub substs: Vec<LNSubstVFresh>,
+    pub substs: DisjSubsts,
+}
+
+/// The substitutions of one disjunction, shared by the copies of a store
+/// until one of them changes them. Reading derefs to the `Vec`; writing
+/// through `DerefMut` first copies a shared one (`Arc::make_mut`), so a copy
+/// of a store costs a reference count per disjunction rather than a copy of
+/// every substitution, and a changed disjunction is copied only once.
+/// Equality, order and `Debug` are the `Vec`'s.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DisjSubsts(std::sync::Arc<Vec<LNSubstVFresh>>);
+
+impl DisjSubsts {
+    /// The substitutions, copied only if shared.
+    pub fn into_vec(self) -> Vec<LNSubstVFresh> {
+        std::sync::Arc::unwrap_or_clone(self.0)
+    }
+
+    /// Whether the substitutions are strictly ascending: sorted and without
+    /// repeats, as HS's `Set` keeps them.
+    pub fn is_set_ordered(&self) -> bool {
+        self.0.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+impl From<Vec<LNSubstVFresh>> for DisjSubsts {
+    fn from(substs: Vec<LNSubstVFresh>) -> Self {
+        DisjSubsts(std::sync::Arc::new(substs))
+    }
+}
+
+impl std::ops::Deref for DisjSubsts {
+    type Target = Vec<LNSubstVFresh>;
+    fn deref(&self) -> &Vec<LNSubstVFresh> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for DisjSubsts {
+    fn deref_mut(&mut self) -> &mut Vec<LNSubstVFresh> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a DisjSubsts {
+    type Item = &'a LNSubstVFresh;
+    type IntoIter = std::slice::Iter<'a, LNSubstVFresh>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut DisjSubsts {
+    type Item = &'a mut LNSubstVFresh;
+    type IntoIter = std::slice::IterMut<'a, LNSubstVFresh>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl std::fmt::Debug for DisjSubsts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq<Vec<LNSubstVFresh>> for DisjSubsts {
+    fn eq(&self, other: &Vec<LNSubstVFresh>) -> bool {
+        *self.0 == *other
+    }
 }
 
 /// One element of HS's `_eqsConj :: Conj (SplitId, S.Set LNSubstVFresh)`
@@ -94,14 +163,14 @@ impl HasFrees for EqDisj {
     }
 
     fn map_free_with(self, f: &mut dyn FnMut(LVar) -> LVar, monotone: bool) -> Self {
-        let mut substs = self.substs.map_free_with(f, monotone);
+        let mut substs = self.substs.into_vec().map_free_with(f, monotone);
         if !monotone {
             substs.sort();
             substs.dedup();
         }
         EqDisj {
             split_id: self.split_id,
-            substs,
+            substs: substs.into(),
         }
     }
 }
@@ -175,7 +244,7 @@ impl EquationStore {
     pub fn false_conj() -> Vec<EqDisj> {
         vec![EqDisj {
             split_id: SplitId(-1),
-            substs: Vec::new(),
+            substs: DisjSubsts::default(),
         }]
     }
 
@@ -187,12 +256,15 @@ impl EquationStore {
 
     /// Add a new disjunction to the front of the conjunction. Returns
     /// the resulting store and the new split id.
-    pub fn add_disj(&mut self, substs: Vec<LNSubstVFresh>) -> SplitId {
+    pub fn add_disj(&mut self, substs: impl Into<DisjSubsts>) -> SplitId {
         let id = self.next_split;
-        // HS stores the disjunction as a `Set`: sort and deduplicate.
-        let mut substs = substs;
-        substs.sort();
-        substs.dedup();
+        // HS stores the disjunction as a `Set`: sort and deduplicate (a
+        // no-op on a strictly ascending one, which stays shared).
+        let mut substs = substs.into();
+        if !substs.is_set_ordered() {
+            substs.sort();
+            substs.dedup();
+        }
         self.conj.insert(
             0,
             EqDisj {
@@ -236,20 +308,20 @@ impl EquationStore {
     /// where the two premise variables are interchangeable.
     pub fn remove_permutations(
         mut self,
-        maude: &tamarin_term::maude_proc::MaudeHandle,
+        algebra: &tamarin_term::algebra_session::AlgebraSession,
         split_id: SplitId,
         v1: &LVar,
         v2: &LVar,
     ) -> Result<Self, AddEqsError> {
         // `filter (not . isPerm s)`, propagating a Maude failure.
         fn drop_perms_of(
-            maude: &tamarin_term::maude_proc::MaudeHandle,
+            algebra: &tamarin_term::algebra_session::AlgebraSession,
             lhs: &PermLhs<'_>,
-            substs: Vec<LNSubstVFresh>,
-        ) -> Result<Vec<LNSubstVFresh>, AddEqsError> {
-            let mut out = Vec::with_capacity(substs.len());
-            for x in substs {
-                if !is_perm_subst(maude, lhs, &x)? {
+            candidates: Vec<PermCandidate>,
+        ) -> Result<Vec<PermCandidate>, AddEqsError> {
+            let mut out = Vec::with_capacity(candidates.len());
+            for x in candidates {
+                if !is_perm_subst(algebra, lhs, &x)? {
                     out.push(x);
                 }
             }
@@ -258,24 +330,40 @@ impl EquationStore {
         for disj in self.conj.iter_mut().filter(|d| d.split_id == split_id) {
             // HS walks `S.toList substs` (sorted) and rebuilds via
             // `S.fromList`; mirror with an explicit sort on both ends.
-            let mut rest: Vec<LNSubstVFresh> = std::mem::take(&mut disj.substs);
-            rest.sort();
-            rest.dedup();
+            let mut substs: Vec<LNSubstVFresh> = std::mem::take(&mut disj.substs).into_vec();
+            substs.sort();
+            substs.dedup();
+            // The result is a function of `v1`, `v2`, the sorted substitutions
+            // and the session's theory, so the session memo answers a repeat.
+            let key = (*v1, *v2, substs);
+            if let Some(kept) = algebra.remembered_permutations(&key) {
+                // A repeat reports the backend failure each query reports.
+                algebra
+                    .check_backend_status()
+                    .map_err(remove_permutations_error)?;
+                disj.substs = kept.into();
+                continue;
+            }
+            // Everything `isPerm` derives from one substitution alone is
+            // computed once per substitution, not once per pair.
+            let mut rest: std::collections::VecDeque<PermCandidate> =
+                key.2.iter().cloned().map(PermCandidate::new).collect();
             // `removePerm r (s:rest) = removePerm (s : filter (not . isPerm s) r)
             //                                     (filter (not . isPerm s) rest)`
-            let mut kept: Vec<LNSubstVFresh> = Vec::new();
-            while !rest.is_empty() {
-                let s = rest.remove(0);
+            let mut kept: Vec<PermCandidate> = Vec::new();
+            while let Some(s) = rest.pop_front() {
                 // Everything `isPerm s` derives from `s` alone is shared by
                 // both passes and by every candidate they test.
                 let lhs = PermLhs::new(v1, v2, &s);
-                kept = drop_perms_of(maude, &lhs, kept)?;
-                rest = drop_perms_of(maude, &lhs, rest)?;
+                kept = drop_perms_of(algebra, &lhs, kept)?;
+                rest = drop_perms_of(algebra, &lhs, rest.into())?.into();
                 kept.push(s);
             }
+            let mut kept: Vec<LNSubstVFresh> = kept.into_iter().map(|c| c.subst).collect();
             kept.sort();
             kept.dedup();
-            disj.substs = kept;
+            algebra.remember_permutations(key, kept.clone());
+            disj.substs = kept.into();
         }
         Ok(self)
     }
@@ -304,7 +392,7 @@ impl EquationStore {
     /// when the unifier is not unique.
     pub fn add_eqs(
         &mut self,
-        maude: &tamarin_term::maude_proc::MaudeHandle,
+        algebra: &tamarin_term::algebra_session::AlgebraSession,
         eqs: &[tamarin_term::rewriting::Equal<LNTerm>],
     ) -> Result<Option<SplitId>, AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -317,15 +405,53 @@ impl EquationStore {
             })
             .collect();
         // `unifyLNTermFactored` (Unification.hs): the free part comes from
-        // the local unifier, and only the AC residuals go to Maude.
-        let Some((subst, residuals)) = tamarin_term::unification::unify_lnterm_factored(eqs) else {
+        // the local unifier, and only the AC residuals go to the backend.
+        //
+        // On proved-only the free unifier only proposes that split: the
+        // handle answers the whole request and keeps the split where it
+        // stands for its answer (`certified_unify_split`), and answers the
+        // residuals itself.
+        //
+        // The free unifier's verdicts are trusted Rust on Maude and native;
+        // the session's tally counts them beside the backend's own answers.
+        use tamarin_term::algebra_provenance::SolverAnswer;
+        let settle = algebra.backend().may_settle_unification_in_rust();
+        let (split, residual_unifiers) = if !settle {
+            algebra.record_solver(SolverAnswer::UnifySentOn);
+            match algebra.certified_unify_split(&eqs)? {
+                Some(split) => (Some((split.free, split.residual)), Some(split.unifiers)),
+                None => (None, None),
+            }
+        } else if tamarin_term::algebra_session::has_kind_sum(&algebra.maude_sig(), &eqs) {
+            // An open natural sum the free unifier cannot sort goes to the
+            // backend whole, as the backend's own factoring sends it.
+            (Some((tamarin_term::subst::Subst::empty(), eqs)), None)
+        } else {
+            (tamarin_term::unification::unify_lnterm_factored(eqs), None)
+        };
+        let Some((subst, residuals)) = split else {
+            // The free part has no unifier (on proved-only: the handle found
+            // none).
+            if settle {
+                algebra.record_solver(SolverAnswer::UnifyContradiction);
+            }
             self.conj = Self::false_conj();
             return Ok(None);
         };
+        if settle {
+            algebra.record_solver(if residuals.is_empty() {
+                SolverAnswer::UnifyFree
+            } else {
+                SolverAnswer::UnifySentOn
+            });
+        }
         let unifiers = if residuals.is_empty() {
             vec![Vec::new()]
         } else {
-            maude.unify(&residuals).map_err(AddEqsError::from)?
+            match residual_unifiers {
+                Some(unifiers) => unifiers,
+                None => algebra.unify(&residuals).map_err(AddEqsError::from)?,
+            }
         };
         match unifiers.as_slice() {
             [] => {
@@ -333,12 +459,13 @@ impl EquationStore {
                 Ok(None)
             }
             [u] if u.is_empty() => {
-                self.apply_eq_store(maude, &subst)?;
+                self.apply_eq_store(algebra, &subst)?;
                 Ok(None)
             }
             _ => {
-                self.apply_eq_store(maude, &subst)?;
-                let substs = unifiers.into_iter().map(LNSubstVFresh::from_list).collect();
+                self.apply_eq_store(algebra, &subst)?;
+                let substs: Vec<LNSubstVFresh> =
+                    unifiers.into_iter().map(LNSubstVFresh::from_list).collect();
                 Ok(Some(self.add_disj(substs)))
             }
         }
@@ -347,15 +474,20 @@ impl EquationStore {
 
 #[derive(Debug, Clone)]
 pub enum AddEqsError {
+    /// A failure of the Maude backend, or of a request to it.
     Maude(String),
+    /// A failure of an in-process algebra backend (native or proved-only),
+    /// whose message names the backend.
+    InProcess(String),
     /// A cancelled Maude call stays a cancellation.
     Cancelled,
 }
 
-impl From<MaudeError> for AddEqsError {
-    fn from(error: MaudeError) -> Self {
+impl From<AlgebraError> for AddEqsError {
+    fn from(error: AlgebraError) -> Self {
         match error {
-            MaudeError::Cancelled => AddEqsError::Cancelled,
+            AlgebraError::Cancelled => AddEqsError::Cancelled,
+            error if error.in_process() => AddEqsError::InProcess(error.to_string()),
             error => AddEqsError::Maude(error.to_string()),
         }
     }
@@ -365,6 +497,7 @@ impl std::fmt::Display for AddEqsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AddEqsError::Maude(s) => write!(f, "Maude error: {}", s),
+            AddEqsError::InProcess(s) => f.write_str(s),
             AddEqsError::Cancelled => f.write_str("request cancelled"),
         }
     }
@@ -420,13 +553,75 @@ impl EquationStore {
 /// drops it).
 type DisjStep = Option<(LNSubst, Option<Vec<LNSubstVFresh>>)>;
 
+/// [`EquationStore::simp_minimize`] over a conjunction of disjunctions alone:
+/// it reads and rewrites nothing else of the store, so `simp` can run it
+/// while it lends the free substitution to `is_contr`.
+fn minimize_disjs<E, F: Fn(&LNSubstVFresh) -> Result<bool, E>>(
+    conj: &mut [EqDisj],
+    is_contr: F,
+) -> Result<bool, E> {
+    let mut changed = false;
+    let empty = LNSubstVFresh::empty();
+    for d in conj.iter_mut() {
+        // Fast path: a strictly ascending disjunction (as `simp` keeps
+        // them) has no duplicate; leave it alone unless it holds the
+        // empty or a contradictory substitution.
+        let sorted = d.substs.windows(2).all(|w| w[0] < w[1]);
+        let mut needs_special = false;
+        for s in &d.substs {
+            if s == &empty || is_contr(s)? {
+                needs_special = true;
+                break;
+            }
+        }
+        if sorted && !needs_special {
+            continue;
+        }
+        // Dedup while preserving first occurrences, by reference: nothing
+        // is cloned unless the disj changes.
+        let mut seen: Vec<&LNSubstVFresh> = if sorted {
+            d.substs.iter().collect()
+        } else {
+            let mut distinct: BTreeSet<&LNSubstVFresh> = BTreeSet::new();
+            // `insert` returns `false` if the element was already present.
+            d.substs.iter().filter(|s| distinct.insert(*s)).collect()
+        };
+        // `minimize`: the empty substitution subsumes the rest;
+        // otherwise drop the contradictory ones.
+        if needs_special {
+            if seen.iter().any(|s| **s == empty) {
+                seen = vec![&empty];
+            } else {
+                let mut kept = Vec::with_capacity(seen.len());
+                for s in seen {
+                    if !is_contr(s)? {
+                        kept.push(s);
+                    }
+                }
+                seen = kept;
+            }
+        }
+        // `seen` keeps the order of `d.substs` (and `[empty]` has length
+        // 1 only if `d.substs` was already `[empty]`), so an unchanged
+        // length means an unchanged disj.
+        if seen.len() != d.substs.len() {
+            d.substs = seen.into_iter().cloned().collect::<Vec<_>>().into();
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 impl EquationStore {
     /// Restore HS's `Set` invariant on every disjunction: sorted, no
     /// duplicates.
     pub fn sort_disj_substs(&mut self) {
         for d in self.conj.iter_mut() {
-            d.substs.sort();
-            d.substs.dedup();
+            // A strictly ascending disjunction is left alone (and unshared).
+            if !d.substs.is_set_ordered() {
+                d.substs.sort();
+                d.substs.dedup();
+            }
         }
     }
 
@@ -452,6 +647,14 @@ impl EquationStore {
     pub fn simp_remove_renamings(&mut self) -> bool {
         let mut changed = false;
         for d in self.conj.iter_mut() {
+            // A disjunction without a renaming is left alone (and unshared).
+            if !d
+                .substs
+                .iter()
+                .any(|s| s.dom().any(|v| s.is_renamed_var(v)))
+            {
+                continue;
+            }
             for s in d.substs.iter_mut() {
                 // `remove_renamings` drops exactly the entries `v` for which
                 // `is_renamed_var(v)` holds, so the domain count changes iff at
@@ -474,64 +677,15 @@ impl EquationStore {
         &mut self,
         is_contr: F,
     ) -> Result<bool, E> {
-        let mut changed = false;
-        let empty = LNSubstVFresh::empty();
-        for d in self.conj.iter_mut() {
-            // Fast path: a strictly ascending disjunction (as `simp` keeps
-            // them) has no duplicate; leave it alone unless it holds the
-            // empty or a contradictory substitution.
-            let sorted = d.substs.windows(2).all(|w| w[0] < w[1]);
-            let mut needs_special = false;
-            for s in &d.substs {
-                if s == &empty || is_contr(s)? {
-                    needs_special = true;
-                    break;
-                }
-            }
-            if sorted && !needs_special {
-                continue;
-            }
-            // Dedup while preserving first occurrences, by reference: nothing
-            // is cloned unless the disj changes.
-            let mut seen: Vec<&LNSubstVFresh> = if sorted {
-                d.substs.iter().collect()
-            } else {
-                let mut distinct: BTreeSet<&LNSubstVFresh> = BTreeSet::new();
-                // `insert` returns `false` if the element was already present.
-                d.substs.iter().filter(|s| distinct.insert(*s)).collect()
-            };
-            // `minimize`: the empty substitution subsumes the rest;
-            // otherwise drop the contradictory ones.
-            if needs_special {
-                if seen.iter().any(|s| **s == empty) {
-                    seen = vec![&empty];
-                } else {
-                    let mut kept = Vec::with_capacity(seen.len());
-                    for s in seen {
-                        if !is_contr(s)? {
-                            kept.push(s);
-                        }
-                    }
-                    seen = kept;
-                }
-            }
-            // `seen` keeps the order of `d.substs` (and `[empty]` has length
-            // 1 only if `d.substs` was already `[empty]`), so an unchanged
-            // length means an unchanged disj.
-            if seen.len() != d.substs.len() {
-                d.substs = seen.into_iter().cloned().collect();
-                changed = true;
-            }
-        }
-        Ok(changed)
+        minimize_disjs(&mut self.conj, is_contr)
     }
 
     /// `simp` (EquationStore.hs): run the `simp1` passes to a fixpoint.
     /// `is_contr` is `simpMinimize`'s contradiction predicate, given the free
     /// substitution as it stood at the start of the round.
-    pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
+    pub fn simp<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
         mut self,
-        maude: &MaudeHandle,
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
     ) -> Result<Self, AddEqsError> {
@@ -550,11 +704,10 @@ impl EquationStore {
                 return Ok(self);
             }
             let mut changed = false;
-            let subst_snapshot = self.subst.clone();
-            if self
-                .simp_minimize(|s| is_contr(&subst_snapshot, s))
-                .map_err(AddEqsError::from)?
-            {
+            // The pass rewrites only the disjunctions, so the free
+            // substitution it hands `is_contr` is the round's starting one.
+            let subst = &self.subst;
+            if minimize_disjs(&mut self.conj, |s| is_contr(subst, s)).map_err(AddEqsError::from)? {
                 changed = true;
                 self.sort_disj_substs();
             }
@@ -564,7 +717,7 @@ impl EquationStore {
             }
             changed |= self.simp_empty_disj();
             for pass in passes {
-                if self.foreach_disj(maude, fresh, pass)? {
+                if self.foreach_disj(algebra, fresh, pass)? {
                     changed = true;
                     self.sort_disj_substs();
                 }
@@ -580,7 +733,7 @@ impl EquationStore {
     /// factor to the store.
     fn foreach_disj(
         &mut self,
-        maude: &MaudeHandle,
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         pass: fn(&mut FastFreshState, &LNSubst, &[LNSubstVFresh]) -> DisjStep,
     ) -> Result<bool, AddEqsError> {
@@ -590,12 +743,12 @@ impl EquationStore {
                 continue;
             };
             match replacement {
-                Some(substs) => self.conj[idx].substs = substs,
+                Some(substs) => self.conj[idx].substs = substs.into(),
                 None => {
                     self.conj.remove(idx);
                 }
             }
-            self.apply_eq_store(maude, &factor)?;
+            self.apply_eq_store(algebra, &factor)?;
             return Ok(true);
         }
         Ok(false)
@@ -604,18 +757,18 @@ impl EquationStore {
     /// `simpDisjunction` (EquationStore.hs): simplify a lone disjunction,
     /// returning the factored free substitution and the residual
     /// disjunction (`None` when it simplified away).
-    pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, MaudeError>>(
-        maude: &MaudeHandle,
+    pub fn simp_disjunction<F: Fn(&LNSubst, &LNSubstVFresh) -> Result<bool, AlgebraError>>(
+        algebra: &AlgebraSession,
         fresh: &mut FastFreshState,
         is_contr: F,
         substs: Vec<LNSubstVFresh>,
     ) -> Result<(LNSubst, Option<Vec<LNSubstVFresh>>), AddEqsError> {
         let mut store = EquationStore::empty();
         store.add_disj(substs);
-        let store = store.simp(maude, fresh, is_contr)?;
+        let store = store.simp(algebra, fresh, is_contr)?;
         let EquationStore { subst, conj, .. } = store;
         Ok(match <[EqDisj; 1]>::try_from(conj) {
-            Ok([d]) => (subst, Some(d.substs)),
+            Ok([d]) => (subst, Some(d.substs.into_vec())),
             Err(conj) if conj.is_empty() => (subst, None),
             Err(conj) => panic!(
                 "simplifyDisjunction: imposible, unexpected conjunction `{:?}'",
@@ -631,7 +784,7 @@ impl EquationStore {
     /// Haskell does.
     pub fn apply_eq_store(
         &mut self,
-        maude: &MaudeHandle,
+        algebra: &AlgebraSession,
         asubst: &LNSubst,
     ) -> Result<(), AddEqsError> {
         use tamarin_term::rewriting::Equal;
@@ -641,17 +794,23 @@ impl EquationStore {
                 "applyEqStore: dom and vrange not disjoint".into(),
             ));
         }
-        let new_subst = asubst.compose(&self.subst);
+        // `asubst.compose(&self.subst)`, composed in place. Only re-unifying
+        // a nonempty disjunct below can fail; when there is one, compose into
+        // a copy so that a failure leaves the store as it was.
+        let fallible = self
+            .conj
+            .iter()
+            .any(|d| d.substs.iter().any(|s| !s.is_empty()));
+        let mut new_subst = if fallible {
+            self.subst.clone()
+        } else {
+            std::mem::take(&mut self.subst)
+        };
+        new_subst.compose_into(asubst);
         // `varsRange newsubst`, the shared half of every `restrictVFresh` and
-        // avoidance set below.
-        let mut range_vars: tamarin_utils::FastSet<LVar> = Default::default();
-        let mut range_max: u64 = 0;
-        for t in new_subst.range() {
-            t.for_each_free(&mut |v| {
-                range_max = range_max.max(v.idx);
-                range_vars.insert(*v);
-            });
-        }
+        // avoidance set below, with its largest index. Only a nonempty
+        // disjunct reads them, so they are computed for the first one.
+        let mut range: Option<(tamarin_utils::FastSet<LVar>, u64)> = None;
         let mut new_conj: Vec<EqDisj> = Vec::with_capacity(self.conj.len());
         for d in &self.conj {
             let mut new_substs: Vec<LNSubstVFresh> = Vec::new();
@@ -660,29 +819,65 @@ impl EquationStore {
                     new_substs.push(s.clone());
                     continue;
                 }
-                let dom: tamarin_utils::FastSet<LVar> = s.dom().copied().collect();
+                let (range_vars, range_max) = &*range.get_or_insert_with(|| {
+                    let mut range_vars: tamarin_utils::FastSet<LVar> = Default::default();
+                    let mut range_max: u64 = 0;
+                    for t in new_subst.range() {
+                        t.for_each_free(&mut |v| {
+                            range_max = range_max.max(v.idx);
+                            range_vars.insert(*v);
+                        });
+                    }
+                    (range_vars, range_max)
+                });
                 // `renameAvoiding (map snd slist) (domVFresh s ++ varsRange
                 // newsubst)`: one uniform shift of the whole range list.
-                let avoid_max = dom.iter().map(|v| v.idx).fold(range_max, u64::max);
-                let mut fresh =
-                    tamarin_utils::fresh::FastFreshState::seeded(after_index(avoid_max));
-                let ran =
-                    tamarin_term::lterm::rename(s.range().cloned().collect::<Vec<_>>(), &mut fresh);
-                let eqs: Vec<Equal<LNTerm>> = s
+                let avoid_max = s.dom().map(|v| v.idx).fold(*range_max, u64::max);
+                let start = after_index(avoid_max);
+                let lhs: Vec<LNTerm> = s
                     .dom()
-                    .zip(ran)
-                    .map(|(lv, t)| Equal {
-                        lhs: apply_vterm(&new_subst, var_term(*lv)),
-                        rhs: t,
-                    })
+                    .map(|lv| apply_vterm(&new_subst, var_term(*lv)))
                     .collect();
-                let unifiers = maude.unify(&eqs).map_err(AddEqsError::from)?;
-                // `restrictVFresh (varsRange newsubst ++ domVFresh s)`. The
-                // range terms are kept as Maude returns them, unnormalised.
+                let build = || -> Vec<Equal<LNTerm>> {
+                    let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(start);
+                    let ran = tamarin_term::lterm::rename(
+                        s.range().cloned().collect::<Vec<_>>(),
+                        &mut fresh,
+                    );
+                    lhs.iter()
+                        .cloned()
+                        .zip(ran)
+                        .map(|(lhs, rhs)| Equal { lhs, rhs })
+                        .collect()
+                };
+                // `rename` moves every variable index of the range by the one
+                // shift that takes the least of them to `start`, so the
+                // session can look the request up without it being built.
+                let rhs: Vec<&LNTerm> = s.range().collect();
+                let mut bounds: Option<(u64, u64)> = None;
+                for t in &rhs {
+                    t.for_each_free(&mut |v| {
+                        bounds = Some(
+                            bounds
+                                .map_or((v.idx, v.idx), |(lo, hi)| (lo.min(v.idx), hi.max(v.idx))),
+                        );
+                    });
+                }
+                let unifiers = match bounds {
+                    None => algebra.unify_shifted(&lhs, &rhs, 0, build),
+                    Some((min, max)) if start.checked_add(max - min).is_some() => algebra
+                        .unify_shifted(&lhs, &rhs, i128::from(start) - i128::from(min), build),
+                    // A shift beyond the index range: `rename` reports it.
+                    Some(_) => algebra.unify(&build()),
+                }
+                .map_err(AddEqsError::from)?;
+                // `restrictVFresh (varsRange newsubst ++ domVFresh s)`, with
+                // `domVFresh s` looked up in `s` itself. The range terms are
+                // kept as Maude returns them, unnormalised.
                 new_substs.extend(unifiers.into_iter().map(|u| {
                     LNSubstVFresh::from_list(
                         u.into_iter()
-                            .filter(|(v, _)| range_vars.contains(v) || dom.contains(v)),
+                            .filter(|(v, _)| range_vars.contains(v) || s.image_of(v).is_some()),
                     )
                 }));
             }
@@ -692,7 +887,7 @@ impl EquationStore {
             new_substs.dedup();
             new_conj.push(EqDisj {
                 split_id: d.split_id,
-                substs: new_substs,
+                substs: new_substs.into(),
             });
         }
         self.conj = new_conj;
@@ -894,17 +1089,39 @@ fn simp_abstract_name(
     Some((LNSubst::from_list(vec![(*v, n.clone())]), Some(substs)))
 }
 
+/// A substitution of the disjunction `removePermutations` filters, with
+/// what `isPerm` derives from it alone.
+struct PermCandidate {
+    subst: LNSubstVFresh,
+    /// The images of `subst` in domain order under its own `substFixing`,
+    /// which is `subst''` in `equalUpToRenaming` whichever side `subst` is on.
+    fixed: Vec<LNTerm>,
+}
+
+impl PermCandidate {
+    fn new(subst: LNSubstVFresh) -> Self {
+        use tamarin_term::subst::apply_vterm;
+        let fixing = subst_fixing(subst.range());
+        let fixed = subst
+            .range()
+            .map(|t| apply_vterm(&fixing, t.clone()))
+            .collect();
+        PermCandidate { subst, fixed }
+    }
+}
+
 /// `isPerm` (inside `removePermutations`, EquationStore.hs): `s2` is a
 /// permutation of `s1` — either literally with the images of `v1`/`v2`
 /// swapped and every other binding shared, or equal up to a renaming of
 /// msg variables (with and without the swap).  Everything that depends on
 /// `s1` alone comes from `lhs`.
 fn is_perm_subst(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     lhs: &PermLhs<'_>,
-    s2: &LNSubstVFresh,
+    candidate: &PermCandidate,
 ) -> Result<bool, AddEqsError> {
     let (v1, v2, s1) = (lhs.v1, lhs.v2, lhs.s1);
+    let s2 = &candidate.subst;
     if s1.len() != s2.len() {
         return Ok(false);
     }
@@ -939,11 +1156,116 @@ fn is_perm_subst(
             }
         }
     }
-    let renamed2 = lhs.rename_images(s2);
+    // A joint problem that `may_match` shows to have no matcher is settled
+    // without the matcher, on the backends that allow a Rust shortcut to
+    // settle a match. Renaming the patterns maps variables to variables, and
+    // `may_match` never reads which variable a pattern holds, so the
+    // unrenamed images give its answer for the renamed ones.
+    let shortcut = algebra.backend().may_settle_matches_in_rust();
+    let permuted_possible = !shortcut || may_match_all(&lhs.subst1_permuted, &candidate.fixed);
+    let fixed_possible = !shortcut || may_match_all(&lhs.subst1_fixed, &candidate.fixed);
+    if !permuted_possible && !fixed_possible {
+        return Ok(false);
+    }
+    let renamed2 = lhs.rename_images(candidate);
     Ok(
-        equal_subst_up_to_renaming(maude, &lhs.subst1_permuted, &renamed2)?
-            || equal_subst_up_to_renaming(maude, &lhs.subst1_fixed, &renamed2)?,
+        (permuted_possible
+            && equal_subst_up_to_renaming(algebra, &lhs.subst1_permuted, &renamed2)?)
+            || (fixed_possible
+                && equal_subst_up_to_renaming(algebra, &lhs.subst1_fixed, &renamed2)?),
     )
+}
+
+/// Whether `patterns` could match the images of `subjects` position by
+/// position, by [`may_match`].
+fn may_match_all(subjects: &[(LVar, LNTerm)], patterns: &[LNTerm]) -> bool {
+    subjects
+        .iter()
+        .zip(patterns)
+        .all(|((_, subject), pattern)| may_match(pattern, subject))
+}
+
+/// A necessary condition for a substitution `σ` of the pattern's variables
+/// with `σ(pattern) = subject` modulo the module's axioms: `false` means no
+/// such matcher exists. It never reads which variable a pattern holds.
+///
+/// This is a trusted Rust shortcut, not proved code, used only on the
+/// Maude and native backends (`AlgebraBackend::may_settle_matches_in_rust`);
+/// proved-only asks the matcher for every pair. It relies on the module's
+/// only axioms being associativity with commutativity and commutativity
+/// (`[comm assoc]` and `[comm]`, no identity, as `maude_print` declares
+/// them). `may_match_rejects_only_pairs_the_matcher_rejects` checks every
+/// rejection against the matcher of each backend on random xor, `em`,
+/// `pmult` and `pair` terms, and `remove_permutations_matches_the_pairwise_reference`
+/// checks the filtered procedure against the unfiltered one.
+///
+/// Exactness: the axioms keep the head symbol of an application, the arity
+/// of a free one and every constant, so a constant matches only itself and
+/// a free application only one with the same head whose arguments match
+/// (either way round for a commutative one). Two applications of an AC
+/// symbol `f` are equal exactly when their flattened argument multisets
+/// are, element by element; `σ` keeps the non-`f` head of each argument of
+/// the pattern that is not a variable, so that argument equals one argument
+/// of the subject, and each variable covers at least one.
+fn may_match(pattern: &LNTerm, subject: &LNTerm) -> bool {
+    use tamarin_term::function_symbols::FunSym;
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    let is_var = |t: &LNTerm| matches!(t, Term::Lit(Lit::Var(_)));
+    match pattern {
+        Term::Lit(Lit::Var(_)) => true,
+        Term::Lit(Lit::Con(_)) => pattern == subject,
+        Term::App(f, ps) => {
+            let Term::App(g, ts) = subject else {
+                return false;
+            };
+            if f != g {
+                return false;
+            }
+            match f {
+                FunSym::Ac(_) => {
+                    let mut flat_ps = Vec::new();
+                    let mut flat_ts = Vec::new();
+                    flatten_ac(f, ps, &mut flat_ps);
+                    flatten_ac(f, ts, &mut flat_ts);
+                    let enough = if flat_ps.iter().any(|p| is_var(p)) {
+                        flat_ts.len() >= flat_ps.len()
+                    } else {
+                        flat_ts.len() == flat_ps.len()
+                    };
+                    enough
+                        && flat_ps
+                            .iter()
+                            .all(|p| is_var(p) || flat_ts.iter().any(|t| may_match(p, t)))
+                }
+                FunSym::C(_) => match (&ps[..], &ts[..]) {
+                    ([p0, p1], [t0, t1]) => {
+                        (may_match(p0, t0) && may_match(p1, t1))
+                            || (may_match(p0, t1) && may_match(p1, t0))
+                    }
+                    // Not a binary application: no verdict.
+                    _ => true,
+                },
+                _ => ps.len() == ts.len() && ps.iter().zip(ts.iter()).all(|(p, t)| may_match(p, t)),
+            }
+        }
+    }
+}
+
+/// The arguments of the AC symbol `f` in `args`, with nested applications
+/// of `f` spliced in.
+fn flatten_ac<'a>(
+    f: &tamarin_term::function_symbols::FunSym,
+    args: &'a [LNTerm],
+    out: &mut Vec<&'a LNTerm>,
+) {
+    use tamarin_term::term::Term;
+    for arg in args {
+        match arg {
+            Term::App(g, inner) if g == f => flatten_ac(f, inner, out),
+            _ => out.push(arg),
+        }
+    }
 }
 
 /// The `s1`-only half of `equalUpToRenaming` (inside `removePermutations`,
@@ -962,23 +1284,22 @@ struct PermLhs<'a> {
 }
 
 impl<'a> PermLhs<'a> {
-    /// Fix `s1`'s non-msg range variables, build the `permute`d variant, and
-    /// pack the avoidance context.
+    /// Pair `s1`'s fixed images with their keys, build the `permute`d
+    /// variant, and pack the avoidance context.
     ///
     /// HS's `substFixing` covers the ranges of BOTH substitutions at once;
     /// splitting it per substitution leaves every image unchanged, because
     /// the constant is a function of the variable alone and `apply_vterm`
     /// consults bindings only for the variables a term contains.
-    fn new(v1: &'a LVar, v2: &'a LVar, s1: &'a LNSubstVFresh) -> Self {
-        use tamarin_term::subst::apply_vterm;
+    fn new(v1: &'a LVar, v2: &'a LVar, candidate: &'a PermCandidate) -> Self {
         use tamarin_term::term::f_app_list;
         use tamarin_term::vterm::var_term;
 
-        let fixing = subst_fixing(s1.range());
+        let s1 = &candidate.subst;
         let subst1_fixed: Vec<(LVar, LNTerm)> = s1
-            .to_list()
-            .into_iter()
-            .map(|(v, t)| (v, apply_vterm(&fixing, t)))
+            .dom()
+            .copied()
+            .zip(candidate.fixed.iter().cloned())
             .collect();
 
         // `permute`: swap the v1/v2 DOMAIN keys.  `substFixing` rewrites
@@ -1022,23 +1343,16 @@ impl<'a> PermLhs<'a> {
     }
 
     /// `renameAvoidingIgnoring (map snd subst2''') ([v1,v2],subst1'')
-    ///  (map fst subst2''')` = `map snd subst2''`: fix `s2`'s non-msg range
-    /// variables, then rename its image terms — coherently, keeping the
-    /// domain keys — avoiding everything in `([v1,v2], subst1'')`.  Terms are
-    /// packed into an `fAppList` so one shift renames all images
-    /// consistently.
-    fn rename_images(&self, s2: &LNSubstVFresh) -> Vec<LNTerm> {
+    ///  (map fst subst2''')` = `map snd subst2''`: rename the fixed images
+    /// of `s2` — coherently, keeping the domain keys — avoiding everything
+    /// in `([v1,v2], subst1'')`.  Terms are packed into an `fAppList` so one
+    /// shift renames all images consistently.
+    fn rename_images(&self, candidate: &PermCandidate) -> Vec<LNTerm> {
         use tamarin_term::lterm::rename_avoiding_ignoring;
-        use tamarin_term::subst::apply_vterm;
         use tamarin_term::term::{f_app_list, Term};
 
-        let fixing = subst_fixing(s2.range());
-        let keys2: Vec<LVar> = s2.dom().copied().collect();
-        let packed2: LNTerm = f_app_list(
-            s2.range()
-                .map(|t| apply_vterm(&fixing, t.clone()))
-                .collect(),
-        );
+        let keys2: Vec<LVar> = candidate.subst.dom().copied().collect();
+        let packed2: LNTerm = f_app_list(candidate.fixed.clone());
         match rename_avoiding_ignoring(packed2, &self.avoid_ctx, &keys2) {
             Term::App(tamarin_term::function_symbols::FunSym::List, args) => args.to_vec(),
             other => vec![other],
@@ -1085,7 +1399,7 @@ fn subst_fixing<'a>(images: impl Iterator<Item = &'a LNTerm>) -> LNSubst {
 /// `renamed2` matches the given `subst1''` — plain or `permute`d — as one
 /// joint AC matching problem with a nonempty matcher set.
 fn equal_subst_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     subst1_fixed: &[(LVar, LNTerm)],
     renamed2: &[LNTerm],
 ) -> Result<bool, AddEqsError> {
@@ -1098,11 +1412,13 @@ fn equal_subst_up_to_renaming(
     // construction, so that is structural `==` — the same argument
     // `match_eqs`' all-ground short-circuit rests on.  `substFixing` freezes
     // every non-msg range variable to an index-bearing constant, which leaves
-    // most candidate pairs differing in a ground position.
-    if subst1_fixed
-        .iter()
-        .zip(renamed2)
-        .any(|((_, t1), t2)| is_ground_vterm(t2) && t1 != t2)
+    // most candidate pairs differing in a ground position. Only Maude and
+    // native take this verdict from Rust; proved-only asks the matcher.
+    if algebra.backend().may_settle_matches_in_rust()
+        && subst1_fixed
+            .iter()
+            .zip(renamed2)
+            .any(|((_, t1), t2)| is_ground_vterm(t2) && t1 != t2)
     {
         return Ok(false);
     }
@@ -1117,13 +1433,22 @@ fn equal_subst_up_to_renaming(
             rhs: t2.clone(),
         })
         .collect();
-    maude
-        .match_eqs(&eqs)
-        .map(|sols| !sols.is_empty())
-        .map_err(|e| match e {
-            MaudeError::Cancelled => AddEqsError::Cancelled,
-            e => AddEqsError::Maude(format!("remove_permutations: {e}")),
-        })
+    algebra
+        .has_match_eqs(&eqs)
+        .map_err(remove_permutations_error)
+}
+
+/// A backend failure inside `remove_permutations`, named as such.
+fn remove_permutations_error(error: tamarin_term::algebra_session::AlgebraError) -> AddEqsError {
+    match AddEqsError::from(error) {
+        AddEqsError::Maude(message) => {
+            AddEqsError::Maude(format!("remove_permutations: {message}"))
+        }
+        AddEqsError::InProcess(message) => {
+            AddEqsError::InProcess(format!("remove_permutations: {message}"))
+        }
+        cancelled => cancelled,
+    }
 }
 
 #[cfg(test)]

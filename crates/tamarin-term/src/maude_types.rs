@@ -8,7 +8,6 @@
 //! Maude subprocess.
 
 use std::collections::BTreeMap;
-use tamarin_utils::fresh::after_index;
 
 use crate::lterm::{LNTerm, LSort, LVar, Name};
 use crate::term::Term;
@@ -73,6 +72,34 @@ impl ConvCtx {
         Self::default()
     }
 
+    /// A context in which the name constants of the equations, `names`
+    /// ([`equation_names`]), are already bound: the `i`-th to
+    /// `MaudeConst(i, sort)`, and the shared counter starts after them.
+    ///
+    /// Native and proved-only convert with it every term they hand to the
+    /// contract export of Maude's variant listings together with the
+    /// session's rewrite table (the query and the module's equations), so
+    /// that a name is one constant in the table, the module and the query,
+    /// and a name the reply mentions that only the equations have reads
+    /// back as that name. The rewrite table numbers its names in the same
+    /// way ([`crate::lean_unification::ReductionTable`]). Without names in
+    /// the equations it is [`Self::new`], so the numbering of every other
+    /// theory is HS's.
+    #[cfg(feature = "lean-unification")]
+    pub(crate) fn with_names(names: &[Name]) -> Self {
+        let mut ctx = Self::new();
+        for name in names {
+            let lit = Lit::Con(*name);
+            if ctx.forward.contains_key(&lit) {
+                continue;
+            }
+            let m = MaudeLit::MaudeConst(ctx.fresh_id(), crate::lterm::sort_of_name(name));
+            ctx.forward.insert(lit, m.clone());
+            ctx.inverse.insert(m, lit);
+        }
+        ctx
+    }
+
     /// Allocate the next id from the single shared encounter-order counter.
     /// Both variables and constants draw from this counter (sort is
     /// ignored), matching HS's global `FreshState = Integer` (see the
@@ -87,9 +114,44 @@ impl ConvCtx {
         &self.inverse
     }
 
+    /// The Maude literal a literal was converted to, if it was.
+    #[cfg(feature = "lean-unification")]
+    pub(crate) fn code(&self, l: &Lit<Name, LVar>) -> Option<&MaudeLit> {
+        self.forward.get(l)
+    }
+
     pub(crate) fn variable_bound(&self) -> u64 {
         self.variable_bound
     }
+}
+
+/// The name constants of the equations of `sig` (`rrules`, each left side
+/// then right side), each once, in the order of their first occurrence in a
+/// left-to-right walk: the numbering [`ConvCtx::with_names`] and the rewrite
+/// table of the in-process backends share. Empty for almost every theory:
+/// only a user equation can have a name, and only a fresh one (`~'c'`).
+pub(crate) fn equation_names(sig: &crate::maude_sig::MaudeSig) -> Vec<Name> {
+    fn walk(t: &LNTerm, names: &mut Vec<Name>) {
+        match t {
+            Term::Lit(Lit::Con(n)) => {
+                if !names.contains(n) {
+                    names.push(*n);
+                }
+            }
+            Term::Lit(Lit::Var(_)) => {}
+            Term::App(_, args) => {
+                for a in args.iter() {
+                    walk(a, names);
+                }
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for rule in sig.rrules() {
+        walk(&rule.lhs, &mut names);
+        walk(&rule.rhs, &mut names);
+    }
+    names
 }
 
 // =============================================================================
@@ -167,8 +229,26 @@ fn import_mlit(
     }
     match ml {
         MaudeLit::FreshVar(_, sort) | MaudeLit::MaudeVar(_, sort) => {
-            let lit = Lit::Var(LVar::new(name_hint, *sort, *next_idx));
-            *next_idx = after_index(*next_idx);
+            let idx = if let Some(next) = next_idx.checked_add(1) {
+                std::mem::replace(next_idx, next)
+            } else {
+                // At the upper bound the counter stays at MAX. The inverse
+                // table includes caller variables and all witnesses already
+                // minted in this arm, including any previous use of MAX.
+                let used: std::collections::BTreeSet<_> = ctx
+                    .inverse
+                    .values()
+                    .filter_map(|lit| match lit {
+                        Lit::Var(v) => Some(v.idx),
+                        Lit::Con(_) => None,
+                    })
+                    .collect();
+                std::iter::once(u64::MAX)
+                    .chain(0..u64::MAX)
+                    .find(|i| !used.contains(i))
+                    .expect("finite Maude reply exhausted all u64 indices")
+            };
+            let lit = Lit::Var(LVar::new(name_hint, *sort, idx));
             ctx.inverse.insert(ml.clone(), lit);
             lit
         }

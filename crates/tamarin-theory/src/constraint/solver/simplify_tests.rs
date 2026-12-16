@@ -13,16 +13,16 @@ use tamarin_test_support::require_maude_path;
 /// set but points at nothing.  A maude that resolves but does not start is
 /// the same misconfiguration.  That case panics.  It does not skip every test
 /// in this file.
-fn maude() -> Option<tamarin_term::maude_proc::MaudeHandle> {
+fn maude() -> Option<tamarin_term::algebra_session::AlgebraSession> {
     maude_with_sig(pair_maude_sig())
 }
 
 fn maude_with_sig(
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> Option<tamarin_term::maude_proc::MaudeHandle> {
+) -> Option<tamarin_term::algebra_session::AlgebraSession> {
     let path = require_maude_path()?;
     Some(
-        tamarin_term::maude_proc::MaudeHandle::start(&path, sig).unwrap_or_else(|e| {
+        tamarin_term::algebra_session::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  test here would otherwise skip silently"
@@ -672,7 +672,7 @@ fn contradictory_unique_action_discards_the_continuation() {
         Vec::new(),
         vec![action("expected")],
     );
-    let ctx = ProofContext::new(base.maude.clone(), vec![OpenProtoRule::new(rule)]);
+    let ctx = ProofContext::new(base.algebra.clone(), vec![OpenProtoRule::new(rule)]);
     let node = LVar::new("i", LSort::Node, 0);
     let mut sys = System::empty();
     sys.add_goal(Goal::Action(node, action("impossible")));
@@ -1058,16 +1058,14 @@ fn partial_atom_valuation_last_returns_none_when_successor_not_in_trace() {
             crate::constraint::constraints::Reason::Formula,
         ));
     let last_n = |sys: &crate::constraint::system::System| {
-        let ab_adj = sys.build_always_before_adj();
-        let node_rule_map = sys.node_rule_map();
+        let views = AtomViews::new(sys);
         let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
         partial_atom_valuation_with(
             sys,
             &h,
-            &ab_adj,
-            &node_rule_map,
+            &views,
             &subterms,
             &ProtoAtom::Last(tamarin_term::vterm::var_term(mkvar_l("n", 0))),
         )
@@ -1129,15 +1127,13 @@ fn partial_atom_valuation_last_follows_unsolved_chains() {
             vec![],
         ),
     ));
-    let ab_adj = sys.build_always_before_adj();
-    let node_rule_map = sys.node_rule_map();
+    let views = AtomViews::new(&sys);
     let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
     let subterms = crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
     let last_n = partial_atom_valuation_with(
         &sys,
         &h,
-        &ab_adj,
-        &node_rule_map,
+        &views,
         &subterms,
         &crate::atom::ProtoAtom::Last(tamarin_term::vterm::var_term(n)),
     )
@@ -1158,16 +1154,14 @@ fn partial_atom_valuation_eq_unifies_before_reading_node_ids() {
     );
     let mut sys = System::empty();
     let eval = |sys: &System, x: LVar, y: LVar| {
-        let ab_adj = sys.build_always_before_adj();
-        let node_rule_map = sys.node_rule_map();
+        let views = AtomViews::new(sys);
         let reducible = h.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &sys.subterm_store);
         partial_atom_valuation_with(
             sys,
             &h,
-            &ab_adj,
-            &node_rule_map,
+            &views,
             &subterms,
             &crate::atom::ProtoAtom::EqE(var_term(x), var_term(y)),
         )
@@ -1200,11 +1194,11 @@ fn simplify_marks_subterm_self_contradiction() {
 }
 
 // =========================================================================
-// match_atom_via_maude correctness
+// match_atom_via_session correctness
 // =========================================================================
 
 /// The `(name, idx)` projection `try_match_all_guards` hoists and passes
-/// to `match_atom_via_maude` in production.
+/// to `match_atom_via_session` in production.
 fn mk_pattern_vars(
     vars: &[tamarin_term::lterm::LVar],
 ) -> std::collections::BTreeSet<(&'static str, u64)> {
@@ -1234,7 +1228,7 @@ fn subst_pairs(s: &crate::tools::equation_store::LNSubst) -> Vec<(String, u64, S
 }
 
 #[test]
-fn match_atom_via_maude_simple_var_to_var() {
+fn match_atom_via_session_simple_var_to_var() {
     let Some(h) = maude() else { return };
     // Pattern: All k #i. Setup(k)@i — guard: Action(Setup(k), #i).
     let vars = vec![
@@ -1249,7 +1243,7 @@ fn match_atom_via_maude_simple_var_to_var() {
     let g_time = mk_var_l("i", 0, tamarin_term::lterm::LSort::Node);
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 7);
     let sys_arg = mk_var_l("alpha", 3, tamarin_term::lterm::LSort::Msg);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1276,7 +1270,7 @@ fn match_atom_via_maude_simple_var_to_var() {
 }
 
 #[test]
-fn match_atom_via_maude_pattern_with_pair_against_pair() {
+fn match_atom_via_session_pattern_with_pair_against_pair() {
     let Some(h) = maude() else { return };
     // Pattern: All a b #i. Action(<a, b>) @ i.
     let vars = vec![
@@ -1313,7 +1307,7 @@ fn match_atom_via_maude_pattern_with_pair_against_pair() {
             mk_var_l("y", 6, tamarin_term::lterm::LSort::Msg),
         ],
     );
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1339,14 +1333,14 @@ fn match_atom_via_maude_pattern_with_pair_against_pair() {
     );
 }
 
-/// `match_atom_via_maude` does NOT itself filter on arity — its caller
+/// `match_atom_via_session` does NOT itself filter on arity — its caller
 /// does (`simplify.rs`'s `g_fact_subst.args.len() != fa_sys.arity()`
 /// guard just above the call).  With no subject args the pairwise
 /// equation list is empty, so the function short-circuits to the single
 /// time-only substitution and never reaches Maude.  Pinned so that a
 /// future rewrite cannot start silently binding unmatched pattern vars.
 #[test]
-fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
+fn match_atom_via_session_zero_subject_args_binds_only_the_time() {
     let Some(h) = maude() else { return };
     // Pattern wants 1 arg; system has 0.
     let vars = vec![
@@ -1360,7 +1354,7 @@ fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
     );
     let g_time = mk_var_l("i", 0, tamarin_term::lterm::LSort::Node);
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 0);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1395,7 +1389,7 @@ fn match_atom_via_maude_zero_subject_args_binds_only_the_time() {
 }
 
 #[test]
-fn match_atom_via_maude_rejects_non_var_time() {
+fn match_atom_via_session_rejects_non_var_time() {
     let Some(h) = maude() else { return };
     // Time is a literal — pattern matcher should reject.
     let vars: Vec<tamarin_term::lterm::LVar> = Vec::new();
@@ -1405,7 +1399,7 @@ fn match_atom_via_maude_rejects_non_var_time() {
         "notavar",
     ));
     let i_node = tamarin_term::lterm::LVar::new("n", tamarin_term::lterm::LSort::Node, 0);
-    let substs = match_atom_via_maude(
+    let substs = match_atom_via_session(
         &h,
         &vars,
         &mk_pattern_vars(&vars),
@@ -1722,4 +1716,914 @@ fn empty_rule_variant_disjunction_is_contradictory() {
             tamarin_term::subst_vfresh::LNSubstVFresh::empty()
         ]))
         .unwrap());
+}
+
+#[test]
+fn restriction_guard_nested_ac_keeps_rigid_system_variables_and_time() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::AlgebraSession;
+    use tamarin_term::builtin::hash;
+    use tamarin_term::function_symbols::AcSym;
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::maude_sig::{hash_maude_sig, mset_maude_sig};
+    use tamarin_term::term::f_app_ac;
+    use tamarin_term::vterm::var_term;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let sig = mset_maude_sig().merge(hash_maude_sig());
+    let [x, y] = ["x", "y"].map(|s| LVar::new(s, LSort::Msg, 0));
+    let time = LVar::new("t", LSort::Node, 0);
+    let node = LVar::new("n", LSort::Node, 9);
+    let live = var_term(LVar::new("context", LSort::Msg, u64::MAX));
+    let u = |a, b| f_app_ac(AcSym::Union, vec![a, b]);
+    let pattern = u(hash(u(var_term(x), var_term(y))), var_term(x));
+    let fact = crate::fact::proto_fact(crate::fact::Multiplicity::Linear, "A", vec![pattern]);
+    let xs = u(live.clone(), live);
+    let a = pub_term("a");
+    let subject = u(hash(u(xs.clone(), a.clone())), xs.clone());
+    let vars = [x, y, time];
+    for backend in [AlgebraBackend::Maude, AlgebraBackend::default()] {
+        let h = AlgebraSession::start_with_backend(&path, sig.clone(), backend).unwrap();
+        let matches = match_atom_via_session(
+            &h,
+            &vars,
+            &mk_pattern_vars(&vars),
+            &fact,
+            &var_term(time),
+            &node,
+            std::slice::from_ref(&subject),
+        )
+        .unwrap();
+        assert_eq!(
+            matches,
+            vec![LNSubst::from_list([
+                (x, xs.clone()),
+                (y, a.clone()),
+                (time, var_term(node))
+            ])]
+        );
+        assert_eq!(
+            h.stats().match_count,
+            u64::from(backend == AlgebraBackend::Maude)
+        );
+    }
+}
+
+/// `fresh_var_occurrences` lists node `idx` under a supplied fresh variable
+/// `v` exactly when the per-node probe it replaced held: some premise or
+/// action term contains `v` not below a reducible symbol
+/// (`elem_not_below_reducible`).  Random nodes over a reducible `fst`, a
+/// free `pair` and an AC `*`, with repeated and unsupplied variables.
+#[test]
+fn fresh_var_occurrences_match_the_per_node_probe() {
+    use crate::constraint::constraints::NodeId;
+    use crate::fact::{proto_fact, LNFact, Multiplicity};
+    use crate::rule::{IntrRuleACInfo, Rule, RuleACInst, RuleInfo};
+    use crate::tools::subterm_store::elem_not_below_reducible;
+    use tamarin_term::function_symbols::{fst_sym, pair_sym, AcSym, FunSym};
+    use tamarin_term::lterm::{LNTerm, LSort, LVar};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::var_term;
+
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let vars: Vec<LVar> = (0..4)
+        .map(|i| LVar::new("x", LSort::Fresh, i))
+        .chain((0..2).map(|i| LVar::new("m", LSort::Msg, i)))
+        .collect();
+    let reducible: tamarin_utils::FastSet<FunSym> = [FunSym::NoEq(fst_sym())].into_iter().collect();
+    fn term(next: &mut impl FnMut(u64) -> u64, vars: &[LVar], depth: u32) -> LNTerm {
+        let pick = if depth == 0 { 0 } else { next(4) };
+        match pick {
+            0 => var_term(vars[next(vars.len() as u64) as usize]),
+            1 => Term::App(
+                FunSym::NoEq(pair_sym()),
+                vec![term(next, vars, depth - 1), term(next, vars, depth - 1)].into(),
+            ),
+            2 => Term::App(
+                FunSym::NoEq(fst_sym()),
+                vec![term(next, vars, depth - 1)].into(),
+            ),
+            _ => Term::App(
+                FunSym::Ac(AcSym::Mult),
+                vec![term(next, vars, depth - 1), term(next, vars, depth - 1)].into(),
+            ),
+        }
+    }
+    let facts = |next: &mut dyn FnMut(u64) -> u64| -> Vec<LNFact> {
+        let mut next = next;
+        (0..next(3))
+            .map(|_| proto_fact(Multiplicity::Linear, "F", vec![term(&mut next, &vars, 3)]))
+            .collect()
+    };
+    for _ in 0..500 {
+        let nodes: Vec<(NodeId, RuleACInst)> = (0..next(6))
+            .map(|i| {
+                let rule = Rule::new(
+                    RuleInfo::Intr(IntrRuleACInfo::Coerce),
+                    facts(&mut next),
+                    facts(&mut next),
+                    facts(&mut next),
+                );
+                (LVar::new("i", LSort::Node, i), rule)
+            })
+            .collect();
+        let suppliers: Vec<(NodeId, LVar)> = (0..next(4))
+            .map(|i| (LVar::new("i", LSort::Node, i), vars[next(4) as usize]))
+            .collect();
+        let occurrences = fresh_var_occurrences(&nodes, &suppliers, &reducible);
+        for (_, fresh) in &suppliers {
+            let expected: Vec<usize> = nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, rule))| {
+                    rule.premises
+                        .iter()
+                        .chain(rule.actions.iter())
+                        .flat_map(|fact| fact.terms().iter())
+                        .any(|t| elem_not_below_reducible(&reducible, &var_term(*fresh), t))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            assert_eq!(occurrences[fresh], expected);
+        }
+    }
+}
+
+// =========================================================================
+// Semi-naive guard matching (`implied_record`)
+// =========================================================================
+
+/// Over random action sets that change between two runs, the semi-naive walk
+/// (skipping assignments over recorded actions) adds the instances the full
+/// enumeration adds, in the same order, and its carried and visited leaves
+/// are the full enumeration's leaves.
+#[test]
+fn seminaive_guard_walk_agrees_with_full_enumeration() {
+    use crate::atom::ProtoAtom;
+    use crate::constraint::solver::implied_record::{Leaf, RecordRun};
+    use crate::fact::{proto_fact, LNFact, Multiplicity};
+    use crate::guarded::{lift_free_atom, Guarded};
+    use tamarin_term::builtin::pair;
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::var_term;
+    let Some(h) = maude() else { return };
+
+    // `All x y #i #j. A(x) @ i & B(x, y) @ j ==> x = y`, opened at 100.
+    let x = LVar::new("x", LSort::Msg, 100);
+    let y = LVar::new("y", LSort::Msg, 101);
+    let ti = LVar::new("i", LSort::Node, 102);
+    let tj = LVar::new("j", LSort::Node, 103);
+    let vars = [x, y, ti, tj];
+    let a = |t| proto_fact(Multiplicity::Linear, "A", vec![t]);
+    let b = |s, t| proto_fact(Multiplicity::Linear, "B", vec![s, t]);
+    let guards = [
+        ProtoAtom::Action(var_term(ti), a(var_term(x))),
+        ProtoAtom::Action(var_term(tj), b(var_term(x), var_term(y))),
+    ];
+    let guard_refs: Vec<_> = guards.iter().collect();
+    let body = Guarded::Atom(lift_free_atom(&ProtoAtom::EqE(var_term(x), var_term(y))));
+    let term = |k: u64| match k % 3 {
+        0 => tamarin_term::builtin::msg_var("c", k / 3),
+        1 => pair(
+            tamarin_term::builtin::msg_var("c", k / 3),
+            tamarin_term::builtin::msg_var("d", 0),
+        ),
+        _ => tamarin_term::builtin::msg_var("d", k / 3),
+    };
+    // A small deterministic generator.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let random_actions = |next: &mut dyn FnMut(u64) -> u64| -> Vec<(LVar, LNFact)> {
+        (0..2 + next(8))
+            .map(|_| {
+                let node = LVar::new("n", LSort::Node, next(4));
+                let fact = if next(2) == 0 {
+                    a(term(next(3)))
+                } else {
+                    b(term(next(3)), term(next(3)))
+                };
+                (node, fact)
+            })
+            .collect()
+    };
+    let walk = |sys: &System,
+                actions: &[(LVar, &LNFact)],
+                slots: &[u32],
+                seminaive: Option<SemiNaive<'_>>,
+                leaves: &mut Vec<Leaf>|
+     -> Vec<Guarded> {
+        let mut by_tag: tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>> = Default::default();
+        for (ai, (_, fa)) in actions.iter().enumerate() {
+            by_tag.entry(fa.tag).or_default().push(ai as u32);
+        }
+        let mut out = Vec::new();
+        GuardWalk {
+            algebra: &h,
+            vars: &vars,
+            pattern_vars: vars.iter().map(|v| (v.name, v.idx)).collect(),
+            guards: &guard_refs,
+            sys_actions: actions,
+            actions_by_tag: &by_tag,
+            body: &body,
+            sys,
+            other_guards: &[],
+            out: &mut out,
+            seminaive,
+            leaves: Some(leaves),
+            slots,
+            path: Vec::new(),
+            attempts: 0,
+        }
+        .run()
+        .unwrap();
+        out
+    };
+    let universal = std::sync::Arc::new(crate::guarded::gtrue());
+    let mut nontrivial = 0;
+    for round in 0..200 {
+        let first = random_actions(&mut next);
+        let mut second: Vec<(LVar, LNFact)> =
+            first.iter().filter(|_| next(4) != 0).cloned().collect();
+        second.extend(random_actions(&mut next));
+        if next(2) == 0 {
+            second.reverse();
+        }
+        let first_refs: Vec<(LVar, &LNFact)> = first.iter().map(|(i, f)| (*i, f)).collect();
+        let second_refs: Vec<(LVar, &LNFact)> = second.iter().map(|(i, f)| (*i, f)).collect();
+        // The first run adds its instances to the system.
+        let mut sys = System::empty();
+        let mut run = RecordRun::new(None, &first_refs, &[], &[]);
+        let plan = run.plan(&universal, &first_refs);
+        assert!(plan.novelty.is_none());
+        let mut first_leaves = Vec::new();
+        for f in walk(
+            &sys,
+            &first_refs,
+            &run.slots.clone(),
+            None,
+            &mut first_leaves,
+        ) {
+            sys.formulas_mut().push(std::sync::Arc::new(f));
+        }
+        let first_instances: Vec<(Vec<u32>, Guarded)> = first_leaves
+            .iter()
+            .map(|l| (l.slots.to_vec(), (*l.instance).clone()))
+            .collect();
+        run.enumerated(&universal, plan.carried, first_leaves, true);
+        let record = run.finish(&first_refs, |_| false);
+
+        let mut run = RecordRun::new(
+            Some(&record),
+            &second_refs,
+            &sys.formulas,
+            &sys.solved_formulas,
+        );
+        let slots = run.slots.clone();
+        let plan = run.plan(&universal, &second_refs);
+        let novelty = plan
+            .novelty
+            .clone()
+            .expect("every recorded instance is stored");
+        let mut new_from = vec![false; guards.len() + 1];
+        for j in (0..guards.len()).rev() {
+            new_from[j] = new_from[j + 1]
+                || matches!(&guards[j], ProtoAtom::Action(_, fa) if novelty.new_tags.contains(&fa.tag));
+        }
+        let mut visited = Vec::new();
+        let seminaive_out = walk(
+            &sys,
+            &second_refs,
+            &slots,
+            Some(SemiNaive {
+                is_new: &novelty.is_new,
+                new_from,
+            }),
+            &mut visited,
+        );
+        let mut full_leaves = Vec::new();
+        let full_out = walk(&sys, &second_refs, &slots, None, &mut full_leaves);
+        assert_eq!(seminaive_out, full_out, "round {round}");
+        let carried_count: usize = plan.carried.iter().map(|c| c.len()).sum();
+        let key = |leaves: &mut dyn Iterator<Item = &Leaf>| {
+            let mut v: Vec<(Vec<u32>, Guarded)> = leaves
+                .map(|l| (l.slots.to_vec(), (*l.instance).clone()))
+                .collect();
+            v.sort_by(|p, q| (&p.0, &p.1).cmp(&(&q.0, &q.1)));
+            v.dedup();
+            v
+        };
+        assert_eq!(
+            key(&mut plan
+                .carried
+                .iter()
+                .flat_map(|c| c.iter())
+                .chain(visited.iter())),
+            key(&mut full_leaves.iter()),
+            "round {round}"
+        );
+        if carried_count > 0 && full_leaves.len() > carried_count {
+            nontrivial += 1;
+        }
+        // A recorded instance missing from the stores forces a full walk,
+        // unless one of its actions is gone.
+        if let Some((first_slots, instance)) = first_instances.first() {
+            let mut emptied = sys.clone();
+            emptied.formulas_mut().retain(|f| **f != *instance);
+            let mut run = RecordRun::new(
+                Some(&record),
+                &second_refs,
+                &emptied.formulas,
+                &emptied.solved_formulas,
+            );
+            // Live: some recorded leaf with this instance has all its
+            // actions present.
+            let _ = first_slots;
+            let live = first_instances
+                .iter()
+                .any(|(sl, inst)| inst == instance && sl.iter().all(|s| slots.contains(s)));
+            assert_eq!(
+                run.plan(&universal, &second_refs).novelty.is_none(),
+                live,
+                "round {round}"
+            );
+        }
+    }
+    assert!(
+        nontrivial > 50,
+        "the rounds must exercise matching: {nontrivial}"
+    );
+}
+
+/// The edge grouping answers what the map-based grouping it replaces
+/// answered, on random edge lists with repeated endpoints and edges.
+#[test]
+fn edge_uniqueness_eqs_matches_the_map_grouping() {
+    use crate::constraint::constraints::{Edge, NodeConc, NodeId, NodePrem};
+    use crate::rule::{ConcIdx, PremIdx};
+    use std::collections::{BTreeMap, BTreeSet};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::rewriting::Equal;
+    // The former body of `enforce_edge_uniqueness_pass`, over set-ordered
+    // edges and the set of linear conclusions.
+    fn reference(edges: &[&Edge], linear_concs: &BTreeSet<NodeConc>) -> Option<Vec<Equal<NodeId>>> {
+        let mut by_tgt: BTreeMap<NodePrem, Vec<NodeConc>> = BTreeMap::new();
+        let mut by_src: BTreeMap<NodeConc, Vec<NodePrem>> = BTreeMap::new();
+        for e in edges {
+            by_tgt.entry(e.tgt).or_default().push(e.src);
+            by_src.entry(e.src).or_default().push(e.tgt);
+        }
+        let mut node_eqs = Vec::new();
+        let mut clash = false;
+        for (_, srcs) in by_tgt {
+            if srcs.len() < 2 {
+                continue;
+            }
+            for other in srcs.iter().skip(1) {
+                if srcs[0].1 != other.1 {
+                    clash = true;
+                    continue;
+                }
+                node_eqs.push(Equal {
+                    lhs: srcs[0].0,
+                    rhs: other.0,
+                });
+            }
+        }
+        if clash {
+            return None;
+        }
+        for (src, prems) in by_src {
+            if prems.len() < 2 || !linear_concs.contains(&src) {
+                continue;
+            }
+            for other in prems.iter().skip(1) {
+                if prems[0].1 != other.1 {
+                    clash = true;
+                    continue;
+                }
+                node_eqs.push(Equal {
+                    lhs: prems[0].0,
+                    rhs: other.0,
+                });
+            }
+        }
+        (!clash).then_some(node_eqs)
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let node = |i: u64| LVar::new(["i", "j"][(i % 2) as usize], LSort::Node, i / 2);
+    let (mut equations, mut clashes) = (0, 0);
+    for _ in 0..5000 {
+        let mut edges: Vec<Edge> = (0..below(8))
+            .map(|_| Edge {
+                src: (node(below(5)), ConcIdx(below(2) as usize)),
+                tgt: (node(below(5)), PremIdx(below(2) as usize)),
+            })
+            .collect();
+        edges.sort();
+        let linear_concs: BTreeSet<NodeConc> = edges
+            .iter()
+            .map(|e| e.src)
+            .filter(|_| below(3) != 0)
+            .collect();
+        let refs: Vec<&Edge> = edges.iter().collect();
+        let expected = reference(&refs, &linear_concs);
+        let got = edge_uniqueness_eqs(&refs, |c| linear_concs.contains(c));
+        let render = |eqs: &Option<Vec<Equal<NodeId>>>| {
+            eqs.as_ref()
+                .map(|eqs| eqs.iter().map(|e| (e.lhs, e.rhs)).collect::<Vec<_>>())
+        };
+        assert_eq!(render(&got), render(&expected), "{edges:?}");
+        match expected {
+            Some(eqs) if !eqs.is_empty() => equations += 1,
+            None => clashes += 1,
+            _ => {}
+        }
+    }
+    assert!(equations > 100 && clashes > 100);
+}
+
+/// `combine_substs` as it was: insert `b` into a copy of `a`.
+fn combine_substs_by_insertion(a: &LNSubst, b: &LNSubst) -> Option<LNSubst> {
+    let mut out: std::collections::BTreeMap<
+        tamarin_term::lterm::LVar,
+        tamarin_term::lterm::LNTerm,
+    > = a.iter().map(|(v, t)| (*v, t.clone())).collect();
+    for (k, v) in b.iter() {
+        match out.get(k) {
+            Some(existing) if existing != v => return None,
+            _ => {
+                out.insert(*k, v.clone());
+            }
+        }
+    }
+    Some(LNSubst::from_map(out))
+}
+
+/// The merged union equals the inserted one, conflicts included, on random
+/// pairs of substitutions over shared variables.
+#[test]
+fn combine_substs_equals_combining_by_insertion() {
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let random_subst = |next: &mut dyn FnMut(u64) -> u64| {
+        let len = next(6);
+        LNSubst::from_list((0..len).map(|_| {
+            let v = LVar::new(["x", "y"][next(2) as usize], LSort::Msg, next(5));
+            let t = match next(3) {
+                0 => mk_var_l("a", next(3), LSort::Msg),
+                1 => tamarin_term::builtin::pair(
+                    mk_var_l("a", next(2), LSort::Msg),
+                    mk_var_l("b", next(2), LSort::Msg),
+                ),
+                // Sometimes the variable itself, which `from_list` drops.
+                _ => tamarin_term::vterm::var_term(v),
+            };
+            (v, t)
+        }))
+    };
+    let (mut conflicts, mut unions) = (0, 0);
+    for _ in 0..20_000 {
+        let a = random_subst(&mut next);
+        let b = random_subst(&mut next);
+        let want = combine_substs_by_insertion(&a, &b);
+        let got = combine_substs(
+            &Bindings::from_list(a.to_list()),
+            &Bindings::from_list(b.to_list()),
+        )
+        .map(|union| union.to_subst());
+        match (&got, &want) {
+            (None, None) => conflicts += 1,
+            (Some(g), Some(w)) => {
+                unions += 1;
+                assert_eq!(g.to_list(), w.to_list());
+            }
+            _ => panic!("{a:?} {b:?}: {got:?} vs {want:?}"),
+        }
+    }
+    assert!(conflicts > 1000 && unions > 1000, "{conflicts} {unions}");
+}
+
+/// `fresh_var_occurrences` lists, for each supplied variable, the positions
+/// a walk that asks the reducible set itself lists, on random nodes with
+/// fresh variables inside and below reducible symbols (and below a symbol of
+/// the same length and first byte), and random supplier lists with repeats.
+#[test]
+fn fresh_var_occurrences_equal_the_walk_over_the_set() {
+    use tamarin_term::function_symbols::{Constructability, FunSym, NoEqSym, Privacy};
+    use tamarin_term::lterm::{LNTerm, LSort, LVar};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    fn reference(
+        nodes: &[(LVar, crate::rule::RuleACInst)],
+        suppliers: &[(LVar, LVar)],
+        reducible: &tamarin_utils::FastSet<FunSym>,
+    ) -> tamarin_utils::FastMap<LVar, Vec<usize>> {
+        fn walk(
+            reducible: &tamarin_utils::FastSet<FunSym>,
+            t: &LNTerm,
+            visit: &mut dyn FnMut(LVar),
+        ) {
+            match t {
+                Term::App(sym, args) => {
+                    if reducible.contains(sym) {
+                        return;
+                    }
+                    for a in args.iter() {
+                        walk(reducible, a, visit);
+                    }
+                }
+                Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => visit(*v),
+                _ => {}
+            }
+        }
+        let mut occurrences: tamarin_utils::FastMap<LVar, Vec<usize>> =
+            suppliers.iter().map(|(_, v)| (*v, Vec::new())).collect();
+        for (idx, (_, rule)) in nodes.iter().enumerate() {
+            for fact in rule.premises.iter().chain(rule.actions.iter()) {
+                for term in fact.terms().iter() {
+                    walk(reducible, term, &mut |v| {
+                        if let Some(positions) = occurrences.get_mut(&v)
+                            && positions.last() != Some(&idx)
+                        {
+                            positions.push(idx);
+                        }
+                    });
+                }
+            }
+        }
+        occurrences
+    }
+    let sym = |name: &str, c| FunSym::NoEq(NoEqSym::new(name, 1, Privacy::Public, c));
+    let sdec = sym("sdec", Constructability::Destructor);
+    let senc = sym("senc", Constructability::Constructor);
+    let h = sym("h", Constructability::Constructor);
+    let reducible: tamarin_utils::FastSet<FunSym> = [sdec].into_iter().collect();
+    let mut state: u64 = 0xda94_2042_e4dd_58b5;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    fn term(next: &mut dyn FnMut(u64) -> u64, syms: &[FunSym], depth: u32) -> LNTerm {
+        if depth == 0 || next(3) == 0 {
+            let sort = if next(4) == 0 {
+                LSort::Msg
+            } else {
+                LSort::Fresh
+            };
+            return Term::Lit(Lit::Var(LVar::new(
+                ["n", "k"][next(2) as usize],
+                sort,
+                next(24),
+            )));
+        }
+        match next(4) {
+            0 => tamarin_term::builtin::pair(
+                term(next, syms, depth - 1),
+                term(next, syms, depth - 1),
+            ),
+            k => Term::App(
+                syms[k as usize - 1],
+                vec![term(next, syms, depth - 1)].into(),
+            ),
+        }
+    }
+    let syms = [sdec, senc, h];
+    let fact = |next: &mut dyn FnMut(u64) -> u64| crate::fact::in_fact(term(next, &syms, 3));
+    for _ in 0..2000 {
+        let nodes: Vec<(LVar, crate::rule::RuleACInst)> = (0..next(8))
+            .map(|i| {
+                let premises = (0..next(3)).map(|_| fact(&mut next)).collect();
+                let actions = (0..next(3)).map(|_| fact(&mut next)).collect();
+                (
+                    LVar::new("i", LSort::Node, i),
+                    crate::rule::Rule::new(
+                        crate::rule::RuleInfo::Intr(crate::rule::IntrRuleACInfo::Coerce),
+                        premises,
+                        vec![],
+                        actions,
+                    ),
+                )
+            })
+            .collect();
+        let bound = if next(2) == 0 { 6 } else { 30 };
+        let suppliers: Vec<(LVar, LVar)> = (0..1 + next(bound))
+            .map(|i| {
+                (
+                    LVar::new("i", LSort::Node, i),
+                    LVar::new(["n", "k"][next(2) as usize], LSort::Fresh, next(24)),
+                )
+            })
+            .collect();
+        let got = fresh_var_occurrences(&nodes, &suppliers, &reducible);
+        let want = reference(&nodes, &suppliers, &reducible);
+        assert_eq!(got, want);
+    }
+}
+
+/// `NodeRules` answers what a linear search for an id's first rule answers,
+/// by position and by id (including ids no node has), over pseudo-random
+/// node lists: strictly ascending ones, which take the positional path, and
+/// shuffled ones with repeated ids, which take the map.
+#[test]
+fn node_rules_are_each_ids_first_rule() {
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let rule = |k: usize| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(names[k % names.len()]),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: vec![],
+            }),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let mut state: u64 = 0x3c6e_f372_fe94_f82b;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut ascending, mut other) = (0, 0);
+    for _ in 0..500 {
+        let mut nodes: Vec<(
+            crate::constraint::constraints::NodeId,
+            crate::rule::RuleACInst,
+        )> = (0..rand(8))
+            .map(|k| (LVar::new("i", LSort::Node, rand(6) as u64), rule(k)))
+            .collect();
+        if rand(2) == 0 {
+            nodes.sort_by_key(|(id, _)| *id);
+            nodes.dedup_by_key(|(id, _)| *id);
+        }
+        let first = |id: &crate::constraint::constraints::NodeId| {
+            nodes
+                .iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, rule)| (rule, crate::rule::unifiability_key(rule)))
+        };
+        let rules = NodeRules::new(&nodes);
+        if rules.ascending {
+            ascending += 1;
+        } else {
+            other += 1;
+        }
+        for (at, (id, _)) in nodes.iter().enumerate() {
+            let (rule, key) = rules.at(at);
+            let (want, want_key) = first(id).unwrap();
+            assert!(std::ptr::eq(rule, want) && key == want_key);
+        }
+        for idx in 0..7 {
+            let id = LVar::new("i", LSort::Node, idx);
+            let got = rules.of(&id).map(|(rule, key)| (rule as *const _, key));
+            let want = first(&id).map(|(rule, key)| (rule as *const _, key));
+            assert_eq!(got, want);
+        }
+    }
+    assert!(ascending > 0 && other > 0, "{ascending} {other}");
+}
+
+/// `Bindings` holds what `LNSubst` holds when built the same way — from a
+/// list (`from_list`) or by inserting into a map (`from_map` after
+/// `extend`) — with repeated variables and trivial bindings in the input,
+/// answers the same lookups, and rewrites terms and facts as the `LNSubst`
+/// does.
+#[test]
+fn bindings_are_the_lnsubst_they_stand_for() {
+    use tamarin_term::apply::Apply;
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut state: u64 = 0x510e_527f_ade6_82d1;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let var = |next: &mut dyn FnMut(u64) -> u64| {
+        LVar::new(["x", "y"][next(2) as usize], LSort::Msg, next(4))
+    };
+    let term = |next: &mut dyn FnMut(u64) -> u64, v: LVar| match next(4) {
+        0 => mk_var_l("a", next(3), LSort::Msg),
+        1 => tamarin_term::builtin::pair(
+            mk_var_l("x", next(4), LSort::Msg),
+            mk_var_l("b", next(2), LSort::Msg),
+        ),
+        2 => mk_var_l("y", next(4), LSort::Msg),
+        _ => tamarin_term::vterm::var_term(v),
+    };
+    for _ in 0..5000 {
+        let pairs: Vec<(LVar, tamarin_term::lterm::LNTerm)> = (0..next(7))
+            .map(|_| {
+                let v = var(&mut next);
+                (v, term(&mut next, v))
+            })
+            .collect();
+        let listed = Bindings::from_list(pairs.clone());
+        let want = LNSubst::from_list(pairs.clone());
+        assert_eq!(listed.to_subst(), want);
+        assert_eq!(listed.0, want.to_list());
+        let mut map = std::collections::BTreeMap::new();
+        map.extend(pairs.clone());
+        let inserted = Bindings::from_inserts(pairs.clone());
+        let want_map = LNSubst::from_map(map);
+        assert_eq!(inserted.0, want_map.to_list());
+        for _ in 0..6 {
+            let v = var(&mut next);
+            assert_eq!(listed.image_of(&v), want.image_of(&v));
+            let t = tamarin_term::builtin::pair(term(&mut next, v), term(&mut next, v));
+            assert_eq!(t.apply_changed(&listed), t.apply_changed(&want));
+            let fa = crate::fact::ku_fact(t);
+            assert_eq!(fa.apply_changed(&listed), fa.apply_changed(&want));
+        }
+    }
+}
+
+/// Whenever `has_injective_edge_into` finds no edge into the last node out
+/// of an injective conclusion, `injective_interference_candidates` has no
+/// candidate into it, so `merge_last_injective_fact_nodes` may stop before
+/// building the before relation: pseudo-random systems of nodes with
+/// injective and other conclusions (some ids repeated), edges and less
+/// atoms.
+#[test]
+fn no_injective_edge_into_last_means_no_candidate() {
+    use crate::constraint::constraints::{Edge, LessAtom, Reason};
+    use crate::constraint::solver::contradictions::injective_interference_candidates;
+    use crate::fact::{Fact, FactTag, Multiplicity};
+    use crate::rule::{
+        ConcIdx, PremIdx, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use tamarin_term::lterm::{LSort, LVar};
+    let Some(mut ctx) = ctx() else { return };
+    let inj = FactTag::Proto(Multiplicity::Linear, "S", 1);
+    let other = FactTag::Proto(Multiplicity::Linear, "T", 1);
+    std::sync::Arc::get_mut(&mut ctx.shared)
+        .unwrap()
+        .injective_fact_insts
+        .insert((inj, Vec::new()));
+    let fact = |tag| Fact::new(tag, vec![tamarin_term::lterm::pub_term("id")]);
+    let rule = |concs: Vec<_>| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand("R"),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            vec![fact(inj)],
+            concs,
+            Vec::new(),
+        )
+    };
+    let node = |k: u64| LVar::new("n", LSort::Node, k);
+    let mut state: u64 = 0x9b05_688c_2b3e_6c1f;
+    let mut rand = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let (mut found, mut none) = (0, 0);
+    for _ in 0..600 {
+        let mut sys = System::empty();
+        for k in 0..5 {
+            let concs = (0..rand(3))
+                .map(|_| fact(if rand(3) == 0 { inj } else { other }))
+                .collect();
+            sys.nodes_mut()
+                .push((node(if rand(6) == 0 { 0 } else { k }), rule(concs)));
+        }
+        for _ in 0..rand(6) {
+            sys.add_edge(Edge {
+                src: (node(rand(5)), ConcIdx(rand(2) as usize)),
+                tgt: (node(rand(5)), PremIdx(0)),
+            });
+        }
+        for _ in 0..rand(4) {
+            sys.add_less(LessAtom::new(node(rand(5)), node(rand(5)), Reason::Formula));
+        }
+        let last = node(rand(5));
+        let adj = sys.build_always_before_adj();
+        let candidates = injective_interference_candidates(&ctx, &sys, &adj, |k| k == last);
+        if has_injective_edge_into(&ctx, &sys, last) {
+            found += 1;
+        } else {
+            none += 1;
+            assert!(candidates.is_empty(), "{candidates:?} in {sys:?}");
+        }
+    }
+    assert!(found > 0 && none > 0, "{found} {none}");
+}
+
+/// `ku_terms_may_repeat` answers `true` whenever two KU actions carry equal
+/// terms, whichever of them have their fact caches known, so the KU pass's
+/// shortcut never skips a group the grouping would find.  On random KU
+/// actions over a small term alphabet it also often answers `false`.
+#[test]
+fn ku_repeat_precheck_never_misses_a_repeat() {
+    use crate::constraint::constraints::Goal;
+    use crate::fact::{FactTag, LNFact};
+    use tamarin_term::function_symbols::{pair_sym, FunSym};
+    use tamarin_term::lterm::{LSort, LVar, Name, NameTag};
+    use tamarin_term::term::{unsafe_f_app, Term};
+    use tamarin_term::vterm::{var_term, Lit};
+
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut below = move |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    fn term(below: &mut dyn FnMut(u64) -> u64, depth: u32) -> tamarin_term::lterm::LNTerm {
+        match if depth == 0 { below(2) } else { below(4) } {
+            0 => var_term(LVar::new(
+                ["x", "y"][below(2) as usize],
+                LSort::Msg,
+                below(3),
+            )),
+            1 => Term::Lit(Lit::Con(Name::new(
+                NameTag::Pub,
+                ["a", "b"][below(2) as usize],
+            ))),
+            _ => unsafe_f_app(
+                FunSym::NoEq(pair_sym()),
+                vec![term(below, depth - 1), term(below, depth - 1)],
+            ),
+        }
+    }
+    let (mut negatives, mut repeats) = (0, 0);
+    for _ in 0..2000 {
+        let mut sys = System::empty();
+        let n = 1 + below(5);
+        let mut terms = Vec::new();
+        let mut goals = Vec::new();
+        let mut nodes = Vec::new();
+        for k in 0..n {
+            let t = term(&mut below, 2);
+            terms.push(t.clone());
+            // Known and unknown fact caches alike.
+            let fa = if below(2) == 0 {
+                LNFact::fresh(FactTag::Ku, vec![t])
+            } else {
+                LNFact::new(FactTag::Ku, vec![t])
+            };
+            let id = LVar::new("i", LSort::Node, k);
+            if below(2) == 0 {
+                goals.push((Goal::Action(id, fa), Default::default()));
+            } else {
+                nodes.push((
+                    id,
+                    crate::rule::Rule::new(
+                        crate::rule::RuleInfo::Intr(crate::rule::IntrRuleACInfo::Coerce),
+                        vec![],
+                        vec![],
+                        vec![fa],
+                    ),
+                ));
+            }
+        }
+        {
+            let c = sys.content_mut();
+            c.goals = std::sync::Arc::new(goals);
+            c.nodes = std::sync::Arc::new(nodes);
+        }
+        let repeated = (0..terms.len()).any(|i| (i + 1..terms.len()).any(|j| terms[i] == terms[j]));
+        let answer = ku_terms_may_repeat(&sys);
+        if repeated {
+            repeats += 1;
+            assert!(answer, "missed a repeated KU term: {terms:?}");
+        } else if !answer {
+            negatives += 1;
+        }
+    }
+    assert!(repeats > 100 && negatives > 100, "{repeats} {negatives}");
 }

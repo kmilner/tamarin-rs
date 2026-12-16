@@ -12,8 +12,13 @@ worker count, the script ran HS, RS, then RS followed by HS replay.
 RS+HS measures the time to prove with Rust and replay the proof with Haskell.
 Percentages are relative to HS. Each cell is a single run, with wall times
 varying by about ±10%. Peak memory is the largest combined RSS of the prover
-and its children, including Maude, sampled every 20 ms. This command reproduces
-the time and memory limits on Linux with systemd.
+and its children, including Maude, sampled every 20 ms. RS ran on the Maude
+algebra backend, the default of the build the tables were measured with.
+`scripts/bench.sh` runs RS on the default backend of the binary it is given,
+which is now `native` (README, "Algebra backends"); build with
+`cargo build --release --no-default-features` to measure the Maude backend
+again. This command reproduces the time and memory limits on Linux with
+systemd.
 
 ```bash
 systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 \
@@ -139,6 +144,15 @@ Diagnostics on standard error can differ:
   it writes to standard error, and any other side effect, then shows up only
   with several workers. Its answers for those cases are discarded.
 
+A failure of the algebra backend follows the same rule (on Maude an exchange
+that fails for good in a simplifier pass without an error channel; on
+`--algebra-backend=native` or `proved-only` a request the backend does not
+support or one that exhausts its search budget). The failure belongs to the case that ran
+into it. That case publishes nothing from then on and ends in the failure,
+which fails the run only if a serial run would have used the case's result.
+The failure of a case that is discarded is discarded with it, whether or not
+the case had been cancelled when it failed.
+
 Two cases fall outside that guarantee. An internal error (a panic) in a case
 that a serial run never reaches still aborts the run. With
 `TAM_PROVE_DEADLINE_MS` set, a case that several workers started before the
@@ -153,6 +167,12 @@ A branch uses a Maude process of its own when the pool has one free, and
 otherwise shares its parent's. Branches that share a process take turns on it,
 each Maude call running to completion. With `--maude-processes=1`, branches
 are searched in parallel and only their Maude calls queue.
+
+`--algebra-backend=native` and `proved-only` have no processes to share.
+Their branches call the Lean library on their own workers at the same time
+and share only the session's memoized answers, so nothing queues and nothing
+is interrupted on behalf of an earlier branch; `--maude-processes` has no
+effect.
 
 ## Memory limits
 

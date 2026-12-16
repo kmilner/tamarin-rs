@@ -22,7 +22,7 @@
 use super::sources::Source;
 use crate::prove::ProveError;
 use std::sync::{Arc, OnceLock};
-use tamarin_term::maude_proc::{MaudeHandle, MaudePool, OwnedPooledMaude};
+use tamarin_term::algebra_session::{AlgebraSession, MaudePool, OwnedPooledMaude};
 use tamarin_utils::cancellation;
 
 use crate::rule::IntrRuleAC;
@@ -189,10 +189,10 @@ pub struct ProofContextShared {
 /// Minimum-viable context for the solver loop.
 #[derive(Debug, Clone)]
 pub struct ProofContext {
-    pub maude: MaudeHandle,
+    pub algebra: AlgebraSession,
     /// Optional pool of additional Maude subprocesses. Parallel work leases
-    /// one per task instead of serialising on `maude`'s IPC mutex, and falls
-    /// back to `maude` when none is free. `None` means only `maude` exists
+    /// one per task instead of serialising on `algebra`'s IPC mutex, and falls
+    /// back to `algebra` when none is free. `None` means only `algebra` exists
     /// and every task shares it.
     pub maude_pool: Option<std::sync::Arc<MaudePool>>,
     /// Which expanded proof nodes retain their constraint systems.
@@ -318,7 +318,7 @@ pub(crate) trait SourceProvider: std::fmt::Debug + Send + Sync {
         true
     }
 
-    fn materialize(&self, maude: &MaudeHandle) -> Result<SharedSources, ProveError>;
+    fn materialize(&self, algebra: &AlgebraSession) -> Result<SharedSources, ProveError>;
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ pub(crate) struct FailingSourceProvider;
 
 #[cfg(test)]
 impl SourceProvider for FailingSourceProvider {
-    fn materialize(&self, _: &MaudeHandle) -> Result<SharedSources, ProveError> {
+    fn materialize(&self, _: &AlgebraSession) -> Result<SharedSources, ProveError> {
         Err(ProveError::Guarded("bad source".into()))
     }
 }
@@ -448,8 +448,8 @@ pub enum CutStrategy {
 impl ProofContext {
     /// Build a standalone context without theory macros. Use `with_options`
     /// to supply the macro environment when rules retain unexpanded E halves.
-    pub fn new(maude: MaudeHandle, rules: Vec<OpenProtoRule>) -> Self {
-        Self::with_options(maude, rules, ProofContextOptions::default())
+    pub fn new(algebra: AlgebraSession, rules: Vec<OpenProtoRule>) -> Self {
+        Self::with_options(algebra, rules, ProofContextOptions::default())
     }
 
     /// Number of protocol-class rules, including non-constructor/non-destructor
@@ -472,9 +472,9 @@ impl ProofContext {
     }
 
     /// Use the assigned Maude process for this task and its nested reductions.
-    pub fn with_swapped_maude(&self, maude: MaudeHandle) -> Self {
+    pub fn with_swapped_algebra(&self, algebra: AlgebraSession) -> Self {
         let mut worker = self.clone();
-        worker.maude = maude;
+        worker.algebra = algebra;
         worker.maude_pool = None;
         worker
     }
@@ -482,7 +482,7 @@ impl ProofContext {
     pub(crate) fn for_dfs_case(&self, lease: Option<&OwnedPooledMaude>) -> Self {
         let mut worker = self.clone();
         if let Some(lease) = lease {
-            worker.maude = lease.handle().clone();
+            worker.algebra = lease.handle().clone();
         }
         worker
     }
@@ -491,13 +491,20 @@ impl ProofContext {
     /// private iteration view so their recursive reads never enter the cache.
     pub(crate) fn ensure_saturated(&self) -> Result<SharedSources, ProveError> {
         match &self.sources {
-            ContextSources::Session(provider) => provider.materialize(&self.maude),
+            ContextSources::Session(provider) => provider.materialize(&self.algebra),
             ContextSources::Materialized => Ok(self.full_sources.clone()),
             ContextSources::Local(local) => {
                 let slot = local.get_or_init(Arc::default);
                 slot.get_or_build(|| {
                     let ctx = self.clone();
-                    move || ctx.build_sources()
+                    move || {
+                        let algebra = ctx.algebra.clone();
+                        let built = ctx.build_sources()?;
+                        // Copies of this context read the set. One built
+                        // past a failed algebra query is not stored.
+                        algebra.check_backend_status()?;
+                        Ok(built)
+                    }
                 })
             }
         }
@@ -554,7 +561,7 @@ impl ProofContext {
     /// constructor rules, special rules, the theory-specific MSet/Xor
     /// rules, the narrowing-based destruction rules for user-defined
     /// symbols, then the DH/BP cached variants — all in HS order.
-    /// Depends only on `sig` and `maude`.
+    /// Depends only on `sig` and `algebra`.
     ///
     /// Mirrors Haskell's `addMessageDeductionRuleVariants`:
     ///
@@ -587,10 +594,10 @@ impl ProofContext {
     /// cache once per theory before checking/permuting it.
     pub(crate) fn assemble_intruder_rules(
         sig: &tamarin_term::maude_sig::MaudeSig,
-        maude: &MaudeHandle,
+        algebra: &AlgebraSession,
         initial: &[IntrRuleAC],
-    ) -> Result<Vec<IntrRuleAC>, tamarin_term::maude_proc::MaudeError> {
-        let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(maude, sig)?;
+    ) -> Result<Vec<IntrRuleAC>, tamarin_term::algebra_session::AlgebraError> {
+        let mut intruder_rules = crate::intruder_rules::subterm_constructor_rules(algebra, sig)?;
         intruder_rules.extend(crate::intruder_rules::special_intruder_rules());
         // Union construction and decomposition supply multiset KU sources
         // and KD chain extensions (`multisetIntruderRules`, IntruderRules.hs).
@@ -614,11 +621,11 @@ impl ProofContext {
         // AC first, then NoEq; appended after `rules0` and before the
         // DH/BP cached variants.
         intruder_rules.extend(crate::intruder_rules::destruction_rules_ac(
-            maude,
+            algebra,
             &sig.ac_user_fun_syms(),
         )?);
         intruder_rules.extend(crate::intruder_rules::destruction_rules_no_eq(
-            maude,
+            algebra,
             &sig.no_eq_fun_syms(),
         )?);
         // DH / BP intruder variants — port of HS
@@ -655,11 +662,20 @@ impl ProofContext {
         // subterm + special rules.  When BP is enabled HS adds DH
         // FIRST (the list `[mkDhIntruderVariants, mkBpIntruderVariants]`
         // — TheoryLoader.hs).
+        //
+        // Proved-only uses the rules of a file only once they were checked
+        // against the rules built from the proved variants, once per process
+        // (`intruder_variants::require_certified`).
+        use crate::intruder_variants::{require_certified, IntruderVariantsFile};
+        if sig.enable_dh || sig.enable_bp {
+            let dh = crate::intruder_variants::mk_dh_intruder_variants(sig);
+            require_certified(IntruderVariantsFile::Dh, &dh, algebra.backend())?;
+            intruder_rules.extend(dh);
+        }
         if sig.enable_bp {
-            intruder_rules.extend(crate::intruder_variants::mk_dh_intruder_variants(sig));
-            intruder_rules.extend(crate::intruder_variants::mk_bp_intruder_variants(sig));
-        } else if sig.enable_dh {
-            intruder_rules.extend(crate::intruder_variants::mk_dh_intruder_variants(sig));
+            let bp = crate::intruder_variants::mk_bp_intruder_variants(sig);
+            require_certified(IntruderVariantsFile::Bp, &bp, algebra.backend())?;
+            intruder_rules.extend(bp);
         }
         // HS `addIntrRuleACsAfterTranslate rs'` is `nub (rs ++ rs')`:
         // source-declared cache entries lead, generated rules follow, and the
@@ -786,11 +802,11 @@ impl ProofContext {
 
     /// Build a context with explicit theory-wide options.
     pub fn with_options(
-        maude: MaudeHandle,
+        algebra: AlgebraSession,
         rules: Vec<OpenProtoRule>,
         options: ProofContextOptions,
     ) -> Self {
-        Self::try_with_options(maude, rules, options)
+        Self::try_with_options(algebra, rules, options)
             .expect("prepare protocol-rule variants for proof context")
     }
 
@@ -798,7 +814,7 @@ impl ProofContext {
     /// variant preparation. Frontends use this form so a broken transport
     /// cannot be mistaken for a rule with no variants.
     pub fn try_with_options(
-        maude: MaudeHandle,
+        algebra: AlgebraSession,
         rules: Vec<OpenProtoRule>,
         options: ProofContextOptions,
     ) -> Result<Self, crate::tools::rule_variants::VariantsError> {
@@ -823,7 +839,7 @@ impl ProofContext {
             .partition(|restriction| crate::guarded::is_safety_formula(restriction));
         // Inherit the maude signature from the handle so we can
         // synthesise per-symbol construction rules.
-        let sig = maude.maude_sig();
+        let sig = algebra.maude_sig();
         // Injected cache = the theory's once-per-load NDC-checked rules,
         // consumed verbatim (HS `closeRuleCache` on `_thyCache`).
         // Without one, assemble from the signature and apply the NDC
@@ -832,7 +848,7 @@ impl ProofContext {
         let intruder_rules: IntrRuleCache = match intr_override {
             Some(cache) => cache,
             None => IntrRuleCache::from(Self::ndc_check_cache_order(
-                Self::assemble_intruder_rules(&sig, &maude, &[])?,
+                Self::assemble_intruder_rules(&sig, &algebra, &[])?,
             )),
         };
         Self::dump_intruder_rules(&intruder_rules);
@@ -866,10 +882,10 @@ impl ProofContext {
                 .collect();
         }
         if !loop_breakers_prepared || has_explicit_variants {
-            annotate_loop_breakers(&mut rules.iter_mut().collect::<Vec<_>>(), &maude)?;
+            annotate_loop_breakers(&mut rules.iter_mut().collect::<Vec<_>>(), &algebra)?;
         }
         for rule in &mut rules {
-            crate::tools::rule_variants::prepare_open_rule_variant(rule, &maude)?;
+            crate::tools::rule_variants::prepare_open_rule_variant(rule, &algebra)?;
         }
         // Identical closed members must not create duplicate source cases.
         let rules = tamarin_utils::prelude_ext::nub(rules);
@@ -901,7 +917,7 @@ impl ProofContext {
             parameters = parameters.with_saturation_limit(limit);
         }
         let mut ctx = ProofContext {
-            maude,
+            algebra,
             maude_pool,
             sys_retention,
             show_saturation_steps,
@@ -954,8 +970,8 @@ impl ProofContext {
 /// variants just to copy that one field back.
 pub(crate) fn annotate_loop_breakers(
     rules: &mut [&mut OpenProtoRule],
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-) -> Result<(), tamarin_term::maude_proc::MaudeError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
     use crate::rule::PremIdx;
 
     // HS keys the relation nodes by the WHOLE closed theory item under its
@@ -1117,7 +1133,7 @@ pub(crate) fn annotate_loop_breakers(
                         for prem in prem_insts {
                             let mut fresh = tamarin_term::lterm::avoid(prem);
                             let conc_fresh = tamarin_term::lterm::rename(conc.clone(), &mut fresh);
-                            if crate::rule::unifiable_ln_facts(maude, &conc_fresh, prem)? {
+                            if crate::rule::unifiable_ln_facts(algebra, &conc_fresh, prem)? {
                                 conc_unifies = true;
                                 break 'concs;
                             }
@@ -1161,8 +1177,8 @@ pub(crate) fn annotate_loop_breakers(
 /// rules they hand the pass, and in what order.
 pub fn annotate_theory_loop_breakers(
     theory: &mut crate::theory::Theory,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
-) -> Result<(), tamarin_term::maude_proc::MaudeError> {
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
     use crate::theory::TheoryItem;
     let mut rules: Vec<&mut OpenProtoRule> = theory
         .items
@@ -1172,7 +1188,7 @@ pub fn annotate_theory_loop_breakers(
             _ => None,
         })
         .collect();
-    annotate_loop_breakers(&mut rules, maude)
+    annotate_loop_breakers(&mut rules, algebra)
 }
 
 #[cfg(test)]
@@ -1239,5 +1255,100 @@ mod tests {
             })
             .unwrap();
         assert!(Arc::ptr_eq(&results[0], &results[1]));
+    }
+
+    /// A saturation that finishes under a failed job may rest on the
+    /// placeholders of its failed algebra queries. The slot stays empty
+    /// whether the job failed before the build or in it, and whether the
+    /// build reports the failure, as the session's builds do, or comes back
+    /// with a value. The failure stays with the job, and the next request
+    /// builds again.
+    #[test]
+    fn saturation_finished_under_a_failed_job_is_not_published() {
+        use tamarin_utils::cancellation::{self, CancellationGuard, CancellationScope, JobFailure};
+        struct Failed;
+        impl JobFailure for Failed {
+            fn escalate(&self) {
+                panic!("the job's result is not used");
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let slot = Arc::new(SourceSlot::default());
+        let attempt = slot.clone();
+        pool.install(move || {
+            let job = CancellationScope::job(None);
+            let _guard = CancellationGuard::new(Some(job.token()));
+            let silent = attempt.get_or_build(|| {
+                move || {
+                    cancellation::fail_job(|| Arc::new(Failed)).unwrap();
+                    Ok(Arc::new(Vec::new()))
+                }
+            });
+            assert_eq!(silent.err(), Some(ProveError::Cancelled));
+            assert!(attempt.ready.get().is_none());
+            assert!(job.token().own_failure().is_some());
+
+            // The job has failed already.
+            let late = attempt.get_or_build(|| || Ok(Arc::new(Vec::new())));
+            assert_eq!(late.err(), Some(ProveError::Cancelled));
+            let reported = attempt.get_or_build(|| {
+                || match tamarin_term::algebra_session::job_status() {
+                    Ok(()) => panic!("the job has failed"),
+                    Err(error) => Err(error.into()),
+                }
+            });
+            assert!(
+                matches!(reported, Err(ProveError::Maude(_))),
+                "{reported:?}"
+            );
+            assert!(attempt.ready.get().is_none());
+        });
+
+        let retry = slot.clone();
+        let built = pool
+            .install(move || retry.get_or_build(|| || Ok(Arc::new(Vec::new()))))
+            .unwrap();
+        assert!(Arc::ptr_eq(&built, slot.ready.get().unwrap()));
+    }
+
+    /// A saturation that finishes under a cancelled request may rest on
+    /// placeholders for cancelled algebra queries. Not even its `Ok` may be
+    /// shared: the slot stays empty, the request sees a cancellation, and
+    /// the next request builds again.
+    #[test]
+    fn saturation_finished_under_cancellation_is_not_published() {
+        use tamarin_utils::cancellation::{CancellationGuard, CancellationToken};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let slot = Arc::new(SourceSlot::default());
+        let attempt = slot.clone();
+        let cancelled = pool.install(move || {
+            let token = CancellationToken::default();
+            let _guard = CancellationGuard::new(Some(token.clone()));
+            attempt.get_or_build(|| {
+                move || {
+                    // The request is cancelled while its build is running,
+                    // and the build still comes back with a value.
+                    token.request_cancel();
+                    Ok(Arc::new(Vec::new()))
+                }
+            })
+        });
+        assert_eq!(cancelled.err(), Some(ProveError::Cancelled));
+        assert!(slot.ready.get().is_none());
+
+        let retry = slot.clone();
+        let built = pool
+            .install(move || retry.get_or_build(|| || Ok(Arc::new(Vec::new()))))
+            .unwrap();
+        assert!(Arc::ptr_eq(&built, slot.ready.get().unwrap()));
     }
 }

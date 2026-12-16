@@ -186,6 +186,10 @@ pub struct Args {
     pub trace_dot: Option<String>,
     pub graph_simplification: Option<String>,
 
+    /// Algebra dispatch; proved-only and native are experimental and never
+    /// start Maude.
+    pub algebra_backend: tamarin_term::algebra_backend::AlgebraBackend,
+
     // Tool paths.
     pub maude_path: Option<String>,
     pub dot_path: Option<String>,
@@ -327,10 +331,33 @@ struct LoadOpts {
     replication_bound: Option<u32>,
 }
 
+/// The help of `--algebra-backend`, which names the default of this build.
+fn algebra_backend_help() -> String {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    let default = match AlgebraBackend::default() {
+        AlgebraBackend::Native => "native; the installation self-test `test` runs on maude",
+        _ => "maude in this build without lean-unification; native in a default build",
+    };
+    format!(
+        "Algebra backend (default: {default}). proved-only answers every algebra query that \
+         reaches the backend with proved code, and the solver sends it every unification, \
+         normal-form verdict and match; what Rust still decides is listed in README.md, \
+         \"What is trusted\". native answers each query the Maude backend hands to Maude with \
+         proved code, and every other query exactly as the Maude backend does, which settles \
+         free unification, normal-form checks and matching without AC in Rust. Both need \
+         lean-unification and never start Maude, so --with-maude and --maude-processes do not \
+         apply to them"
+    )
+}
+
 /// External-tool paths and Rust-side parallelism knobs; `global` like the
-/// loader flags (every mode probes maude, interactive also renders graphs).
+/// loader flags (Maude-backed modes probe maude; interactive also renders graphs).
 #[derive(Debug, Clone, ClapArgs)]
 struct ToolOpts {
+    #[arg(long = "algebra-backend", global = true, value_name = "BACKEND",
+          value_parser = ["maude", "proved-only", "native"], help = algebra_backend_help())]
+    algebra_backend: Option<String>,
+
     /// Path to the maude binary (default: `maude` on $PATH)
     #[arg(long = "with-maude", global = true, num_args = 0..=1, require_equals = true,
           default_missing_value = "maude", value_name = "PATH")]
@@ -458,7 +485,7 @@ struct InteractiveOpts {
 #[command(
     name = "tamarin-rs",
     version = RUST_VERSION,
-    long_version = LONG_VERSION,
+    long_version = LONG_VERSION.as_str(),
     about = "Security protocol analysis and verification (Rust port of the Tamarin prover)",
     arg_required_else_help = true,
     // A repeated scalar flag is last-occurrence-wins, matching HS cmdargs
@@ -731,6 +758,15 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
         output_module: cli.batch.output_module,
         trace_json: cli.batch.trace_json,
         trace_dot: cli.batch.trace_dot,
+        algebra_backend: match cli.tools.algebra_backend.as_deref() {
+            Some(value) => value.parse().expect("clap validates algebra backend"),
+            // The installation self-test checks the Maude installation, so
+            // it runs on Maude unless a backend is named.
+            None if matches!(cli.cmd, Some(Cmd::Test { .. })) => {
+                tamarin_term::algebra_backend::AlgebraBackend::Maude
+            }
+            None => Default::default(),
+        },
         graph_simplification: cli.batch.graph_simplification,
         maude_path: cli.tools.maude_path,
         dot_path: cli.tools.dot_path,
@@ -805,8 +841,20 @@ pub(crate) const GIT_BRANCH: &str = env!("TAMARIN_GIT_BRANCH");
 pub(crate) const BUILD_TIMESTAMP: &str = env!("TAMARIN_BUILD_TIMESTAMP");
 
 /// Keep the upstream version on the first line for batch-tamarin's detection,
-/// alongside the Rust revision and the build provenance `build.rs` records.
-const LONG_VERSION: &str = concat!(
+/// alongside the Rust revision and the build provenance `build.rs` records,
+/// and, in a build with the Lean backends, what the build of the linked
+/// tamarin-algebra checked and of which source.
+static LONG_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut text = BUILD_VERSION.to_owned();
+    if let Some(build) = tamarin_term::algebra_backend::algebra_build() {
+        let pinned = tamarin_term::algebra_backend::pinned_algebra_revision();
+        text.push('\n');
+        text.push_str(&build.describe(pinned));
+    }
+    text
+});
+
+const BUILD_VERSION: &str = concat!(
     env!("TAMARIN_RS_VERSION"),
     " (Rust port of tamarin-prover ",
     env!("CARGO_PKG_VERSION"),

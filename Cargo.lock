@@ -1414,6 +1414,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "tamarin-algebra-sys"
+version = "0.1.0"
+source = "git+https://github.com/kmilner/tamarin-algebra.git?rev=a0a36fb9b1871c4d562ac8d18cf879134165c298#a0a36fb9b1871c4d562ac8d18cf879134165c298"
+
+[[package]]
 name = "tamarin-build"
 version = "1.13.0"
 
@@ -1490,6 +1495,9 @@ name = "tamarin-term"
 version = "1.13.0"
 dependencies = [
  "parking_lot",
+ "rayon",
+ "rustc-hash",
+ "tamarin-algebra-sys",
  "tamarin-build",
  "tamarin-test-support",
  "tamarin-utils",

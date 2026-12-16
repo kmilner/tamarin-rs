@@ -888,10 +888,10 @@ pub(crate) fn rule_facts(r: &IntrRuleAC) -> impl Iterator<Item = &LNFact> {
 ///     Just eqs' -> any isRenamingPerRule (unifs eqs' hnd)
 /// ```
 pub fn equal_rule_up_to_renaming_ignoring_names(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -928,7 +928,7 @@ pub fn equal_rule_up_to_renaming_ignoring_names(
     let vars_r1 = rule_vars(r1);
     let vars_r2 = rule_vars(r2);
     // HS unifies purely, so a failed backend is an error, never "unequal".
-    let unifs = maude.unify(&term_eqs)?;
+    let unifs = algebra.unify(&term_eqs)?;
     // For each unifier `subst`: check `isRenaming (restrictVFresh vars_r1 subst)
     //                       && isRenaming (restrictVFresh vars_r2 subst)`.
     // The unifier comes back as `Vec<(LVar, LNTerm)>` — treat as VFresh.
@@ -952,11 +952,11 @@ pub fn equal_rule_up_to_renaming_ignoring_names(
 ///                 else return False
 /// ```
 pub fn equal_rule_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
-    Ok(r1.info == r2.info && equal_rule_up_to_renaming_ignoring_names(maude, r1, r2)?)
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+    Ok(r1.info == r2.info && equal_rule_up_to_renaming_ignoring_names(algebra, r1, r2)?)
 }
 
 /// `equalDuplicateRuleUpToRenaming` — port of
@@ -970,12 +970,12 @@ pub fn equal_rule_up_to_renaming(
 /// `r2` is renamed apart from `r1` first, so rules that merely share
 /// variable identities do not compare equal by accident.
 pub fn equal_duplicate_rule_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     let r2_apart = tamarin_term::lterm::rename_avoiding(r2.clone(), r1);
-    equal_rule_up_to_renaming_ignoring_names(maude, r1, &r2_apart)
+    equal_rule_up_to_renaming_ignoring_names(algebra, r1, &r2_apart)
 }
 
 /// `equalSubsetRuleUpToRenaming` — port of
@@ -1001,10 +1001,10 @@ pub fn equal_duplicate_rule_up_to_renaming(
 /// BOTH rules) and applying it to both rules, `r2`'s premises are a SET
 /// subset of `r1`'s premises — i.e. the peer `r2` subsumes `r1`.
 pub fn equal_subset_rule_up_to_renaming(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     r1: &IntrRuleAC,
     r2: &IntrRuleAC,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::rewriting::Equal;
     use tamarin_term::subst_vfresh::LNSubstVFresh;
 
@@ -1014,7 +1014,7 @@ pub fn equal_subset_rule_up_to_renaming(
         _ => return Ok(false),
     };
     let unifs = unify_ln_fact_eqs(
-        maude,
+        algebra,
         &[Equal {
             lhs: co2.clone(),
             rhs: co1.clone(),
@@ -1055,7 +1055,7 @@ pub fn equal_subset_rule_up_to_renaming(
 // `unifyLNFactEqs`, `unifiableLNFacts`.
 // =============================================================================
 
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::rewriting::Equal;
 
 /// The term equations of fact equations, or `None` when a pair differs in tag
@@ -1081,60 +1081,104 @@ fn fact_term_eqs<'a>(
 /// HS `unifyLNFactEqs` (Theory/Model/Fact.hs): the AC unifiers of a list
 /// of fact equations, one `(var, term)` list per unifier.
 pub fn unify_ln_fact_eqs(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     eqs: &[Equal<LNFact>],
-) -> Result<Vec<Vec<(LVar, LNTerm)>>, MaudeError> {
+) -> Result<Vec<Vec<(LVar, LNTerm)>>, AlgebraError> {
     match fact_term_eqs(eqs.iter().map(|e| (&e.lhs, &e.rhs))) {
         None => Ok(Vec::new()),
         Some(term_eqs) if term_eqs.is_empty() => Ok(vec![Vec::new()]),
-        Some(term_eqs) => maude.unify(&term_eqs),
+        Some(term_eqs) => algebra.unify(&term_eqs),
     }
 }
 
 /// The verdict on a fact-equation list: unifiable iff it has a unifier.
 fn unifiable_fact_eqs(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     term_eqs: Option<Vec<Equal<LNTerm>>>,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     match term_eqs {
         None => Ok(false),
         Some(eqs) if eqs.is_empty() => Ok(true),
-        Some(eqs) => maude.unifiable(&eqs),
+        Some(eqs) => algebra.unifiable(&eqs),
     }
 }
 
 /// HS `unifiableLNFacts` (Theory/Model/Fact.hs), through the memoised
 /// `maude.unifiable`.
 pub fn unifiable_ln_facts(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     f1: &LNFact,
     f2: &LNFact,
-) -> Result<bool, MaudeError> {
-    unifiable_fact_eqs(maude, fact_term_eqs([(f1, f2)]))
+) -> Result<bool, AlgebraError> {
+    unifiable_fact_eqs(algebra, fact_term_eqs([(f1, f2)]))
+}
+
+/// A summary of the fields [`unifiable_rule_ac_insts`] compares before it
+/// asks the algebra: the kind and name of the rule info and the numbers of
+/// premises and conclusions. It reads nothing else and is the same for equal
+/// fields, so two rules with different keys differ in their infos or fact
+/// counts, and [`unifiable_rule_ac_insts`] answers `false` for them without a
+/// unification problem. Equal keys say nothing.
+pub fn unifiability_key(rule: &RuleACInst) -> u64 {
+    /// The length of a name and its last seven bytes.
+    fn name_bits(name: &[u8]) -> u64 {
+        let tail = name[name.len().saturating_sub(7)..]
+            .iter()
+            .fold(0, |bits, byte| (bits << 8) | u64::from(*byte));
+        ((name.len() as u64) << 56) ^ tail
+    }
+    let (kind, name) = match &rule.info {
+        RuleInfo::Proto(info) => match info.name {
+            ProtoRuleName::Fresh => (0, 0),
+            ProtoRuleName::Stand(name) => (1, name_bits(name.as_bytes())),
+        },
+        RuleInfo::Intr(info) => match info {
+            IntrRuleACInfo::ConstrRule { name, .. } => (2, name_bits(name)),
+            IntrRuleACInfo::DestrRule { name, .. } => (3, name_bits(name)),
+            IntrRuleACInfo::Coerce => (4, 0),
+            IntrRuleACInfo::IRecv => (5, 0),
+            IntrRuleACInfo::ISend => (6, 0),
+            IntrRuleACInfo::PubConstr => (7, 0),
+            IntrRuleACInfo::NatConstr => (8, 0),
+            IntrRuleACInfo::FreshConstr => (9, 0),
+            IntrRuleACInfo::IEquality => (10, 0),
+        },
+    };
+    const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
+    let counts = ((rule.premises.len() as u64) << 32) ^ rule.conclusions.len() as u64;
+    ((kind as u64).wrapping_mul(MIX) ^ name).wrapping_mul(MIX) ^ counts
 }
 
 /// HS `unifiableRuleACInsts` / `unifyRuleACInstEqs` (Theory/Model/Rule.hs),
 /// through the memoised `maude.unifiable`.
 pub fn unifiable_rule_ac_insts(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     r1: &RuleACInst,
     r2: &RuleACInst,
-) -> Result<bool, MaudeError> {
-    if r1 == r2 {
-        return Ok(true);
-    }
+) -> Result<bool, AlgebraError> {
+    // Rules with different infos or fact counts differ, so the equality
+    // test below would fail for them too; reading the info once answers
+    // the common case of rules of different steps.
     if r1.info != r2.info
         || r1.premises.len() != r2.premises.len()
         || r1.conclusions.len() != r2.conclusions.len()
     {
         return Ok(false);
     }
+    // `r1 == r2`, whose info comparison has just succeeded.
+    if r1.premises == r2.premises
+        && r1.conclusions == r2.conclusions
+        && r1.actions == r2.actions
+        && r1.new_vars == r2.new_vars
+    {
+        return Ok(true);
+    }
     let pairs = r1
         .premises
         .iter()
         .zip(&r2.premises)
         .chain(r1.conclusions.iter().zip(&r2.conclusions));
-    unifiable_fact_eqs(maude, fact_term_eqs(pairs))
+    unifiable_fact_eqs(algebra, fact_term_eqs(pairs))
 }
 
 // =============================================================================

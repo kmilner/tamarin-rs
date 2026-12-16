@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use tamarin_utils::fresh::after_index;
 
 use crate::constraint::constraints::NodeId;
 use crate::constraint::solver::context::ProofContext;
@@ -118,14 +117,14 @@ fn collect_contradictions(
     // 6. ForbiddenExp (Contradictions.hs `hasForbiddenExp`).  Drops Exp-down rule
     //    instances whose g is simple, whose MsgVar args are KU-known earlier,
     //    and whose exponent factors are already in the up-premise.  enableDH.
-    if ctxt.maude.maude_sig().enable_dh && has_forbidden_exp(sys, &ab_adj) {
+    if ctxt.algebra.maude_sig().enable_dh && has_forbidden_exp(sys, &ab_adj) {
         found!(Contradiction::ForbiddenExp);
     }
     // 7. ForbiddenBP (Contradictions.hs `hasForbiddenBP`).  Drops Pmult-down /
     //    Emap-down rule instances violating BP normal-form (redundant scalars,
     //    simplifiable em-then-exp compositions, Emap tag-order violations).
     //    enableBP.  (Chen_Kudla::key_agreement_reachable relies on this.)
-    if ctxt.maude.maude_sig().enable_bp && has_forbidden_bp(sys) {
+    if ctxt.algebra.maude_sig().enable_bp && has_forbidden_bp(sys) {
         found!(Contradiction::ForbiddenBP);
     }
     // 8. ForbiddenChain.
@@ -165,34 +164,144 @@ fn has_non_normal_terms(
     sys: &System,
 ) -> Result<bool, crate::prove::ProveError> {
     // Without reducible symbols every term is in normal form.
-    let sig = ctx.maude.maude_sig();
-    if sig.reducible_fun_syms.is_empty() {
+    let sig = ctx.algebra.maude_sig();
+    // Proved-only asks the proved normalizer even here.
+    if sig.reducible_fun_syms.is_empty() && ctx.algebra.backend().may_decide_normal_forms_in_rust()
+    {
         return Ok(false);
     }
     let failed = |error| crate::prove::ProveError::maude("normal-form check", error);
     let irreducible = &sig.irreducible_fun_syms_fast;
     let mut memo = NfMemo::default();
 
-    for (_, rule) in sys.nodes.iter() {
-        for f in rule
-            .premises
-            .iter()
-            .chain(&rule.conclusions)
-            .chain(&rule.actions)
-        {
-            for t in f.terms().iter() {
-                if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
+    NF_FACTS.with(|cache| -> Result<bool, crate::prove::ProveError> {
+        let mut cache = cache.borrow_mut();
+        let cache = cache.for_session(&sig, ctx.algebra.backend());
+        for (_, rule) in sys.nodes.iter() {
+            for f in rule
+                .premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+            {
+                let terms = f.terms_arc();
+                let known = cache.knows(terms);
+                #[cfg(feature = "nf-fact-cache-check")]
+                let known = {
+                    let mut fresh = NfMemo::default();
+                    let mut any = false;
+                    for t in terms.iter() {
+                        any |= any_non_nf(&ctx.algebra, &sig, irreducible, &mut fresh, t)
+                            .map_err(failed)?;
+                    }
+                    assert!(
+                        !(known && any),
+                        "nf fact cache check: a remembered fact has a non-normal term"
+                    );
+                    false
+                };
+                if known {
+                    continue;
+                }
+                for t in terms.iter() {
+                    if any_non_nf(&ctx.algebra, &sig, irreducible, &mut memo, t).map_err(failed)? {
+                        return Ok(true);
+                    }
+                }
+                cache.remember(terms);
+            }
+            for t in &rule.new_vars {
+                if any_non_nf(&ctx.algebra, &sig, irreducible, &mut memo, t).map_err(failed)? {
                     return Ok(true);
                 }
             }
         }
-        for t in &rule.new_vars {
-            if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
-                return Ok(true);
+        Ok(false)
+    })
+}
+
+/// The fact term lists that [`has_non_normal_terms`] found free of
+/// non-normal terms, for one signature and backend: the verdict is a pure
+/// function of those and the terms (see [`NfMemo`]), and a node's facts are
+/// mostly the same `Arc`-shared lists from one system to the next.  An entry
+/// is keyed by its list's address and holds the list, so the address cannot
+/// be reused by another list while the entry lives; a list rebuilt with the
+/// same content is simply checked again.  The cache is per thread and starts
+/// over when the signature or backend changes.  It keeps two generations of
+/// at most [`NfFacts::LIMIT`] entries each: a full young generation becomes
+/// the old one, dropping the previous old one, and a list found in the old
+/// generation moves back to the young one.
+#[derive(Default)]
+struct NfFacts {
+    session: Option<(
+        std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        tamarin_term::algebra_backend::AlgebraBackend,
+    )>,
+    young: NfLists,
+    old: NfLists,
+}
+
+type NfLists = tamarin_utils::FastMap<usize, std::sync::Arc<[tamarin_term::lterm::LNTerm]>>;
+
+impl NfFacts {
+    const LIMIT: usize = 1 << 12;
+
+    /// This cache for `sig` and `backend`, emptied if it held another's.
+    fn for_session(
+        &mut self,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        backend: tamarin_term::algebra_backend::AlgebraBackend,
+    ) -> &mut Self {
+        let same = self
+            .session
+            .as_ref()
+            .is_some_and(|(s, b)| std::sync::Arc::ptr_eq(s, sig) && *b == backend);
+        if !same {
+            self.young.clear();
+            self.old.clear();
+            self.session = Some((std::sync::Arc::clone(sig), backend));
+        }
+        self
+    }
+
+    fn key(terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) -> usize {
+        std::sync::Arc::as_ptr(terms) as *const tamarin_term::lterm::LNTerm as usize
+    }
+
+    /// Whether `terms` is a list found free of non-normal terms.
+    fn knows(&mut self, terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) -> bool {
+        let key = Self::key(terms);
+        if self
+            .young
+            .get(&key)
+            .is_some_and(|held| std::sync::Arc::ptr_eq(held, terms))
+        {
+            return true;
+        }
+        match self.old.remove(&key) {
+            Some(held) if std::sync::Arc::ptr_eq(&held, terms) => {
+                self.insert(key, held);
+                true
             }
+            _ => false,
         }
     }
-    Ok(false)
+
+    /// Record that `terms` holds no non-normal term.
+    fn remember(&mut self, terms: &std::sync::Arc<[tamarin_term::lterm::LNTerm]>) {
+        self.insert(Self::key(terms), std::sync::Arc::clone(terms));
+    }
+
+    fn insert(&mut self, key: usize, terms: std::sync::Arc<[tamarin_term::lterm::LNTerm]>) {
+        if self.young.len() >= Self::LIMIT {
+            self.old = std::mem::take(&mut self.young);
+        }
+        self.young.insert(key, terms);
+    }
+}
+
+thread_local! {
+    static NF_FACTS: std::cell::RefCell<NfFacts> = std::cell::RefCell::new(NfFacts::default());
 }
 
 /// Candidate-subterm → NF verdict, for ONE [`has_non_normal_terms`] call.
@@ -217,14 +326,14 @@ type NfMemo = tamarin_utils::FastMap<tamarin_term::lterm::LNTerm, bool>;
 /// Maude match per Ac-/C-headed st-rule LHS.
 fn nf_memoized(
     msig: &tamarin_term::maude_sig::MaudeSig,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     if let Some(&hit) = memo.get(t) {
         return Ok(hit);
     }
-    let is_nf = tamarin_term::norm::nf_via_haskell_maude(msig, maude, t)?;
+    let is_nf = tamarin_term::norm::is_normal_on_backend(msig, algebra, t)?;
     memo.insert(t.clone(), is_nf);
     Ok(is_nf)
 }
@@ -232,44 +341,47 @@ fn nf_memoized(
 /// Short-circuiting structural walk: the moment a candidate subterm — a
 /// variable or a reducible-headed `App` (the `_` arm of
 /// `maybe_not_nf_subterms`) — fails the NF check, the system has a
-/// non-normal term.  Constants are in NF; irreducible-headed apps recurse
+/// non-normal term.  Constants are in NF (on proved-only the proved
+/// normalizer is asked about them too); irreducible-headed apps recurse
 /// into their args.  This is the boolean OR of `maybeNonNormalTerms` ∘
 /// `maybeNotNfSubterms` (Norm.hs) over `nf'` (Norm.hs), but without
 /// building the `BTreeSet` of every candidate: the OR needs no ordered
 /// candidate list, and [`NfMemo`] carries the dedup.  The check runs
-/// through `nf_via_haskell_maude` — HS's `nf'` runs in the
+/// through `nf_via_session` — HS's `nf'` runs in the
 /// `WithMaude` reader, and the handle is what lets `struleApplicable`
 /// AC-match the user-`[AC]` cancellation equations (`xorr(x, x) = zeroo`).
 fn any_non_nf(
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     msig: &tamarin_term::maude_sig::MaudeSig,
     irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
-) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
+) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
     use tamarin_term::term::Term;
-    use tamarin_term::vterm::Lit;
     match t {
-        Term::Lit(Lit::Con(_)) => Ok(false),
-        // Bare variables are always in normal form (`go_nf` returns true
-        // for every `Lit`), so skip the NF-check call.
-        Term::Lit(Lit::Var(_)) => Ok(false),
+        // Constants and bare variables are always in normal form (`go_nf`
+        // returns true for every `Lit`), so skip the NF-check call, except
+        // on proved-only, which takes no verdict from Rust and asks the
+        // proved normalizer about both.
+        Term::Lit(_) if algebra.backend().may_decide_normal_forms_in_rust() => Ok(false),
         Term::App(sym, args) if irreducible.contains(sym) => {
             for a in args.iter() {
-                if any_non_nf(maude, msig, irreducible, memo, a)? {
+                if any_non_nf(algebra, msig, irreducible, memo, a)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
-        _ => Ok(!nf_memoized(msig, maude, memo, t)?),
+        _ => Ok(!nf_memoized(msig, algebra, memo, t)?),
     }
 }
 
 /// `maybeNotNfSubterms` — collect subterms that might not be in
 /// normal form.  Constants in NF; irreducible-headed apps recurse
 /// into args; anything else (variables OR reducible-headed apps)
-/// is returned as a candidate.
+/// is returned as a candidate.  Leaving a constant out decides nothing on
+/// any backend: [`SubstNfChecker`] asks only about a candidate the
+/// substitution changes, and no substitution changes a constant.
 ///
 /// Variables MUST be included — for `SubstNfChecker`'s nf check,
 /// a variable `z` becomes a reducible term after the variant subst
@@ -1390,7 +1502,7 @@ fn non_injective_fact_instances<'a>(
             .contains(&k);
         let incompatible_last = if !ordered && sys.last_atom == Some(k) {
             let rules = node_rules.get_or_init(|| sys.node_rule_map());
-            crate::constraint::solver::simplify::non_unifiable_nodes(&ctxt.maude, rules, &j, &k)
+            crate::constraint::solver::simplify::non_unifiable_nodes(&ctxt.algebra, rules, &j, &k)
                 .map_err(|error| crate::prove::ProveError::maude("last-node unification", error))?
         } else {
             false
@@ -1609,7 +1721,7 @@ pub fn maybe_non_normal_terms_nodes(
 /// probes every candidate against that same snapshot). The predicate does
 /// not advance the fresh counter.
 pub struct SubstNfChecker {
-    maude: tamarin_term::maude_proc::MaudeHandle,
+    algebra: tamarin_term::algebra_session::AlgebraSession,
     /// O(1) `Arc` snapshot of `sys.nodes`, pinned at construction.
     /// `System.nodes` is `Arc`-COW (mutations go through `Arc::make_mut`
     /// or wholesale replacement), so this snapshot cannot change under
@@ -1626,29 +1738,696 @@ pub struct SubstNfChecker {
     /// `!Sync` (matching `applied`'s `RefCell`), so the compiler still
     /// rejects any cross-thread `&`-sharing under the web rayon fan-out;
     /// each thread forces its own pinned snapshot independently.
-    base: std::cell::OnceCell<Vec<tamarin_term::lterm::LNTerm>>,
-    /// Per-snapshot cache keyed by the free subst.  Holds, for each
-    /// `base` term, the `fsubst`-applied term `t` together with the pure
-    /// per-term quantities `check()` needs for every probe: `tvars =
-    /// freesList t` and `fresh_start = succ (maxIdx tvars)`.  `terms` is
-    /// fixed between `fsubst` refreshes, so these are computed once here
-    /// instead of once per candidate probe.
-    applied: std::cell::RefCell<
-        Option<(
-            crate::tools::equation_store::LNSubst,
-            Vec<(
-                tamarin_term::lterm::LNTerm,
-                Vec<tamarin_term::lterm::LVar>,
-                u64,
-            )>,
-        )>,
-    >,
+    base: std::cell::OnceCell<std::sync::Arc<[tamarin_term::lterm::LNTerm]>>,
+    /// Per-snapshot cache keyed by the free subst (see [`AppliedTerms`]).
+    applied: std::cell::RefCell<Option<AppliedTerms>>,
+}
+
+thread_local! {
+    /// The last `maybeNonNormalTerms` walk a [`SubstNfChecker`] forced on
+    /// this thread.  Consecutive checkers often pin the same node snapshot
+    /// (one simplification step solves several equations before the nodes
+    /// change), and they share its walk.
+    static LAST_WALK: std::cell::RefCell<Option<LastWalk>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A forced `maybeNonNormalTerms` walk with the node snapshot and signature
+/// it read.  It is the walk of any live snapshot at the same address: a
+/// `Weak` keeps the allocation from being reused while the entry stands, and
+/// `System.nodes` is changed only through `Arc::make_mut` or replaced, and
+/// `make_mut` moves the value to a new allocation while a `Weak` points at
+/// it, so the snapshot at that address is the one walked.  The signature
+/// (whose irreducible set the walk reads) is fixed per handle and matched
+/// the same way.
+struct LastWalk {
+    nodes: std::sync::Weak<Vec<(NodeId, crate::rule::RuleACInst)>>,
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    base: std::sync::Arc<[tamarin_term::lterm::LNTerm]>,
+    /// The applied terms, with their verdicts, that the last checker on
+    /// this walk left when it was dropped, for the next one to start from:
+    /// they were computed from this `base` and are valid for any checker
+    /// that shares it.
+    applied: Option<AppliedTerms>,
+}
+
+impl LastWalk {
+    fn walked(
+        &self,
+        nodes: &std::sync::Arc<Vec<(NodeId, crate::rule::RuleACInst)>>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+    ) -> bool {
+        std::ptr::eq(self.nodes.as_ptr(), std::sync::Arc::as_ptr(nodes))
+            && std::ptr::eq(self.sig.as_ptr(), std::sync::Arc::as_ptr(sig))
+    }
+}
+
+thread_local! {
+    /// The `maybeNonNormalTerms` walk of each fact the last walked snapshots
+    /// on this thread held (see [`FactWalks`]).
+    static FACT_WALKS: std::cell::RefCell<Option<FactWalks>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Facts kept walked beyond those of the last snapshot.
+const FACT_WALKS_SPARE: usize = 1 << 12;
+
+/// [`maybe_non_normal_terms_nodes`], rebuilt from the walk of the last
+/// snapshot on this thread: only the facts that snapshot did not hold are
+/// walked, and only the candidates of the facts that came or went are
+/// counted in or out. With debug assertions the full walk is compared.
+fn maybe_non_normal_terms_by_fact(
+    nodes: &[(NodeId, crate::rule::RuleACInst)],
+    sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+) -> Vec<tamarin_term::lterm::LNTerm> {
+    let base =
+        FACT_WALKS.with(|walks| FactWalks::of(&mut walks.borrow_mut(), sig).walk(nodes, sig));
+    debug_assert_eq!(
+        base,
+        maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast)
+    );
+    base
+}
+
+/// The `maybeNonNormalTerms` walk by fact. The walk of a snapshot is the set
+/// union of the candidates of each fact's terms and of each rule's
+/// `new_vars`, and a fact's terms are immutable while a `Weak` holds their
+/// list: a list changes only through `Arc::make_mut` or by replacement, and
+/// `make_mut` moves the value to a new allocation while a `Weak` points at
+/// it, so a list at a held address is the one walked, and no other list can
+/// take that address. So the candidates are kept per list, with how often
+/// the last snapshot held it (`held`), and `counts` holds every candidate of
+/// the held lists with the number of fact occurrences that contribute it:
+/// its keys are the union over the facts.
+struct FactWalks {
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    facts: tamarin_utils::FastMap<usize, FactWalk>,
+    /// How often the last snapshot held each list, by address.
+    held: tamarin_utils::FastMap<usize, usize>,
+    counts: std::collections::BTreeMap<tamarin_term::lterm::LNTerm, usize>,
+}
+
+/// One fact's terms, walked.
+struct FactWalk {
+    /// Holds the address of the list (see [`FactWalks`]).
+    _terms: std::sync::Weak<[tamarin_term::lterm::LNTerm]>,
+    /// `maybeNotNfSubterms` of the terms, ascending and distinct.
+    candidates: Box<[tamarin_term::lterm::LNTerm]>,
+}
+
+impl FactWalks {
+    /// The walks of this signature, emptied if they were another's.
+    fn of<'a>(
+        slot: &'a mut Option<FactWalks>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+    ) -> &'a mut FactWalks {
+        if !slot
+            .as_ref()
+            .is_some_and(|w| std::ptr::eq(w.sig.as_ptr(), std::sync::Arc::as_ptr(sig)))
+        {
+            *slot = Some(FactWalks {
+                sig: std::sync::Arc::downgrade(sig),
+                facts: Default::default(),
+                held: Default::default(),
+                counts: Default::default(),
+            });
+        }
+        slot.as_mut().unwrap()
+    }
+
+    /// `maybeNonNormalTerms` of `nodes`, ascending and distinct.
+    fn walk(
+        &mut self,
+        nodes: &[(NodeId, crate::rule::RuleACInst)],
+        sig: &tamarin_term::maude_sig::MaudeSig,
+    ) -> Vec<tamarin_term::lterm::LNTerm> {
+        use std::collections::BTreeSet;
+        type Terms = std::sync::Arc<[tamarin_term::lterm::LNTerm]>;
+        let irreducible = &sig.irreducible_fun_syms_fast;
+        let mut held: tamarin_utils::FastMap<usize, (&Terms, usize)> = Default::default();
+        let mut new_vars: BTreeSet<tamarin_term::lterm::LNTerm> = BTreeSet::new();
+        for (_, rule) in nodes {
+            for f in rule
+                .premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+            {
+                let terms = f.terms_arc();
+                let address = std::sync::Arc::as_ptr(terms) as *const () as usize;
+                held.entry(address).or_insert((terms, 0)).1 += 1;
+            }
+            for t in &rule.new_vars {
+                maybe_not_nf_subterms(irreducible, t, &mut new_vars);
+            }
+        }
+        let FactWalks {
+            facts,
+            held: last,
+            counts,
+            ..
+        } = self;
+        // Count out the lists held fewer times than before.
+        for (address, before) in last.iter() {
+            let now = held.get(address).map_or(0, |(_, n)| *n);
+            if now < *before {
+                let gone = before - now;
+                for c in facts[address].candidates.iter() {
+                    let count = counts.get_mut(c).expect("a counted candidate");
+                    *count -= gone;
+                    if *count == 0 {
+                        counts.remove(c);
+                    }
+                }
+            }
+        }
+        // Count in the lists held more times than before, walking new ones.
+        let mut now_held: tamarin_utils::FastMap<usize, usize> =
+            tamarin_utils::FastMap::with_capacity_and_hasher(held.len(), Default::default());
+        for (address, (terms, now)) in held {
+            let before = last.get(&address).copied().unwrap_or(0);
+            if now > before {
+                let fact = facts.entry(address).or_insert_with(|| {
+                    let mut candidates = BTreeSet::new();
+                    for t in terms.iter() {
+                        maybe_not_nf_subterms(irreducible, t, &mut candidates);
+                    }
+                    FactWalk {
+                        _terms: std::sync::Arc::downgrade(terms),
+                        candidates: candidates.into_iter().collect(),
+                    }
+                });
+                for c in fact.candidates.iter() {
+                    *counts.entry(c.clone()).or_insert(0) += now - before;
+                }
+            }
+            now_held.insert(address, now);
+        }
+        *last = now_held;
+        // Forget the walks of lists no longer held, beyond a spare number.
+        if facts.len() > last.len() + FACT_WALKS_SPARE {
+            facts.retain(|address, _| last.contains_key(address));
+        }
+        // The union with the candidates of `new_vars`, ascending.
+        let mut out = Vec::with_capacity(counts.len() + new_vars.len());
+        let mut extra = new_vars.into_iter().peekable();
+        for c in counts.keys() {
+            while extra.peek().is_some_and(|e| e < c) {
+                out.push(extra.next().unwrap());
+            }
+            if extra.peek() == Some(c) {
+                extra.next();
+            }
+            out.push(c.clone());
+        }
+        out.extend(extra);
+        out
+    }
+}
+
+/// What [`SubstNfChecker::check`] derives from one free substitution: HS's
+/// `terms = apply fsubst $ maybeNonNormalTerms hnd sys`, with the pure data
+/// every probe against those terms consumes.  All of it is fixed until the
+/// free substitution changes, so it is computed once per snapshot instead of
+/// once per candidate probe.
+struct AppliedTerms {
+    fsubst: crate::tools::equation_store::LNSubst,
+    /// The `fsubst`-applied terms, in `base` order.
+    terms: Vec<AppliedTerm>,
+    /// For each variable of the terms, the positions in `terms` of the terms
+    /// whose `tvars` hold it, ascending.  A probe reads exactly the terms
+    /// listed under the variables of its domain.
+    by_var: tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<u32>>,
+}
+
+/// One `fsubst`-applied term `t` of [`AppliedTerms`].
+struct AppliedTerm {
+    term: tamarin_term::lterm::LNTerm,
+    /// `fx_hash_one(term)`, for [`CheckMemo`] keys.
+    hash: u64,
+    /// `tvars = freesList t`: sorted and distinct.
+    tvars: Vec<tamarin_term::lterm::LVar>,
+    /// `nfApply` verdicts already obtained for `t`, keyed by the probe's
+    /// restriction to `tvars` (see [`Restriction`]).  `nfApply subst0 t`
+    /// reads `subst0` only through that restriction: `t'` is a function of
+    /// `t` and it, and `t == t' || nf' t'` of `t'`, with `nf'` a pure query.
+    /// A probe whose restriction equals a key here would rebuild the same
+    /// `t'` and ask the same question again, so it takes the verdict instead.
+    verdicts: tamarin_utils::FastMap<Restriction, Verdict>,
+}
+
+/// An [`AppliedTerm`]'s `t == t' || nf' t'` for one [`Restriction`].
+struct Verdict {
+    is_nf: bool,
+}
+
+/// `restrictVFresh tvars subst0` for one term's `tvars`, as its (variable,
+/// image) pairs in domain order, compared and hashed up to an
+/// order-preserving renaming of the indices of the variables in the images:
+/// each such index stands for its rank among them.
+///
+/// The images' variables are fresh: `freshToFreeAvoidingFast subst tvars`
+/// ([`tamarin_term::subst_vfresh::SubstVFresh::fresh_to_free_avoiding_vars`])
+/// renames them, keeping names and sorts, either by the uniform shift that
+/// puts the least of them just above `tvars`, or, when that shift does not
+/// fit in `u64`, onto the indices `tvars` leaves unused, in order. Two
+/// restrictions equal in this sense, taking the same branch ([`Self::uniform`]),
+/// give `t'` that are the same up to a renaming of the images' variables
+/// that keeps their names, sorts and the order of their indices among
+/// themselves and above every other variable of `t'` (in the second branch
+/// the very same `t'`). Terms order variables by index, then sort, then
+/// name, so such a renaming keeps every AC argument list in order: the two
+/// `t'` have the same shape, and `t == t' || nf' t'` has the same answer on
+/// both. On every backend `nf'` reads a term's variables only through that
+/// order, equality, names and sorts; the proved normalizer on proved-only
+/// receives the term's words, in which variables are numbered by first
+/// occurrence, so it is asked the very same question for both (its own memo
+/// of verdicts by words rests on this, see `ReductionTable::normal`).
+struct Restriction {
+    pairs: Vec<(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)>,
+    /// The distinct indices of the variables in the images.
+    indices: Indices,
+    /// Whether `t'` renames the images by a uniform shift.
+    uniform: bool,
+}
+
+impl Restriction {
+    /// The pairs of `subst` on the sorted `tvars`, in domain order.
+    fn new(
+        subst: &crate::tools::equation_store::LNSubstVFresh,
+        tvars: &[tamarin_term::lterm::LVar],
+    ) -> Self {
+        let pairs: Vec<_> = tvars
+            .iter()
+            .filter_map(|v| subst.image_of(v).map(|image| (*v, image.clone())))
+            .collect();
+        let indices = Indices::of(&pairs);
+        // `IndexRenaming::uniform_bounds` with `fresh_to_free_avoiding_vars`'s
+        // start.
+        let uniform = match indices.bounds() {
+            Some((min, max)) => tvars
+                .iter()
+                .map(|v| v.idx)
+                .max()
+                .map_or(Some(0), |m| m.checked_add(1))
+                .and_then(|start| start.checked_add(max - min))
+                .is_some(),
+            None => true,
+        };
+        Restriction {
+            pairs,
+            indices,
+            uniform,
+        }
+    }
+
+    /// The rank of an image variable's index.
+    fn rank(&self, idx: u64) -> u64 {
+        self.indices.rank(idx)
+    }
+
+    /// `t' = apply (freshToFreeAvoidingFast subst tvars) t`, for the `t`
+    /// whose `tvars` this restricts to.
+    fn t_prime(
+        &self,
+        t: &tamarin_term::lterm::LNTerm,
+        tvars: &[tamarin_term::lterm::LVar],
+    ) -> tamarin_term::lterm::LNTerm {
+        // `restrictVFresh tvars subst`: `restrict` keeps the same pairs.
+        let restricted =
+            crate::tools::equation_store::LNSubstVFresh::from_list(self.pairs.iter().cloned());
+        // HS `freshToFreeAvoidingFast subst tvars` (Term/Substitution.hs)
+        // renames the range vars avoiding `tvars`. Its witnesses are
+        // private to this probe and draw nothing from any fresh supply.
+        let free_subst = restricted.fresh_to_free_avoiding_vars(tvars);
+        tamarin_term::subst::apply_vterm(&free_subst, t.clone())
+    }
+}
+
+/// Hashes the shape and the ranks of the images' variable indices only: a
+/// part of what `eq` compares, so equal restrictions hash alike. Names,
+/// sorts and function symbols are left to `eq`; hashing their bytes cost
+/// more than the rare collision they would avoid.
+impl std::hash::Hash for Restriction {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fn hash_term<H: std::hash::Hasher>(
+            t: &tamarin_term::lterm::LNTerm,
+            r: &Restriction,
+            state: &mut H,
+        ) {
+            use tamarin_term::term::Term;
+            use tamarin_term::vterm::Lit;
+            match t {
+                Term::Lit(Lit::Con(_)) => state.write_u8(0),
+                Term::Lit(Lit::Var(v)) => {
+                    state.write_u8(1);
+                    state.write_u64(r.rank(v.idx));
+                }
+                Term::App(_, args) => {
+                    state.write_u8(2);
+                    state.write_usize(args.len());
+                    for a in args.iter() {
+                        hash_term(a, r, state);
+                    }
+                }
+            }
+        }
+        state.write_u8(self.uniform as u8);
+        state.write_usize(self.pairs.len());
+        for (v, image) in &self.pairs {
+            state.write_u64(v.idx);
+            hash_term(image, self, state);
+        }
+    }
+}
+
+impl PartialEq for Restriction {
+    fn eq(&self, other: &Self) -> bool {
+        fn eq_term(
+            a: &tamarin_term::lterm::LNTerm,
+            ra: &Restriction,
+            b: &tamarin_term::lterm::LNTerm,
+            rb: &Restriction,
+            same_indices: bool,
+        ) -> bool {
+            use tamarin_term::term::Term;
+            use tamarin_term::vterm::Lit;
+            match (a, b) {
+                (Term::Lit(Lit::Con(x)), Term::Lit(Lit::Con(y))) => x == y,
+                (Term::Lit(Lit::Var(x)), Term::Lit(Lit::Var(y))) => {
+                    ra.rank(x.idx) == rb.rank(y.idx) && x.sort == y.sort && x.name == y.name
+                }
+                (Term::App(f, xs), Term::App(g, ys)) => {
+                    f == g
+                        && xs.len() == ys.len()
+                        && ((same_indices && std::sync::Arc::ptr_eq(xs, ys))
+                            || xs
+                                .iter()
+                                .zip(ys.iter())
+                                .all(|(x, y)| eq_term(x, ra, y, rb, same_indices)))
+                }
+                _ => false,
+            }
+        }
+        let same_indices = self.indices == other.indices;
+        self.uniform == other.uniform
+            && self.indices.count() == other.indices.count()
+            && self.pairs.len() == other.pairs.len()
+            && self
+                .pairs
+                .iter()
+                .zip(&other.pairs)
+                .all(|((v, x), (w, y))| v == w && eq_term(x, self, y, other, same_indices))
+    }
+}
+
+impl Eq for Restriction {}
+
+/// The distinct indices of a [`Restriction`]'s image variables, ascending.
+#[derive(PartialEq)]
+enum Indices {
+    /// `len` consecutive indices from `min` (none when `len` is 0).
+    Run { min: u64, len: u64 },
+    /// Any other set.
+    Listed(Vec<u64>),
+}
+
+impl Indices {
+    fn of(pairs: &[(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)]) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        // Few distinct indices are collected without allocating.
+        const INLINE: usize = 16;
+        let mut inline = [0u64; INLINE];
+        let mut n = 0;
+        let mut spilled: Vec<u64> = Vec::new();
+        for (_, image) in pairs {
+            image.for_each_free(&mut |v| {
+                if n < INLINE {
+                    if !inline[..n].contains(&v.idx) {
+                        inline[n] = v.idx;
+                        n += 1;
+                    }
+                } else {
+                    spilled.push(v.idx);
+                }
+            });
+        }
+        let mut all: Vec<u64>;
+        let distinct: &mut [u64] = if spilled.is_empty() {
+            &mut inline[..n]
+        } else {
+            all = inline.to_vec();
+            all.append(&mut spilled);
+            all.sort_unstable();
+            all.dedup();
+            &mut all
+        };
+        distinct.sort_unstable();
+        match (distinct.first(), distinct.last()) {
+            (None, _) | (_, None) => Indices::Run { min: 0, len: 0 },
+            (Some(&min), Some(&max)) if max - min + 1 == distinct.len() as u64 => Indices::Run {
+                min,
+                len: distinct.len() as u64,
+            },
+            _ => Indices::Listed(distinct.to_vec()),
+        }
+    }
+
+    /// The least and greatest index.
+    fn bounds(&self) -> Option<(u64, u64)> {
+        match self {
+            Indices::Run { len: 0, .. } => None,
+            Indices::Run { min, len } => Some((*min, min + (len - 1))),
+            Indices::Listed(v) => Some((v[0], v[v.len() - 1])),
+        }
+    }
+
+    fn count(&self) -> u64 {
+        match self {
+            Indices::Run { len, .. } => *len,
+            Indices::Listed(v) => v.len() as u64,
+        }
+    }
+
+    /// The rank of one of the indices.
+    fn rank(&self, idx: u64) -> u64 {
+        match self {
+            Indices::Run { min, .. } => idx - min,
+            Indices::Listed(v) => v
+                .binary_search(&idx)
+                .expect("an index of an image variable") as u64,
+        }
+    }
+}
+
+impl AppliedTerms {
+    /// Apply `fsubst` to `base`.  A term that comes out as it was under
+    /// `previous` (built from the same `base`) keeps its verdicts, which
+    /// depend on the term alone.
+    fn new(
+        base: &[tamarin_term::lterm::LNTerm],
+        fsubst: &crate::tools::equation_store::LNSubst,
+        previous: Option<AppliedTerms>,
+    ) -> Self {
+        use tamarin_term::subst::apply_vterm;
+        use tamarin_term::vterm::vars_vterm;
+        let mut previous = previous.map(|p| p.terms.into_iter());
+        let terms: Vec<AppliedTerm> = base
+            .iter()
+            .map(|t| {
+                let term = apply_vterm(fsubst, t.clone());
+                match previous.as_mut().and_then(Iterator::next) {
+                    Some(old) if old.term == term => old,
+                    _ => AppliedTerm {
+                        tvars: vars_vterm(&term),
+                        hash: tamarin_utils::fx_hash_one(&term),
+                        term,
+                        verdicts: Default::default(),
+                    },
+                }
+            })
+            .collect();
+        let mut by_var: tamarin_utils::FastMap<tamarin_term::lterm::LVar, Vec<u32>> =
+            Default::default();
+        for (pos, term) in terms.iter().enumerate() {
+            for v in &term.tvars {
+                by_var.entry(*v).or_default().push(pos as u32);
+            }
+        }
+        AppliedTerms {
+            fsubst: fsubst.clone(),
+            terms,
+            by_var,
+        }
+    }
+
+    /// The positions of the terms that a probe of `vfresh_subst` reads,
+    /// ascending: those with a `tvar` in its domain.  For every other term
+    /// the restriction is empty and leaves the term unchanged.
+    fn probed(&self, vfresh_subst: &crate::tools::equation_store::LNSubstVFresh) -> Vec<u32> {
+        let mut positions: Vec<u32> = Vec::new();
+        for v in vfresh_subst.dom() {
+            if let Some(list) = self.by_var.get(v) {
+                positions.extend_from_slice(list);
+            }
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    }
+}
+
+thread_local! {
+    /// Answers of [`SubstNfChecker::check`] on this thread, by their inputs
+    /// (see [`CheckMemo`]).
+    static CHECK_MEMO: std::cell::RefCell<Option<CheckMemo>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Entries per generation of [`CheckMemo`].
+const CHECK_MEMO_GENERATION: usize = 1 << 14;
+
+/// Answers of [`SubstNfChecker::check`], keyed by everything an answer reads:
+/// the probe `vfresh_subst`, the `fsubst`-applied terms it reads (those of
+/// [`AppliedTerms::probed`], in base order), and the signature and backend
+/// of the session.
+///
+/// `check` answers whether some read term `t` has `t != t'` and `t'` not in
+/// normal form, where `t'` is a function of `t` and the probe alone, and the
+/// normal-form query is a pure function of `t'` on a backend for a
+/// signature. So equal inputs have equal answers, wherever in the proof
+/// they recur and whatever node snapshot the terms came from: different
+/// snapshots often share the terms a probe reads.  Answers are kept only
+/// while the session's backend status is good, and taken only then, so a
+/// failed backend is asked as before.
+///
+/// Two generations bound it: when the current one is full it becomes the
+/// previous one, whose entries are moved back on use.  A hash holds one
+/// entry; a later answer under the same hash replaces it.
+struct CheckMemo {
+    sig: std::sync::Weak<tamarin_term::maude_sig::MaudeSig>,
+    backend: tamarin_term::algebra_backend::AlgebraBackend,
+    current: tamarin_utils::FastMap<u64, CheckMemoEntry>,
+    previous: tamarin_utils::FastMap<u64, CheckMemoEntry>,
+}
+
+/// The inputs of one answer of [`CheckMemo`], and the answer.
+struct CheckMemoEntry {
+    /// The probe's pairs, in domain order.
+    vfresh_subst: Box<[(tamarin_term::lterm::LVar, tamarin_term::lterm::LNTerm)]>,
+    /// The terms it read, in base order.
+    terms: Box<[tamarin_term::lterm::LNTerm]>,
+    creates_non_normal: bool,
+}
+
+impl CheckMemoEntry {
+    fn new(
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+        creates_non_normal: bool,
+    ) -> Self {
+        CheckMemoEntry {
+            vfresh_subst: vfresh_subst.iter().map(|(v, t)| (*v, t.clone())).collect(),
+            terms: probed
+                .iter()
+                .map(|&p| applied.terms[p as usize].term.clone())
+                .collect(),
+            creates_non_normal,
+        }
+    }
+
+    /// Whether this entry holds the inputs of a probe.
+    fn is(
+        &self,
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> bool {
+        self.terms.len() == probed.len()
+            && self.vfresh_subst.len() == vfresh_subst.len()
+            && self
+                .terms
+                .iter()
+                .zip(probed)
+                .all(|(t, &p)| *t == applied.terms[p as usize].term)
+            && self
+                .vfresh_subst
+                .iter()
+                .zip(vfresh_subst.iter())
+                .all(|((v, t), (w, u))| v == w && t == u)
+    }
+}
+
+impl CheckMemo {
+    /// The memo of this signature and backend, emptied if it was another's.
+    fn of<'a>(
+        slot: &'a mut Option<CheckMemo>,
+        sig: &std::sync::Arc<tamarin_term::maude_sig::MaudeSig>,
+        backend: tamarin_term::algebra_backend::AlgebraBackend,
+    ) -> &'a mut CheckMemo {
+        let same = slot.as_ref().is_some_and(|m| {
+            std::ptr::eq(m.sig.as_ptr(), std::sync::Arc::as_ptr(sig)) && m.backend == backend
+        });
+        if !same {
+            *slot = Some(CheckMemo {
+                sig: std::sync::Arc::downgrade(sig),
+                backend,
+                current: Default::default(),
+                previous: Default::default(),
+            });
+        }
+        slot.as_mut().unwrap()
+    }
+
+    /// The hash of a probe's inputs.
+    fn hash(
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> u64 {
+        let mut h = tamarin_utils::fx_hash_one(vfresh_subst);
+        for &p in probed {
+            h = (h.rotate_left(5) ^ applied.terms[p as usize].hash)
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        h
+    }
+
+    fn get(
+        &mut self,
+        hash: u64,
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        applied: &AppliedTerms,
+        probed: &[u32],
+    ) -> Option<bool> {
+        if let Some(entry) = self.current.get(&hash) {
+            return entry
+                .is(vfresh_subst, applied, probed)
+                .then_some(entry.creates_non_normal);
+        }
+        let entry = self.previous.remove(&hash)?;
+        let answer = entry
+            .is(vfresh_subst, applied, probed)
+            .then_some(entry.creates_non_normal);
+        if answer.is_some() {
+            self.insert(hash, entry);
+        }
+        answer
+    }
+
+    fn insert(&mut self, hash: u64, entry: CheckMemoEntry) {
+        if self.current.len() >= CHECK_MEMO_GENERATION {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(hash, entry);
+    }
 }
 
 impl SubstNfChecker {
-    pub fn new(maude: &tamarin_term::maude_proc::MaudeHandle, sys: &System) -> Self {
+    pub fn new(algebra: &tamarin_term::algebra_session::AlgebraSession, sys: &System) -> Self {
         SubstNfChecker {
-            maude: maude.clone(),
+            algebra: algebra.clone(),
             nodes: sys.nodes.clone(),
             base: std::cell::OnceCell::new(),
             applied: std::cell::RefCell::new(None),
@@ -1661,87 +2440,165 @@ impl SubstNfChecker {
         &self,
         fsubst: &crate::tools::equation_store::LNSubst,
         vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
-    ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
-        use tamarin_term::subst::apply_vterm;
-        use tamarin_term::vterm::vars_vterm;
+    ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
         // Force the `maybeNonNormalTerms` walk lazily over the pinned node
         // snapshot (see field docs).  Reads only `self.nodes` plus the
         // fixed signature's irreducible set, so the forced base equals the
         // construction-time eager walk.
         let base = {
             let nodes = &self.nodes;
-            let maude = &self.maude;
+            let algebra = &self.algebra;
             self.base.get_or_init(|| {
-                let sig = maude.maude_sig();
-                maybe_non_normal_terms_nodes(nodes, &sig.irreducible_fun_syms_fast)
+                let sig = algebra.maude_sig();
+                LAST_WALK.with(|last| {
+                    let mut last = last.borrow_mut();
+                    if let Some(walk) = last.as_mut().filter(|walk| walk.walked(nodes, &sig)) {
+                        *self.applied.borrow_mut() = walk.applied.take();
+                        return walk.base.clone();
+                    }
+                    let base: std::sync::Arc<[tamarin_term::lterm::LNTerm]> =
+                        maybe_non_normal_terms_by_fact(nodes, &sig).into();
+                    *last = Some(LastWalk {
+                        nodes: std::sync::Arc::downgrade(nodes),
+                        sig: std::sync::Arc::downgrade(&sig),
+                        base: base.clone(),
+                        applied: None,
+                    });
+                    base
+                })
             })
         };
         if base.is_empty() {
             return Ok(false);
         }
         let mut applied = self.applied.borrow_mut();
-        let stale = match applied.as_ref() {
-            Some((fs, _)) => fs != fsubst,
-            None => true,
-        };
-        if stale {
-            // Precompute per snapshot: apply `fsubst`, then the pure
-            // per-term `tvars`/`fresh_start` every probe consumes.
-            let terms: Vec<(
-                tamarin_term::lterm::LNTerm,
-                Vec<tamarin_term::lterm::LVar>,
-                u64,
-            )> = base
-                .iter()
-                .map(|t| {
-                    let t = apply_vterm(fsubst, t.clone());
-                    let tvars: Vec<tamarin_term::lterm::LVar> = vars_vterm(&t);
-                    let fresh_start = after_index(tvars.iter().map(|v| v.idx).max().unwrap_or(0));
-                    (t, tvars, fresh_start)
-                })
-                .collect();
-            *applied = Some((fsubst.clone(), terms));
+        if applied.as_ref().is_none_or(|a| &a.fsubst != fsubst) {
+            *applied = Some(AppliedTerms::new(base, fsubst, applied.take()));
         }
-        let terms = &applied.as_ref().unwrap().1;
-        let sig = self.maude.maude_sig();
-        for (t, tvars, fresh_start) in terms {
-            if tvars.is_empty() {
-                continue;
+        let applied = applied.as_mut().unwrap();
+        let probed = applied.probed(vfresh_subst);
+        if probed.is_empty() {
+            return Ok(false);
+        }
+        let sig = self.algebra.maude_sig();
+        let backend = self.algebra.backend();
+        let hash = CheckMemo::hash(vfresh_subst, applied, &probed);
+        if self.algebra.check_backend_status().is_ok() {
+            let hit = CHECK_MEMO.with(|memo| {
+                CheckMemo::of(&mut memo.borrow_mut(), &sig, backend).get(
+                    hash,
+                    vfresh_subst,
+                    applied,
+                    &probed,
+                )
+            });
+            if let Some(creates_non_normal) = hit {
+                // The memo's claim, checked where assertions run: the probe
+                // gives the same answer.
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    self.probe(applied, &probed, vfresh_subst, &sig)?,
+                    creates_non_normal,
+                    "check memo for {vfresh_subst:?}"
+                );
+                return Ok(creates_non_normal);
             }
+        }
+        let creates_non_normal = self.probe(applied, &probed, vfresh_subst, &sig)?;
+        if self.algebra.check_backend_status().is_ok() {
+            let entry = CheckMemoEntry::new(vfresh_subst, applied, &probed, creates_non_normal);
+            CHECK_MEMO.with(|memo| {
+                CheckMemo::of(&mut memo.borrow_mut(), &sig, backend).insert(hash, entry)
+            });
+        }
+        Ok(creates_non_normal)
+    }
+
+    /// `any (not . nfApply subst) terms` over the terms at `probed`, in
+    /// order: the terms a probe reads (see [`AppliedTerms::probed`]).
+    fn probe(
+        &self,
+        applied: &mut AppliedTerms,
+        probed: &[u32],
+        vfresh_subst: &crate::tools::equation_store::LNSubstVFresh,
+        sig: &tamarin_term::maude_sig::MaudeSig,
+    ) -> Result<bool, tamarin_term::algebra_session::AlgebraError> {
+        for &p in probed {
+            let AppliedTerm {
+                term: t,
+                tvars,
+                verdicts,
+                ..
+            } = &mut applied.terms[p as usize];
             // `dom(restrictVFresh tvars subst) == ∅` ⟺ no `tvar` is in the
-            // subst's domain; test that directly (`image_of` = domain map
-            // lookup) and build the restricted map only on overlap.  Same
-            // `continue` condition as `restrict(tvars).dom().count() == 0`,
-            // without the empty-map alloc on the common no-overlap probe.
-            if !tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()) {
-                continue;
-            }
-            let restricted = vfresh_subst.restrict(tvars);
-            // `freshToFreeAvoidingFast subst tvars` uses the term's own
-            // avoidance set. Its witnesses are private to this probe.
-            let free_subst = restricted.fresh_to_free_uniform_shift(*fresh_start);
-            let t_prime = apply_vterm(&free_subst, t.clone());
-            // Fast path: if subst doesn't change the term, it's still NF.
-            if &t_prime == t {
-                continue;
-            }
-            // Slow path: structural NF check (HS-faithful).  Mirrors HS
-            // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
-            // where `nf' = nfViaHaskell` (Norm.hs) — run with the
-            // handle, as HS does: the st-rule arm needs Maude AC matching
-            // for rules whose LHS contains an Ac-/C-headed subterm, including
-            // user `[AC]` cancellation equations. This is
-            // the STRUCTURAL check, NOT `maude.reduce(t) == t`.  The
-            // distinction matters because Maude canonicalises AC operator
-            // arguments (multiset / mult / xor / nat-plus), so
-            // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
-            // representations but both in NF.
-            let is_nf = tamarin_term::norm::nf_via_haskell_maude(&sig, &self.maude, &t_prime)?;
+            // subst's domain; such a term is not probed: the restriction is
+            // empty and leaves `t` unchanged, so `t == t'` holds.
+            debug_assert!(tvars.iter().any(|v| vfresh_subst.image_of(v).is_some()));
+            let restriction = Restriction::new(vfresh_subst, tvars);
+            let is_nf = match verdicts.get(&restriction) {
+                Some(verdict) => {
+                    // The key's claim, checked where assertions run: this
+                    // restriction's `t'` has the verdict.
+                    #[cfg(debug_assertions)]
+                    {
+                        let t_prime = restriction.t_prime(t, tvars);
+                        assert_eq!(
+                            t_prime == *t
+                                || tamarin_term::norm::is_normal_on_backend(
+                                    sig,
+                                    &self.algebra,
+                                    &t_prime
+                                )?,
+                            verdict.is_nf
+                        );
+                    }
+                    verdict.is_nf
+                }
+                None => {
+                    let t_prime = restriction.t_prime(t, tvars);
+                    // Fast path: if subst doesn't change the term, it's still NF.
+                    // Slow path: structural NF check (HS-faithful).  Mirrors HS
+                    // `nfApply subst0 t = t == t' || nf' t' \`runReader\` hnd`
+                    // where `nf' = nfViaHaskell` (Norm.hs) — run with the
+                    // handle, as HS does: the st-rule arm needs Maude AC matching
+                    // for rules whose LHS contains an Ac-/C-headed subterm, including
+                    // user `[AC]` cancellation equations. This is
+                    // the STRUCTURAL check, NOT `maude.reduce(t) == t`.  The
+                    // distinction matters because Maude canonicalises AC operator
+                    // arguments (multiset / mult / xor / nat-plus), so
+                    // `mult(tid, x)` and `mult(x, tid)` are different `Eq`
+                    // representations but both in NF.
+                    let is_nf = t_prime == *t
+                        || tamarin_term::norm::is_normal_on_backend(sig, &self.algebra, &t_prime)?;
+                    verdicts.insert(restriction, Verdict { is_nf });
+                    is_nf
+                }
+            };
             if !is_nf {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+}
+
+/// Leave the applied terms to the next checker on the same walk (see
+/// [`LastWalk::applied`]).
+impl Drop for SubstNfChecker {
+    fn drop(&mut self) {
+        let (Some(base), Some(applied)) = (self.base.get(), self.applied.get_mut().take()) else {
+            return;
+        };
+        // A thread being torn down has nothing left to hand on to.
+        let _ = LAST_WALK.try_with(|last| {
+            if let Some(walk) = last
+                .borrow_mut()
+                .as_mut()
+                .filter(|walk| std::sync::Arc::ptr_eq(&walk.base, base))
+            {
+                walk.applied = Some(applied);
+            }
+        });
     }
 }
 

@@ -156,13 +156,15 @@ fn stamps_and_marker_excluded_from_partial_eq() {
 #[test]
 fn content_untracked_callers_are_enumerated() {
     const ALLOWED: &[&str] = &[
-        "subst_system_once",
+        // `subst_system_once`'s rewrite of the fields after the node ids;
+        // the pass folds its change flags into the stamp and marker.
+        "subst_fields",
         // Extracted node-ID phase: lowering mutations invalidate both max
         // caches (which bumps content_stamp); subst_system_once folds its
         // change flag into the final verified-identity marker decision.
         "subst_node_ids",
         "set_nodes",
-        "rename_precise_system",
+        "rename_precise_system_with",
     ];
     let src_root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
     // Build the call needles by concatenation so THIS test's own source
@@ -637,7 +639,8 @@ fn one_variable_per_field_system() -> System {
             substs: vec![
                 SubstVFresh::from_list(vec![(mvar(112), mterm(113))]),
                 SubstVFresh::from_list(vec![(mvar(110), mterm(111))]),
-            ],
+            ]
+            .into(),
         }];
     }
     s.content_mut().formulas = vec![Arc::new(last_formula(121)), Arc::new(last_formula(120))];
@@ -944,4 +947,371 @@ fn always_before_is_reflexive_reachability() {
     assert!(s.always_before_with(&adj, &n(1), &n(1)));
     assert!(s.always_before_with(&adj, &n(1), &n(2)));
     assert!(!s.always_before_with(&adj, &n(2), &n(1)));
+}
+
+/// A pool of goals for the [`GoalIndex`] tests in which many distinct goals
+/// share a shallow key: actions and premises at one node with one tag but
+/// different terms, and disjunctions of one length.
+fn goal_index_pool() -> Vec<Goal> {
+    use crate::constraint::constraints::Disj;
+    use crate::guarded::{gfalse, gtrue, Guarded};
+    use crate::rule::{ConcIdx, PremIdx};
+    use tamarin_term::lterm::pub_term;
+    let msg = |n: &str| pub_term::<LVar>(n);
+    let mut pool = Vec::new();
+    for node in [node_id("i", 0), node_id("j", 1)] {
+        for t in ["a", "b", "c"] {
+            pool.push(Goal::Action(node, crate::fact::ku_fact(msg(t))));
+            pool.push(Goal::Action(node, crate::fact::out_fact(msg(t))));
+            pool.push(Goal::Premise(
+                (node, PremIdx(0)),
+                crate::fact::ku_fact(msg(t)),
+            ));
+        }
+        pool.push(Goal::Premise(
+            (node, PremIdx(1)),
+            crate::fact::ku_fact(msg("a")),
+        ));
+        pool.push(Goal::Chain(
+            (node, ConcIdx(0)),
+            (node_id("k", 2), PremIdx(0)),
+        ));
+    }
+    for id in 0..3 {
+        pool.push(Goal::Split(crate::tools::equation_store::SplitId(id)));
+    }
+    let disj = |alts: Vec<Guarded>| Goal::Disj(Disj::new(alts));
+    pool.push(disj(vec![gtrue()]));
+    pool.push(disj(vec![gfalse()]));
+    pool.push(disj(vec![gtrue(), gfalse()]));
+    pool.push(Goal::Subterm((msg("a"), msg("b"))));
+    pool.push(Goal::Subterm((msg("b"), msg("a"))));
+    pool
+}
+
+/// Equal goals get equal keys, also when built independently.
+#[test]
+fn goal_index_key_agrees_with_goal_equality() {
+    let (a, b) = (goal_index_pool(), goal_index_pool());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(GoalIndex::key(x), GoalIndex::key(y), "{x:?}");
+    }
+    for x in &a {
+        for y in &a {
+            if x == y {
+                assert_eq!(GoalIndex::key(x), GoalIndex::key(y));
+            }
+        }
+    }
+}
+
+/// Against stores built by pseudo-random appends from the pool — duplicates
+/// included, so the first-match rule is exercised — `GoalIndex::position`
+/// answers what the linear `position` answers for every pool goal, whether
+/// the index was built whole, kept up by `push`, or caught up by `sync`.
+#[test]
+fn goal_index_position_is_the_linear_position() {
+    let pool = goal_index_pool();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..200 {
+        let len = rand(3 * pool.len());
+        let mut goals: Vec<(Goal, GoalStatus)> = Vec::new();
+        let mut pushed = GoalIndex::default();
+        let mut synced = GoalIndex::default();
+        for step in 0..len {
+            let g = pool[rand(pool.len())].clone();
+            pushed.push(GoalIndex::key(&g));
+            goals.push((g, GoalStatus::default()));
+            if step % 3 == 0 {
+                synced.sync(&goals);
+            }
+        }
+        synced.sync(&goals);
+        let whole = GoalIndex::new(&goals);
+        for g in &pool {
+            let expected = goals.iter().position(|(k, _)| k == g);
+            let key = GoalIndex::key(g);
+            assert_eq!(whole.position(&goals, g, key), expected, "{g:?}");
+            assert_eq!(pushed.position(&goals, g, key), expected, "{g:?}");
+            assert_eq!(synced.position(&goals, g, key), expected, "{g:?}");
+        }
+    }
+}
+
+/// `insert_goal_statuses` leaves the system `insert_goal_status` one entry at
+/// a time leaves: same goals in the same order, same statuses and counter.
+#[test]
+fn insert_goal_statuses_is_insert_goal_status_in_turn() {
+    let pool = goal_index_pool();
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..200 {
+        let mut base = System::empty();
+        for _ in 0..rand(pool.len()) {
+            let status = GoalStatus {
+                looping: rand(2) == 0,
+                solved: rand(2) == 0,
+                nr: 0,
+            };
+            base.insert_goal_status(pool[rand(pool.len())].clone(), status);
+        }
+        let entries: Vec<(Goal, GoalStatus)> = (0..rand(2 * pool.len()))
+            .map(|_| {
+                let status = GoalStatus {
+                    looping: rand(2) == 0,
+                    solved: rand(2) == 0,
+                    nr: rand(5) as u64,
+                };
+                (pool[rand(pool.len())].clone(), status)
+            })
+            .collect();
+        let mut one_by_one = base.clone();
+        for (g, st) in &entries {
+            one_by_one.insert_goal_status(g.clone(), st.clone());
+        }
+        let mut batched = base.clone();
+        batched.insert_goal_statuses(&entries);
+        assert_eq!(*batched.goals, *one_by_one.goals);
+        assert_eq!(batched.next_goal_nr, one_by_one.next_goal_nr);
+    }
+}
+
+/// `ReachingSets` answers what `always_before_with` answers, for every source
+/// and target of pseudo-random relations on six nodes (cycles, self-loops,
+/// duplicate atoms and edges, isolated nodes, a node outside the relation,
+/// repeated sources), except a source asked about itself, which the
+/// reachability guard skips.
+#[test]
+fn reaching_sets_answer_always_before_with() {
+    use crate::constraint::constraints::{Edge, Reason};
+    use crate::rule::{ConcIdx, PremIdx};
+    let nodes: Vec<NodeId> = (0..7).map(|i| node_id("n", i)).collect();
+    let mut state: u64 = 0x5851_f42d_4c95_7f2d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..500 {
+        let mut s = System::empty();
+        // Node 6 never appears in the relation.
+        for _ in 0..rand(10) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_less(LessAtom::new(a, b, Reason::Formula));
+        }
+        for _ in 0..rand(6) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_edge(Edge {
+                src: (a, ConcIdx(0)),
+                tgt: (b, PremIdx(rand(2))),
+            });
+        }
+        let adj = s.build_always_before_adj();
+        let sources: Vec<NodeId> = (0..rand(10)).map(|_| nodes[rand(7)]).collect();
+        let mut reaching = ReachingSets::new(&adj, &sources);
+        // Twice over the targets: the second pass reads the stored rows.
+        for _ in 0..2 {
+            for k in &nodes {
+                let row = reaching.row(k).to_vec();
+                assert_eq!(row.len(), sources.len());
+                for (j, reaches) in sources.iter().zip(row) {
+                    if j != k {
+                        assert_eq!(
+                            reaches,
+                            s.always_before_with(&adj, j, k),
+                            "{j:?} < {k:?} in {:?}",
+                            adj.map()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `DenseBefore` answers what `always_before_with` and `reachable_set_adj`
+/// answer, for every pair of nodes of pseudo-random relations on six nodes
+/// built from less atoms, edges and unsolved chains (cycles, self-loops,
+/// duplicates, isolated nodes, a node outside the relation), with every
+/// query asked twice so that the reused search state is exercised.
+#[test]
+fn dense_before_answers_always_before_with() {
+    use crate::constraint::constraints::{Edge, Goal, Reason};
+    use crate::constraint::solver::goals::reachable_set_adj;
+    use crate::rule::{ConcIdx, PremIdx};
+    let nodes: Vec<NodeId> = (0..7).map(|i| node_id("n", i)).collect();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..500 {
+        let mut s = System::empty();
+        // Node 6 never appears in the relation.
+        for _ in 0..rand(10) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_less(LessAtom::new(a, b, Reason::Formula));
+        }
+        for _ in 0..rand(6) {
+            let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+            s.add_edge(Edge {
+                src: (a, ConcIdx(0)),
+                tgt: (b, PremIdx(rand(2))),
+            });
+        }
+        let chains: Vec<_> = (0..rand(3))
+            .map(|_| {
+                let (a, b) = (nodes[rand(6)], nodes[rand(6)]);
+                let status = crate::constraint::system::GoalStatus {
+                    solved: rand(3) == 0,
+                    ..Default::default()
+                };
+                (Goal::Chain((a, ConcIdx(0)), (b, PremIdx(0))), status)
+            })
+            .collect();
+        s.content_mut().goals = std::sync::Arc::new(chains);
+        let adj = s.build_always_before_adj();
+        let dense = DenseBefore::new(&s);
+        for _ in 0..2 {
+            for j in &nodes {
+                for k in &nodes {
+                    assert_eq!(
+                        dense.always_before(j, k),
+                        s.always_before_with(&adj, j, k),
+                        "{j:?} < {k:?} in {:?}",
+                        adj.map()
+                    );
+                }
+                let after = reachable_set_adj(adj.map(), j, false);
+                for k in &nodes {
+                    assert_eq!(dense.any_after(j, |m| m == k), after.contains(k));
+                }
+                assert_eq!(dense.any_after(j, |_| true), !after.is_empty());
+            }
+        }
+    }
+}
+
+/// A run of `add_less_indexed` through one `build_less_index` leaves the
+/// atoms (order and reasons) a run of `add_less` leaves, and appends exactly
+/// where `add_less` grows the list: pseudo-random atoms over five nodes,
+/// repeated pairs with other reasons (which overwrite in place) included.
+#[test]
+fn add_less_indexed_is_add_less_in_turn() {
+    use crate::constraint::constraints::{LessAtom, Reason};
+    let nodes: Vec<NodeId> = (0..5).map(|i| node_id("n", i)).collect();
+    let reasons = [
+        Reason::Formula,
+        Reason::InjectiveFacts,
+        Reason::Fresh,
+        Reason::Adversary,
+        Reason::NormalForm,
+    ];
+    let mut state: u64 = 0x6a09_e667_f3bc_c908;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..300 {
+        let mut atoms: Vec<LessAtom> = (0..rand(32))
+            .map(|_| LessAtom::new(nodes[rand(5)], nodes[rand(5)], reasons[rand(5)]))
+            .collect();
+        let added = atoms.split_off(rand(atoms.len() + 1));
+        let mut base = System::empty();
+        for l in atoms {
+            base.add_less(l);
+        }
+        let mut linear = base.clone();
+        let mut indexed = base.clone();
+        let mut index = indexed.build_less_index();
+        for l in &added {
+            let before = linear.less_atoms.len();
+            linear.add_less(l.clone());
+            let appended = indexed.add_less_indexed(l.clone(), &mut index);
+            assert_eq!(appended, linear.less_atoms.len() != before);
+        }
+        let reasons_of = |s: &System| -> Vec<(NodeId, NodeId, Reason)> {
+            s.less_atoms
+                .iter()
+                .map(|la| (la.smaller, la.larger, la.reason))
+                .collect()
+        };
+        assert_eq!(reasons_of(&indexed), reasons_of(&linear));
+    }
+}
+
+/// `sort_distinct_goals` answers `true` exactly when sorting the goals and
+/// merging equal ones (the rebuild of a substitution pass that rewrites no
+/// goal) merges nothing, and then leaves the goals that rebuild leaves:
+/// pseudo-random goal lists from the pool, in any order, with duplicates and
+/// random statuses.
+#[test]
+fn sort_distinct_goals_is_the_rebuild_that_merges_nothing() {
+    let pool = goal_index_pool();
+    let mut state: u64 = 0xbb67_ae85_84ca_a73b;
+    let mut rand = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut distinct, mut merged) = (0, 0);
+    for round in 0..400 {
+        let len = rand(pool.len() + 4);
+        let mut goals: Vec<(Goal, GoalStatus)> = (0..len)
+            .map(|_| {
+                let status = GoalStatus {
+                    looping: rand(2) == 0,
+                    solved: rand(2) == 0,
+                    nr: rand(9) as u64,
+                };
+                (pool[rand(pool.len())].clone(), status)
+            })
+            .collect();
+        if round % 3 == 0 {
+            goals.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        // The rebuild: stable sort by goal, then merge equal goals into the
+        // first.
+        let mut expected = goals.clone();
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut rebuilt: Vec<(Goal, GoalStatus)> = Vec::new();
+        let mut any_merge = false;
+        for (g, st) in expected {
+            match rebuilt.iter_mut().find(|(k, _)| *k == g) {
+                Some((_, kept)) => {
+                    kept.merge_from(&st);
+                    any_merge = true;
+                }
+                None => rebuilt.push((g, st)),
+            }
+        }
+        let mut sys = System::empty();
+        *sys.goals_mut() = goals;
+        let answer = sys.sort_distinct_goals();
+        assert_eq!(answer, !any_merge);
+        if answer {
+            distinct += 1;
+            assert_eq!(*sys.goals, rebuilt);
+        } else {
+            merged += 1;
+        }
+    }
+    assert!(distinct > 0 && merged > 0, "{distinct} {merged}");
 }

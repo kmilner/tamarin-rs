@@ -57,6 +57,7 @@ impl Fixture {
     fn run(&mut self, mode: &str, processors: usize) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tamarin-rs"));
         tamarin_utils::process::isolate_process_group(&mut cmd);
+        cmd.arg(common::MAUDE_BACKEND);
         if let Some(maude) = common::maude_arg() {
             cmd.arg(maude);
         }
@@ -461,7 +462,7 @@ fn stalled_maude_startup_is_cancelled_when_the_batch_finishes_or_fails() {
 
 fn check_stalled_startup(real: &str, restart: bool, fail: bool) {
     use std::sync::Arc;
-    use tamarin_term::maude_proc::{MaudeHandle, MaudePool, SharedMaudeCaches};
+    use tamarin_term::algebra_session::{AlgebraSession, MaudePool, SessionCaches};
     use tamarin_theory::prove::{ProverSession, ProverSessionOptions};
 
     let input = r#"theory T begin
@@ -486,7 +487,7 @@ fn check_stalled_startup(real: &str, restart: bool, fail: bool) {
         tamarin_theory::elaborate::elaborate(&tamarin_parser::parse_theory(input, &[]).unwrap())
             .unwrap(),
     );
-    let caches = Arc::new(SharedMaudeCaches::default());
+    let caches = Arc::new(SessionCaches::default());
     let pool = Arc::new(
         MaudePool::new(
             helper.to_str().unwrap(),
@@ -496,7 +497,8 @@ fn check_stalled_startup(real: &str, restart: bool, fail: bool) {
         )
         .unwrap(),
     );
-    let primary = MaudeHandle::start_with_caches(real, theory.signature.clone(), caches).unwrap();
+    let primary =
+        AlgebraSession::start_with_caches(real, theory.signature.clone(), caches).unwrap();
     let (theory, _) =
         tamarin_theory::closed_theory::close_theory(Arc::unwrap_or_clone(theory), &primary, None)
             .unwrap();

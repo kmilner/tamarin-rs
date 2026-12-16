@@ -1,0 +1,9 @@
+# Lemmas whose verdict on the proved-only backend is known to differ from
+# Maude's, with the reason. scripts/backend_gate.py accepts exactly the listed
+# pair of verdicts for the listed lemma; any other difference fails the gate,
+# and so does an entry whose lemma no longer differs (STALE_EXCEPTION).
+#
+# Format: <theory, as in the list><TAB><lemma><TAB><Maude verdict><TAB><proved-only verdict><TAB><reason>
+#
+# None at present. native_ac_marker_trace, whose verdicts used to differ, now
+# stops on proved-only before any verdict (pending.tsv).

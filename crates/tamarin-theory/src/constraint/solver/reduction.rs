@@ -27,6 +27,155 @@ struct GroupedNodes {
     equalities: Vec<tamarin_term::rewriting::Equal<RuleACInst>>,
 }
 
+/// Whether a node-id round of `subst_system` under `subst` leaves `nodes` as
+/// they are: no id is bound by `subst`, and the ids are strictly ascending,
+/// so sorting by id moves nothing and grouping finds no two equal ids.
+fn node_ids_settled(
+    nodes: &[(NodeId, RuleACInst)],
+    subst: &crate::tools::equation_store::LNSubst,
+) -> bool {
+    nodes.windows(2).all(|w| w[0].0 < w[1].0)
+        && nodes.iter().all(|(id, _)| subst.image_of(id).is_none())
+}
+
+/// `substLessAtoms` (Reduction.hs) on `atoms`, no two of which have equal
+/// pairs, under the pass `pass` of `subst`: rewrite every atom, then keep the
+/// first atom of each pair, in order. Answers whether an atom was rewritten.
+///
+/// Only the atoms the rewrite can touch are visited past a scan. An endpoint
+/// changes only if `subst` binds it to another variable (a node id is a bare
+/// variable, whose image must be one), so a rewritten atom has an endpoint
+/// in that domain, and its new pair holds that binding's image. Two atoms
+/// can only end with equal pairs if one was rewritten (the others were
+/// distinct), so the pair of the other also holds such an image. The atoms
+/// with no endpoint among the images that were not rewritten are therefore
+/// kept as they are; among the rest, an atom is dropped exactly when an
+/// earlier one ends with its pair.
+fn rewrite_distinct_less_atoms(
+    atoms: &mut Vec<LessAtom>,
+    pass: &crate::apply::SystemSubst<'_>,
+    subst: &crate::tools::equation_store::LNSubst,
+) -> bool {
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    // `subst` iterates in ascending variable order, so `bound` is sorted.
+    let (bound, mut images): (Vec<NodeId>, Vec<NodeId>) = subst
+        .iter()
+        .filter_map(|(v, t)| match t {
+            Term::Lit(Lit::Var(w)) => Some((*v, *w)),
+            _ => None,
+        })
+        .unzip();
+    if bound.is_empty() {
+        return false;
+    }
+    images.sort();
+    let bound = VarProbe::new(bound);
+    let images = VarProbe::new(images);
+    // The rewritten atoms and the untouched atoms that hold an image, by
+    // position.
+    let mut rewritten: Vec<(usize, LessAtom)> = Vec::new();
+    let mut at_image: Vec<usize> = Vec::new();
+    for (at, la) in atoms.iter().enumerate() {
+        if (bound.holds(&la.smaller) || bound.holds(&la.larger))
+            && let Some(new) = la.apply_changed(pass)
+        {
+            rewritten.push((at, new));
+        } else if images.holds(&la.smaller) || images.holds(&la.larger) {
+            at_image.push(at);
+        }
+    }
+    if rewritten.is_empty() {
+        return false;
+    }
+    // The first position of each pair a rewritten atom ends with, first
+    // among the rewritten atoms, then among all: an untouched atom holding
+    // such a pair (at most one, as they are distinct) comes first if it is
+    // earlier, and is dropped otherwise.
+    let mut first: tamarin_utils::FastMap<(NodeId, NodeId), usize> = Default::default();
+    for (at, la) in &rewritten {
+        first.entry((la.smaller, la.larger)).or_insert(*at);
+    }
+    let mut dropped: Vec<usize> = Vec::new();
+    for at in at_image {
+        let la = &atoms[at];
+        if let Some(earliest) = first.get_mut(&(la.smaller, la.larger)) {
+            if at < *earliest {
+                *earliest = at;
+            } else {
+                dropped.push(at);
+            }
+        }
+    }
+    for (at, la) in &rewritten {
+        if first[&(la.smaller, la.larger)] != *at {
+            dropped.push(*at);
+        }
+    }
+    for (at, la) in rewritten {
+        atoms[at] = la;
+    }
+    if !dropped.is_empty() {
+        dropped.sort_unstable();
+        let mut dropped = dropped.into_iter().peekable();
+        let mut at = 0;
+        atoms.retain(|_| {
+            let keep = dropped.next_if_eq(&at).is_none();
+            at += 1;
+            keep
+        });
+    }
+    true
+}
+
+/// Membership of a variable in a sorted list, with a 256-bit filter on the
+/// low bits of the index in front of the binary search, so that most
+/// variables not in the list are turned away with one test.
+struct VarProbe {
+    vars: Vec<NodeId>,
+    filter: [u64; 4],
+}
+
+impl VarProbe {
+    fn new(vars: Vec<NodeId>) -> Self {
+        let mut filter = [0u64; 4];
+        for v in &vars {
+            filter[(v.idx >> 6 & 3) as usize] |= 1 << (v.idx & 63);
+        }
+        VarProbe { vars, filter }
+    }
+
+    fn holds(&self, v: &NodeId) -> bool {
+        self.filter[(v.idx >> 6 & 3) as usize] & (1 << (v.idx & 63)) != 0
+            && self.vars.binary_search(v).is_ok()
+    }
+}
+
+/// The rewrite of each goal of `goals` under `pass`, in stored order, or
+/// `None` when `pass` rewrites none of them.
+fn goal_rewrites(
+    goals: &[(Goal, crate::constraint::system::GoalStatus)],
+    pass: &crate::apply::SystemSubst<'_>,
+) -> Option<Vec<Option<Goal>>> {
+    let (first_at, first) = goals
+        .iter()
+        .enumerate()
+        .find_map(|(at, (g, _))| g.apply_changed(pass).map(|new| (at, new)))?;
+    let mut rewrites: Vec<Option<Goal>> = Vec::with_capacity(goals.len());
+    rewrites.resize_with(first_at, || None);
+    rewrites.push(Some(first));
+    rewrites.extend(
+        goals[first_at + 1..]
+            .iter()
+            .map(|(g, _)| g.apply_changed(pass)),
+    );
+    Some(rewrites)
+}
+
+/// The number of a conjoined case's less atoms from which `conjoin_system`
+/// indexes the live system's atoms rather than searching them per atom.
+const CONJOIN_LESS_INDEX_MIN: usize = 8;
+
 fn group_node_rules(mut nodes: Vec<(NodeId, RuleACInst)>) -> GroupedNodes {
     nodes.sort_by_key(|(id, _)| *id);
     let mut grouped = GroupedNodes {
@@ -234,6 +383,11 @@ impl<'ctx> Reduction<'ctx> {
 
     /// `substSystem` (Reduction.hs): apply the equation store's
     /// substitution to every part of the system.
+    ///
+    /// Every field but the node ids is rewritten with only the bindings that
+    /// differ from those the previous pass applied (`System::subst_applied`),
+    /// which gives the same result as the whole substitution: see
+    /// [`subst_delta`].
     pub fn subst_system(&mut self) -> Result<(), crate::prove::ProveError> {
         // Only the node-ID phase runs to a fixed point. Applying the rest
         // of the system between its rounds can merge goals prematurely,
@@ -256,6 +410,12 @@ impl<'ctx> Reduction<'ctx> {
     fn subst_node_ids(&mut self) -> Result<bool, crate::prove::ProveError> {
         let mut changed = false;
         loop {
+            // A round that renames no id over ids already strictly ascending
+            // sorts, groups and stores the nodes as they are, with no
+            // collision: it changes nothing and ends the loop.
+            if node_ids_settled(&self.sys.nodes, &self.sys.eq_store().subst) {
+                return Ok(changed);
+            }
             let subst = self.sys.eq_store().subst.clone();
             let no_disj = |_: &[Guarded]| None;
             let pass = crate::apply::SystemSubst::new(&subst, false, &no_disj);
@@ -322,13 +482,100 @@ impl<'ctx> Reduction<'ctx> {
     /// verified-identity skip marker only after a pass that returns `false`.
     fn subst_system_once(&mut self) -> Result<bool, crate::prove::ProveError> {
         if self.sys.eq_store().subst.is_empty() {
+            // Nothing is applied, so nothing is recorded either; the next
+            // pass applies its whole substitution, as it would after an
+            // empty record.
+            self.sys.subst_applied = None;
             return Ok(false);
         }
         let node_ids_changed = self.subst_node_ids()?;
         if self.sys.eq_store().is_false() {
+            self.sys.subst_applied = None;
             return Ok(true);
         }
         let subst = self.sys.eq_store().subst.clone();
+        let delta = self
+            .sys
+            .subst_applied
+            .as_deref()
+            .and_then(|applied| subst_delta(applied, &subst));
+        #[cfg(feature = "subst-delta-check")]
+        let full_result = delta
+            .as_ref()
+            .map(|_| self.subst_fields_on_clone(&subst, node_ids_changed));
+        let (raised, reinserted_at_bound_node) = self.subst_fields(
+            delta.as_ref().unwrap_or(&subst),
+            &subst,
+            node_ids_changed,
+            delta.is_some(),
+        );
+        #[cfg(feature = "subst-delta-check")]
+        if let Some((full, full_raised)) = full_result {
+            self.check_against_full_pass(&full, full_raised, (raised, reinserted_at_bound_node));
+        }
+        // A re-inserted `KU` goal keeps its original, unsubstituted node id
+        // (see `subst_fields`), so the system is a fixed point of `subst`
+        // only when no re-insertion was at a node `subst` binds.
+        self.sys.subst_applied = (!reinserted_at_bound_node).then(|| std::sync::Arc::new(subst));
+        Ok(raised)
+    }
+
+    /// The full pass the `subst-delta-check` audit compares the delta pass
+    /// with: the remaining fields of a clone of this reduction, rewritten
+    /// with the whole substitution.
+    #[cfg(feature = "subst-delta-check")]
+    fn subst_fields_on_clone(
+        &self,
+        subst: &crate::tools::equation_store::LNSubst,
+        node_ids_changed: bool,
+    ) -> (Reduction<'ctx>, (bool, bool)) {
+        let mut full = Reduction {
+            ctx: self.ctx,
+            sys: self.sys.clone(),
+            fresh: self.fresh.clone(),
+            changed: self.changed,
+        };
+        let result = full.subst_fields(subst, subst, node_ids_changed, false);
+        (full, result)
+    }
+
+    /// The `subst-delta-check` audit: the delta pass left exactly the state
+    /// the full pass leaves — content in stored order, goal numbers, fresh
+    /// supply, change signals and both max-var caches.
+    #[cfg(feature = "subst-delta-check")]
+    fn check_against_full_pass(
+        &self,
+        full: &Reduction<'_>,
+        full_result: (bool, bool),
+        delta_result: (bool, bool),
+    ) {
+        let same = full.sys == self.sys
+            && full_result == delta_result
+            && full.fresh == self.fresh
+            && full.changed == self.changed
+            && full.sys.max_var_idx_cache.get() == self.sys.max_var_idx_cache.get()
+            && full.sys.node_max_cache.get() == self.sys.node_max_cache.get();
+        assert!(
+            same,
+            "subst-delta check: the delta pass differs from the full pass\n\
+             full result {full_result:?}, delta result {delta_result:?}\n\
+             full: {:?}\ndelta: {:?}",
+            full.sys, self.sys
+        );
+    }
+
+    /// Rewrite every field but the node ids with `subst`, after the node-ID
+    /// phase: the store's whole substitution `full`, or its delta from the
+    /// previous pass (see [`subst_delta`]), as `delta` says. Returns whether
+    /// the pass raised any change signal, and whether it re-inserted a `KU`
+    /// action goal at a node id that `full` binds.
+    fn subst_fields(
+        &mut self,
+        subst: &crate::tools::equation_store::LNSubst,
+        full: &crate::tools::equation_store::LNSubst,
+        node_ids_changed: bool,
+        delta: bool,
+    ) -> (bool, bool) {
         // A section invalidates the max-var caches only when it changed a
         // value: re-sorting or deduplicating equal values cannot change the
         // maximum.
@@ -336,7 +583,7 @@ impl<'ctx> Reduction<'ctx> {
         // the alternatives keeps the goal key equal to the stored GDisj's.
         let disj = |alts: &[Guarded]| -> Option<Vec<Guarded>> {
             let mapped = tamarin_utils::cow::cow_map_vec(alts, |alt| {
-                crate::guarded::subst_guarded_cow(alt, &subst)
+                crate::guarded::subst_guarded_cow(alt, subst)
             });
             let children: &[Guarded] = mapped.as_deref().unwrap_or(alts);
             match crate::guarded::normalise_disj_list_cow(children) {
@@ -344,21 +591,29 @@ impl<'ctx> Reduction<'ctx> {
                 None => mapped,
             }
         };
-        // `subst` is non-empty here, so the domain bloom is non-zero and the
-        // `u64::MAX` default fact bloom always descends.
-        let pass = crate::apply::SystemSubst::new(&subst, true, &disj);
+        // With a non-empty `subst` the domain bloom is non-zero and the
+        // `u64::MAX` default fact bloom always descends; an empty delta
+        // rewrites no term, and its zero bloom skips every fact.
+        let pass = crate::apply::SystemSubst::new(subst, true, &disj);
         // Node IDs and their collision equalities have already converged.
         let mut nodes_value_changed = node_ids_changed;
-        let mut new_nodes = std::sync::Arc::unwrap_or_clone(std::mem::take(
-            &mut self.sys.content_mut_untracked().nodes,
-        ));
         // Then `M.map . apply` over the surviving rules. The facts are not
         // normalised, as in Haskell: normalising would erase the non-normal
         // shapes that source matching and `has_non_normal_terms` read.
-        for (_, rule) in new_nodes.iter_mut() {
-            if let Some(new_rule) = rule.apply_changed(&pass) {
-                nodes_value_changed = true;
-                *rule = new_rule;
+        // The rules are rewritten in place, and the node list is copied (when
+        // shared) only if one changes.
+        let new_rules: Vec<(usize, RuleACInst)> = self
+            .sys
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, rule))| rule.apply_changed(&pass).map(|new| (at, new)))
+            .collect();
+        if !new_rules.is_empty() {
+            nodes_value_changed = true;
+            let nodes = std::sync::Arc::make_mut(&mut self.sys.content_mut_untracked().nodes);
+            for (at, new_rule) in new_rules {
+                nodes[at].1 = new_rule;
             }
         }
         // subst_system rewrites node terms (and may merge colliding node
@@ -370,7 +625,6 @@ impl<'ctx> Reduction<'ctx> {
             self.sys.invalidate_max_var_idx_cache();
             self.sys.invalidate_node_max_cache();
         }
-        self.sys.content_mut_untracked().nodes = std::sync::Arc::new(new_nodes);
         // 2. Edges: rewrite both endpoints' node ids.  Track value
         // changes for the conditional cache invalidation — the sort +
         // dedup below only reorder / drop EQUAL values, which cannot
@@ -385,14 +639,17 @@ impl<'ctx> Reduction<'ctx> {
         // Full (non-adjacent) dedup: see comment in
         // simplify::apply_node_eqs.  Vec::dedup() only removes
         // adjacent duplicates; after var-rename the duplicates may
-        // be scattered, so we must sort first.
-        let mut tmp: Vec<_> = std::mem::take(&mut self.sys.content_mut_untracked().edges);
-        tmp.sort();
-        tmp.dedup();
+        // be scattered, so we must sort first.  Edges already strictly
+        // ascending are what sorting and deduplicating them gives.
+        if !self.sys.edges.windows(2).all(|w| w[0] < w[1]) {
+            let mut tmp: Vec<_> = std::mem::take(&mut self.sys.content_mut_untracked().edges);
+            tmp.sort();
+            tmp.dedup();
+            self.sys.content_mut_untracked().edges = tmp;
+        }
         if edges_value_changed {
             self.sys.invalidate_max_var_idx_cache();
         }
-        self.sys.content_mut_untracked().edges = tmp;
         // 3. Last-atom.
         let mut last_atom_changed = false;
         if let Some(last) = self.sys.content_mut_untracked().last_atom.take() {
@@ -408,34 +665,52 @@ impl<'ctx> Reduction<'ctx> {
         }
         // 4. Substitute and deduplicate less atoms, matching `substLessAtoms`
         // and `S.map (apply subst)` (Reduction.hs, SubstVFree.hs).
-        let mut new_less: Vec<crate::constraint::constraints::LessAtom> =
-            Vec::with_capacity(self.sys.less_atoms.len());
-        // `LessAtom::Eq` ignores the reason. Keep the first occurrence of
-        // each endpoint pair, preserving insertion order.
-        let mut seen_less: tamarin_utils::FastSet<(
-            crate::constraint::constraints::NodeId,
-            crate::constraint::constraints::NodeId,
-        )> = tamarin_utils::FastSet::default();
+        let mut less_value_changed = false;
+        if delta {
+            // A delta pass finds the atoms with no two equal pairs: the last
+            // full pass deduplicated them, every delta pass since kept them
+            // so, and atoms were otherwise added only through
+            // `System::add_less` (or its indexed twin), which keeps one atom
+            // per pair; the record that enables a delta is dropped by every
+            // write that renames the system's variables.
+            less_value_changed = rewrite_distinct_less_atoms(
+                &mut self.sys.content_mut_untracked().less_atoms,
+                &pass,
+                subst,
+            );
+        } else {
+            let mut new_less: Vec<crate::constraint::constraints::LessAtom> =
+                Vec::with_capacity(self.sys.less_atoms.len());
+            // `LessAtom::Eq` ignores the reason. Keep the first occurrence of
+            // each endpoint pair, preserving insertion order. Sized for every
+            // atom up front: the set is only probed, never iterated.
+            let mut seen_less: tamarin_utils::FastSet<(
+                crate::constraint::constraints::NodeId,
+                crate::constraint::constraints::NodeId,
+            )> = tamarin_utils::FastSet::with_capacity_and_hasher(
+                self.sys.less_atoms.len(),
+                Default::default(),
+            );
+            for la in std::mem::take(&mut self.sys.content_mut_untracked().less_atoms) {
+                let la = match la.apply_changed(&pass) {
+                    Some(n) => {
+                        less_value_changed = true;
+                        n
+                    }
+                    None => la,
+                };
+                if seen_less.insert((la.smaller, la.larger)) {
+                    new_less.push(la);
+                }
+            }
+            self.sys.content_mut_untracked().less_atoms = new_less;
+        }
         // Change bit for the conditional cache invalidation — the dedup
         // drops only atoms whose image EQUALS a kept one, so an
         // all-identity rewrite cannot change the max free-var idx.
-        let mut less_value_changed = false;
-        for la in std::mem::take(&mut self.sys.content_mut_untracked().less_atoms) {
-            let la = match la.apply_changed(&pass) {
-                Some(n) => {
-                    less_value_changed = true;
-                    n
-                }
-                None => la,
-            };
-            if seen_less.insert((la.smaller, la.larger)) {
-                new_less.push(la);
-            }
-        }
         if less_value_changed {
             self.sys.invalidate_max_var_idx_cache();
         }
-        self.sys.content_mut_untracked().less_atoms = new_less;
         // 5. Rewrite goal free variables. Equal goals retain their first
         // position and combine solved/looping flags and the minimum age.
         // A changed KU action can allocate while only part of the goal map
@@ -455,65 +730,90 @@ impl<'ctx> Reduction<'ctx> {
             self.fresh.advance_to(after_index(bounds_max(&self.sys)));
             self.sys.invalidate_max_var_idx_cache();
         }
-        let mut goals = std::sync::Arc::unwrap_or_clone(std::mem::take(
-            &mut self.sys.content_mut_untracked().goals,
-        ));
-        // `substGoals` (Reduction.hs) traverses Goal-Ord order. Reinserted
-        // KU message-variable goals receive fresh goal numbers, so this
-        // traversal order determines their relative ages.
-        goals.sort_by(|(g1, _), (g2, _)| g1.cmp(g2));
-        // Mirror node-fact handling above: apply the eq-store
-        // substitution to each goal term with no Maude normalization.
-        // HS's `substGoals` applies subst via the `Apply` instance and
-        // does NOT normalise; `normDG` runs only inside impliedOrInitial
-        // (System.hs).
+        // Each goal's rewrite, in stored order; `None` when no goal changes.
+        let goal_changes = goal_rewrites(&self.sys.goals, &pass);
         // Track semantic changes separately from rebuilding the goal map.
         let mut goals_value_changed = false;
         // `substGoals` (Reduction.hs) re-inserts a KU action whose
         // message variable, product or union changed, so `insertAction`
         // decomposes it again.
         let mut had_insert_action = false;
-        for (g, st) in goals {
-            // Haskell re-inserts changed KU terms even when the old goal
-            // was solved. A later equality can change the required knowledge
-            // again; retaining its solved status also loses an insertion age.
-            // Status-only changes cannot trigger this path, preserving the
-            // verified-identity skip's goals_mut status-flip carve-out.
-            let needs_reinsert = reinserts_actions && needs_reinsert(&g);
-            let action_node = match &g {
-                Goal::Action(i, _) => Some(*i),
-                _ => None,
-            };
-            let g2 = match g.apply_changed(&pass) {
-                Some(n) => {
-                    goals_value_changed = true;
-                    n
-                }
-                None => g,
-            };
-            if needs_reinsert {
-                // HS deliberately re-inserts at the original node: only the
-                // fact is substituted in `insertAction i (apply subst fa)`.
-                // The next substitution pass merges renamed node aliases.
-                if let (Some(i), Goal::Action(_, fa)) = (action_node, &g2) {
-                    had_insert_action = true;
-                    self.insert_goal(Goal::Action(i, fa.clone()));
-                }
-            } else {
-                // `M.insertWith combineGoalStatus` (Reduction.hs): goals the
-                // substitution makes equal merge their statuses (solved and
-                // looping ORed, the smaller number kept). Rebuilt in one
-                // pass in Goal order, as HS's forM over M.toList.
-                self.sys.bump_cache_goal(&g2);
-                let new_goals =
-                    std::sync::Arc::make_mut(&mut self.sys.content_mut_untracked().goals);
-                if let Some(i) = new_goals.iter().position(|(k, _)| *k == g2) {
-                    // A status merge that changes a kept
-                    // goal's status is a real System mutation with no term
-                    // signal.  Flag it so the "zero change" verdict is exact.
-                    goals_value_changed |= new_goals[i].1.merge_from(&st);
+        let mut reinserted_at_bound_node = false;
+        // With no goal rewritten and none re-inserted, the rebuild below
+        // keeps every goal and status and merges only equal goals: on goals
+        // that are distinct once sorted it leaves them sorted, as they are.
+        let goals_settled =
+            !reinserts_actions && goal_changes.is_none() && self.sys.sort_distinct_goals();
+        if !goals_settled {
+            let mut goals: Vec<_> = std::sync::Arc::unwrap_or_clone(std::mem::take(
+                &mut self.sys.content_mut_untracked().goals,
+            ))
+            .into_iter()
+            .zip(
+                goal_changes
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(std::iter::repeat(None)),
+            )
+            .collect();
+            // `substGoals` (Reduction.hs) traverses Goal-Ord order. Reinserted
+            // KU message-variable goals receive fresh goal numbers, so this
+            // traversal order determines their relative ages.
+            goals.sort_by(|((g1, _), _), ((g2, _), _)| g1.cmp(g2));
+            // Mirror node-fact handling above: apply the eq-store
+            // substitution to each goal term with no Maude normalization.
+            // HS's `substGoals` applies subst via the `Apply` instance and
+            // does NOT normalise; `normDG` runs only inside impliedOrInitial
+            // (System.hs).
+            // Probes the goal map being rebuilt; it only grows, by the pushes
+            // below and by the reinsertions' own insertions, which `sync` indexes.
+            let mut index = crate::constraint::system::GoalIndex::default();
+            for ((g, st), change) in goals {
+                // Haskell re-inserts changed KU terms even when the old goal
+                // was solved. A later equality can change the required knowledge
+                // again; retaining its solved status also loses an insertion age.
+                // Status-only changes cannot trigger this path, preserving the
+                // verified-identity skip's goals_mut status-flip carve-out.
+                let needs_reinsert = reinserts_actions && needs_reinsert(&g);
+                let action_node = match &g {
+                    Goal::Action(i, _) => Some(*i),
+                    _ => None,
+                };
+                let g2 = match change {
+                    Some(n) => {
+                        goals_value_changed = true;
+                        n
+                    }
+                    None => g,
+                };
+                if needs_reinsert {
+                    // HS deliberately re-inserts at the original node: only the
+                    // fact is substituted in `insertAction i (apply subst fa)`.
+                    // The next substitution pass merges renamed node aliases.
+                    if let (Some(i), Goal::Action(_, fa)) = (action_node, &g2) {
+                        had_insert_action = true;
+                        reinserted_at_bound_node |= full.image_of(&i).is_some();
+                        self.insert_goal(Goal::Action(i, fa.clone()));
+                    }
                 } else {
-                    new_goals.push((g2, st));
+                    // `M.insertWith combineGoalStatus` (Reduction.hs): goals the
+                    // substitution makes equal merge their statuses (solved and
+                    // looping ORed, the smaller number kept). Rebuilt in one
+                    // pass in Goal order, as HS's forM over M.toList.
+                    self.sys.bump_cache_goal(&g2);
+                    let new_goals =
+                        std::sync::Arc::make_mut(&mut self.sys.content_mut_untracked().goals);
+                    index.sync(new_goals);
+                    let key = crate::constraint::system::GoalIndex::key(&g2);
+                    if let Some(i) = index.position(new_goals, &g2, key) {
+                        // A status merge that changes a kept
+                        // goal's status is a real System mutation with no term
+                        // signal.  Flag it so the "zero change" verdict is exact.
+                        goals_value_changed |= new_goals[i].1.merge_from(&st);
+                    } else {
+                        new_goals.push((g2, st));
+                        index.push(key);
+                    }
                 }
             }
         }
@@ -522,11 +822,11 @@ impl<'ctx> Reduction<'ctx> {
         }
         // `substFormulas`, `substSolvedFormulas`, `substLemmas`.
         let mut formulas_value_changed =
-            subst_stored_formulas(self.sys.formulas_mut_untracked(), &subst);
+            subst_stored_formulas(self.sys.formulas_mut_untracked(), subst);
         formulas_value_changed |=
-            subst_stored_formulas(self.sys.solved_formulas_mut_untracked(), &subst);
+            subst_stored_formulas(self.sys.solved_formulas_mut_untracked(), subst);
         formulas_value_changed |=
-            subst_stored_formulas(&mut self.sys.content_mut_untracked().lemmas, &subst);
+            subst_stored_formulas(&mut self.sys.content_mut_untracked().lemmas, subst);
         if formulas_value_changed {
             self.sys.invalidate_max_var_idx_cache();
             self.changed = ChangeIndicator::Changed;
@@ -536,49 +836,64 @@ impl<'ctx> Reduction<'ctx> {
         // and without normalising. A rebuilt term is compared by value, since
         // an AC re-sort can rebuild an equal term.
         let mut changed_sst = false;
-        let mut apply_constraints =
-            |cs: Vec<crate::tools::subterm_store::SubtermConstraint>| -> Vec<_> {
-                cs.into_iter()
-                    .map(|c| match c.apply_changed(&pass) {
-                        Some(nc) => {
-                            if nc != c {
+        // A store none of whose constraints the substitution rewrites is
+        // left as it is (and shared): the rebuild below would keep every
+        // constraint, and the negative set is sorted and unique already.
+        let sst = &self.sys.subterm_store;
+        let sst_touched = sst
+            .subterms
+            .iter()
+            .chain(sst.solved_subterms.iter())
+            .any(|c| c.apply_changed(&pass).is_some())
+            || sst
+                .neg_subterms
+                .iter()
+                .any(|p| p.apply_changed(&pass).is_some());
+        if sst_touched {
+            let mut apply_constraints =
+                |cs: Vec<crate::tools::subterm_store::SubtermConstraint>| -> Vec<_> {
+                    cs.into_iter()
+                        .map(|c| match c.apply_changed(&pass) {
+                            Some(nc) => {
+                                if nc != c {
+                                    changed_sst = true;
+                                }
+                                nc
+                            }
+                            None => c,
+                        })
+                        .collect()
+                };
+            let new_subs =
+                apply_constraints(std::mem::take(&mut self.sys.subterm_store_mut().subterms));
+            let new_solved = apply_constraints(std::mem::take(
+                &mut self.sys.subterm_store_mut().solved_subterms,
+            ));
+            // negSubterms (HS field `a`) get substituted too; oldNegSubterms
+            // (field `e`) do NOT — this is what re-arms the simpSplitNegSt
+            // change-detection (`negSubterms \ oldNegSubterms`) after a
+            // substitution alters a stored negative subterm.
+            let new_negs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)> =
+                std::mem::take(&mut self.sys.subterm_store_mut().neg_subterms)
+                    .into_iter()
+                    .map(|pair| match pair.apply_changed(&pass) {
+                        Some(np) => {
+                            if np != pair {
                                 changed_sst = true;
                             }
-                            nc
+                            np
                         }
-                        None => c,
+                        None => pair,
                     })
-                    .collect()
-            };
-        let new_subs =
-            apply_constraints(std::mem::take(&mut self.sys.subterm_store_mut().subterms));
-        let new_solved = apply_constraints(std::mem::take(
-            &mut self.sys.subterm_store_mut().solved_subterms,
-        ));
-        // negSubterms (HS field `a`) get substituted too; oldNegSubterms
-        // (field `e`) do NOT — this is what re-arms the simpSplitNegSt
-        // change-detection (`negSubterms \ oldNegSubterms`) after a
-        // substitution alters a stored negative subterm.
-        let new_negs: Vec<(tamarin_term::lterm::LNTerm, tamarin_term::lterm::LNTerm)> =
-            std::mem::take(&mut self.sys.subterm_store_mut().neg_subterms)
-                .into_iter()
-                .map(|pair| match pair.apply_changed(&pass) {
-                    Some(np) => {
-                        if np != pair {
-                            changed_sst = true;
-                        }
-                        np
-                    }
-                    None => pair,
-                })
-                .collect();
-        self.sys.subterm_store_mut().subterms = new_subs;
-        self.sys.subterm_store_mut().solved_subterms = new_solved;
-        // `rebuild_from` sorts AND dedups, establishing the sorted-unique set
-        // invariant on the rewritten pairs — the substitution can collapse two
-        // distinct stored pairs onto the same value.
-        self.sys.subterm_store_mut().neg_subterms =
-            crate::tools::subterm_store::SortedPairSet::rebuild_from(new_negs);
+                    .collect();
+            self.sys.subterm_store_mut().subterms = new_subs;
+            self.sys.subterm_store_mut().solved_subterms = new_solved;
+            // `rebuild_from` sorts AND dedups, establishing the sorted-unique set
+            // invariant on the rewritten pairs — the substitution can collapse two
+            // distinct stored pairs onto the same value.
+            self.sys.subterm_store_mut().neg_subterms =
+                crate::tools::subterm_store::SortedPairSet::rebuild_from(new_negs);
+        }
         if changed_sst {
             self.sys.invalidate_max_var_idx_cache();
             self.changed = ChangeIndicator::Changed;
@@ -596,7 +911,7 @@ impl<'ctx> Reduction<'ctx> {
         if raised {
             self.sys.bump_content_stamp();
         }
-        Ok(raised)
+        (raised, reinserted_at_bound_node)
     }
 
     /// `solveRuleConstraints` (Reduction.hs): add the rule's variants as a
@@ -618,11 +933,11 @@ impl<'ctx> Reduction<'ctx> {
         // disjunction into the substitution and orphans the goal.
         self.insert_goal(Goal::Split(id));
         {
-            let maude = &self.ctx.maude;
+            let algebra = &self.ctx.algebra;
             let store = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
             self.sys.invalidate_max_var_idx_cache();
             self.sys.set_eq_store(std::sync::Arc::new(store.simp(
-                maude,
+                algebra,
                 &mut self.fresh,
                 |_, _| Ok(false),
             )?));
@@ -656,9 +971,15 @@ impl<'ctx> Reduction<'ctx> {
     /// ranker to deprioritise premises that would otherwise loop.
     pub fn insert_goal_with_loop_flag(&mut self, g: Goal, looping: bool) {
         // HS insertAction checks membership before inserting ANY action.
-        if matches!(&g, Goal::Action(_, _)) && self.sys.goals.iter().any(|(old, _)| old == &g) {
+        // One probe serves that check and the insertion below.
+        let slot = self.sys.goal_position(&g);
+        if matches!(&g, Goal::Action(_, _)) && slot.is_some() {
             return;
         }
+        let status = crate::constraint::system::GoalStatus {
+            looping,
+            ..Default::default()
+        };
         // `insertAction` (Reduction.hs): `KU` of a pair, inverse, product
         // or union inserts the outer goal, then a `KU` goal per component at
         // a fresh node ordered before it.
@@ -672,7 +993,7 @@ impl<'ctx> Reduction<'ctx> {
             //   insertGoal goal False                     -- outer FIRST
             //   requiresKU m1 *> requiresKU m2 ...        -- sub-goals after
             let before = self.sys.goals.len();
-            self.sys.add_goal_with_loop_flag(g.clone(), looping);
+            self.sys.insert_goal_status_at(g.clone(), status, slot);
             if self.sys.goals.len() != before {
                 self.changed = ChangeIndicator::Changed;
             }
@@ -691,7 +1012,7 @@ impl<'ctx> Reduction<'ctx> {
             return;
         }
         let before = self.sys.goals.len();
-        self.sys.add_goal_with_loop_flag(g, looping);
+        self.sys.insert_goal_status_at(g, status, slot);
         if self.sys.goals.len() != before {
             self.changed = ChangeIndicator::Changed;
         }
@@ -1228,14 +1549,19 @@ impl<'ctx> Reduction<'ctx> {
         is_ac: IsAcConstructor,
         eqs: &[tamarin_term::rewriting::Equal<tamarin_term::lterm::LNTerm>],
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
-        // Filter out trivially-equal equations.
+        // Filter out trivially-equal equations. This compares terms in
+        // their canonical representation (AC arguments flattened and
+        // sorted), so it drops only an equation whose two sides are the same
+        // term, which every substitution unifies; it changes no unifier of
+        // the rest and decides nothing else. Trusted Rust on every backend,
+        // as is the equality of canonical terms throughout the solver.
         let pending: Vec<_> = eqs.iter().filter(|e| e.lhs != e.rhs).cloned().collect();
         if pending.is_empty() {
             return Ok(SystemOutcome::Linear);
         }
 
-        let maude = &self.ctx.maude;
-        let split = self.sys.eq_store_mut().add_eqs(maude, &pending)?;
+        let algebra = &self.ctx.algebra;
+        let split = self.sys.eq_store_mut().add_eqs(algebra, &pending)?;
         // Run simp with substCreatesNonNormalTerms as the is_contr
         // predicate.  Without it, SplitG variants that would
         // introduce non-normal terms (e.g. verify=sign(...)) aren't
@@ -1243,12 +1569,16 @@ impl<'ctx> Reduction<'ctx> {
         // empty reducible signatures — pair-only theories never
         // produce non-normal subterms structurally so the check is
         // pure overhead.  See contradictions.rs::subst_creates_non_normal_terms.
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty();
+        // Proved-only builds the checker even without a reducible symbol and
+        // lets the proved normalizer answer its questions
+        // (`AlgebraBackend::may_decide_normal_forms_in_rust`).
+        let has_reducible = !algebra.maude_sig().reducible_fun_syms.is_empty()
+            || !algebra.backend().may_decide_normal_forms_in_rust();
         // HS's curried `substCreatesNonNormalTerms hnd se` (Reduction.hs):
         // one walk of the system, shared by every candidate substitution.
         // Signatures without reducible symbols skip it.
         let nf_checker = has_reducible.then(|| {
-            crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
+            crate::constraint::solver::contradictions::SubstNfChecker::new(algebra, &self.sys)
         });
         let store = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
         // Use `EquationStore::simp` so singleton SplitG disjunctions
@@ -1257,7 +1587,7 @@ impl<'ctx> Reduction<'ctx> {
         // main loop, so by the time the search sees the goal list, a
         // singleton variant subst is already in `subst`.
         let do_simp = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
+            simp_store(store, nf_checker.as_ref(), algebra, fresh)
         };
 
         match (split, strategy) {
@@ -1269,7 +1599,7 @@ impl<'ctx> Reduction<'ctx> {
                 // that only permute the rule's two premise variables.
                 let store = match is_ac {
                     IsAcConstructor::AcConstructor(v1, v2) => {
-                        store.remove_permutations(maude, id, &v1, &v2)?
+                        store.remove_permutations(algebra, id, &v1, &v2)?
                     }
                     IsAcConstructor::OtherRule => store,
                 };
@@ -1484,9 +1814,20 @@ impl<'ctx> Reduction<'ctx> {
                 Ok(SystemOutcome::Linear | SystemOutcome::Cases(_)) => {}
             }
         }
-        // 5. insertLess.
-        for l in &sys.less_atoms {
-            self.insert_less(l.clone());
+        // 5. insertLess. A case with many atoms probes the live atoms
+        // through one index instead of a linear search per atom; both store
+        // each atom exactly as `insert_less` does.
+        if sys.less_atoms.len() >= CONJOIN_LESS_INDEX_MIN {
+            let mut index = self.sys.build_less_index();
+            for l in &sys.less_atoms {
+                if self.sys.add_less_indexed(l.clone(), &mut index) {
+                    self.changed = ChangeIndicator::Changed;
+                }
+            }
+        } else {
+            for l in &sys.less_atoms {
+                self.insert_less(l.clone());
+            }
         }
         // 6. insertGoalStatus for every non-split goal (split ids are not
         // valid here), in Goal order as HS's `M.toList`, so new goals are
@@ -1496,12 +1837,11 @@ impl<'ctx> Reduction<'ctx> {
             crate::constraint::system::GoalStatus,
         )> = sys.goals.iter().collect();
         conjoin_goals.sort_by(|a, b| a.0.cmp(&b.0));
-        for (g, st) in conjoin_goals {
-            if matches!(g, crate::constraint::constraints::Goal::Split(_)) {
-                continue;
-            }
-            self.sys.insert_goal_status(g.clone(), st.clone());
-        }
+        self.sys.insert_goal_statuses(
+            conjoin_goals
+                .into_iter()
+                .filter(|(g, _)| !matches!(g, crate::constraint::constraints::Goal::Split(_))),
+        );
         // 7. insertFormula, decomposing each formula by the CR-rules.
         let formulas = sys
             .formulas
@@ -1632,6 +1972,67 @@ fn make_fresh_rule(m: tamarin_term::lterm::LNTerm) -> RuleACInst {
     });
     let conc = crate::fact::fresh_fact(m.clone());
     crate::rule::Rule::new(info, vec![], vec![conc], vec![]).with_new_vars(vec![m])
+}
+
+/// The bindings of `subst` that a system already rewritten with `applied`
+/// still needs: those `applied` lacks or binds to another image.  `None`
+/// when `applied` binds a variable `subst` does not; the caller then applies
+/// the whole of `subst`.
+///
+/// Why the delta rewrites the system exactly as `subst` does.
+///
+/// 1. `System::subst_applied` is set only after a pass that applied
+///    `applied` to every field and re-inserted no `KU` goal at a node
+///    `applied` binds (a re-inserted goal keeps its node id; its
+///    decomposition adds terms of the substituted goal and fresh nodes).
+///    The store keeps its substitution idempotent (`apply_eq_store` composes,
+///    rewriting the old images by the new bindings), so after that pass no
+///    term of the system holds a variable `applied` binds.
+/// 2. The writes between that pass and this one build their terms from the
+///    system's own terms; from variables drawn from the reduction's fresh
+///    supply, which avoids every variable of the system and its store
+///    (`Reduction::new_inheriting`, `bounds_max`); from the theory's rules
+///    and formulas and the sources' cases instantiated with such variables
+///    (a case shares only the live goal's variables); and from images under
+///    the current substitution, which is idempotent too.  A variable `v`
+///    with `applied(v) == subst(v)` is bound by the current substitution
+///    throughout, so none of these holds it — unless a composition dropped
+///    `v` as trivial, which happens only when `v`'s image variable gets bound
+///    to `v`; that variable stays bound, so `v` is not bound to it again.
+///    Every write that renames the system's variables or drops bindings
+///    wholesale clears the record: `cleanup`, `rename_precise_system`,
+///    `map_free_with`, `content_mut` and the sources' store restriction.
+/// 3. So no term of the system holds a variable that `subst` binds to its
+///    `applied` image, and on every other variable the delta and `subst`
+///    agree.  The rest of the pass — sorting, merging and deduplicating
+///    goals, edges, less atoms and formulas, normalising disjunctions — reads
+///    the substitution only through these rewrites.
+///
+/// The `subst-delta-check` feature runs the full pass beside every delta pass
+/// and asserts that both leave the same state.
+fn subst_delta(
+    applied: &crate::tools::equation_store::LNSubst,
+    subst: &crate::tools::equation_store::LNSubst,
+) -> Option<crate::tools::equation_store::LNSubst> {
+    let mut applied = applied.iter().peekable();
+    let mut delta = std::collections::BTreeMap::new();
+    for (v, t) in subst.iter() {
+        // Both iterate in ascending key order, so an `applied` key below
+        // `v` is one `subst` does not bind.
+        if applied.next_if(|(w, _)| *w < v).is_some() {
+            return None;
+        }
+        match applied.next_if(|(w, _)| *w == v) {
+            Some((_, old)) if old == t => {}
+            _ => {
+                delta.insert(*v, t.clone());
+            }
+        }
+    }
+    if applied.next().is_some() {
+        return None;
+    }
+    Some(tamarin_term::subst::Subst::from_map(delta))
 }
 
 /// HS `substFormulas`, `substSolvedFormulas` or `substLemmas`
@@ -2034,12 +2435,12 @@ fn freshen_rule_with_constrs(
 fn simp_store(
     store: crate::tools::equation_store::EquationStore,
     checker: Option<&crate::constraint::solver::contradictions::SubstNfChecker>,
-    maude: &tamarin_term::maude_proc::MaudeHandle,
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     fresh: &mut FastFreshState,
 ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError> {
     Ok(match checker {
-        Some(checker) => store.simp(maude, fresh, |fs, vfs| checker.check(fs, vfs))?,
-        None => store.simp(maude, fresh, |_, _| Ok(false))?,
+        Some(checker) => store.simp(algebra, fresh, |fs, vfs| checker.check(fs, vfs))?,
+        None => store.simp(algebra, fresh, |_, _| Ok(false))?,
     })
 }
 
@@ -2976,7 +3377,7 @@ impl<'ctx> Reduction<'ctx> {
         // splitList <- splitSubterm reducible True st.  Fresh vars for the
         // AC-recurse arm come from the reduction (HS `freshLVar`).
         use crate::tools::subterm_store::SubtermSplit;
-        let reducible = self.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
+        let reducible = self.ctx.algebra.maude_sig().reducible_fun_syms_fast.clone();
         let split_list = {
             let mut mk_fresh = |sort: LSort| -> LVar { self.fresh_lvar("newVar", sort) };
             crate::tools::subterm_store::split_subterm(
@@ -3081,17 +3482,20 @@ impl<'ctx> Reduction<'ctx> {
         // `solveSplit` (Goals.hs) simplifies the chosen store with
         // `substCreatesNonNormalTerms` as the contradiction check, which
         // folds the chosen variant into the substitution.
-        let maude = &self.ctx.maude;
-        let has_reducible = !maude.maude_sig().reducible_fun_syms.is_empty();
+        let algebra = &self.ctx.algebra;
+        // As in `solve_term_eqs`: proved-only builds the checker whatever
+        // the signature.
+        let has_reducible = !algebra.maude_sig().reducible_fun_syms.is_empty()
+            || !algebra.backend().may_decide_normal_forms_in_rust();
         // One `maybeNonNormalTerms` walk of `self.sys`, shared across every
         // candidate probe below — HS's curried `substCheck` from Goals.hs
         // (`gets (substCreatesNonNormalTerms hnd)` captures the system once).
         // See `SubstNfChecker`.
         let nf_checker = has_reducible.then(|| {
-            crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
+            crate::constraint::solver::contradictions::SubstNfChecker::new(algebra, &self.sys)
         });
         let simplify_picked = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
+            simp_store(store, nf_checker.as_ref(), algebra, fresh)
         };
         if cases.len() == 1 {
             self.sys.invalidate_max_var_idx_cache();

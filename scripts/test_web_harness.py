@@ -164,11 +164,12 @@ class UpstreamCommandRegressions(unittest.TestCase):
         self.sidecar("first/same.spthy", [{"name": "default"},
                      {"name": "variant", "args": ["-DVARIANT"], "slow": True}])
         self.sidecar("second/same.spthy", [{"name": "default"}])
-        cases, excluded = UPSTREAM.discover(self.root, self.runner)
+        with mock.patch.dict(os.environ, {"RS_ALGEBRA_BACKEND": ""}):
+            cases, excluded = UPSTREAM.discover(self.root, self.runner)
         self.assertEqual(len(cases), 3)
         self.assertEqual(len({case[0] for case in cases}), 3)
         self.assertEqual(excluded, [])
-        self.assertEqual(cases[1][2]["args"], ["-D=VARIANT"])
+        self.assertEqual(cases[1][2]["args"], ["--algebra-backend=native", "-D=VARIANT"])
         self.assertEqual(self.runner.validate.call_count, 3)
         self.sidecar("new.spthy", [{"name": "newly-added"}])
         self.assertEqual(len(UPSTREAM.discover(self.root, self.runner)[0]), 4)
@@ -1104,7 +1105,7 @@ CACHE=$HARNESS_TMP
 RESULTS_TSV=$HARNESS_TMP/results
 EXEC_FP_SALT=exec HS_FP_SALT=oracle
 printf 'deleted.spthy\tMATCH\t1\t1\t0\tinput1\toutput1\nmissing.spthy\tRC_DIFF\t1\t1\t0\tinput2\toutput2\nskipped.spthy\tSKIP_NO_HS\t0\t0\t0\t-\t-\n' > "$RESULTS_TSV"
-touch "$CACHE/input1__eexec__boracle__out2.rc"
+touch "$CACHE/input1__eexec__boracle__out3.rc"
 ckey() { echo 'summary unexpectedly rebuilt an input key' >&2; return 1; }
 source <(sed -n '/^rc_unknown=0$/,/^done < "$RESULTS_TSV"$/p' scripts/corpus_file_diff.sh)
 test "$rc_unknown" = 1

@@ -22,8 +22,8 @@
 use crate::wellformedness::WfError;
 use std::num::NonZeroU32;
 use std::time::Duration;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{HasFrees, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::vterm::var_term;
 
 use crate::constraint::solver::context::IntrRuleCache;
@@ -106,8 +106,8 @@ impl std::str::FromStr for DerivCheckTimeout {
 /// from the signature.
 pub fn check_message_derivation(
     thy: &Theory,
-    maude: &MaudeHandle,
-    pool: Option<&std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    algebra: &AlgebraSession,
+    pool: Option<&std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     timeout: DerivCheckTimeout,
     ndc_cache: Option<IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
@@ -128,24 +128,27 @@ pub fn check_message_derivation(
         let vars = rule_free_vars(&opr.rule);
         (!vars.is_empty()).then_some((idx, opr, vars))
     });
-    let run = move |idx, name: String, rule: &ProtoRuleE, vars: Vec<LVar>, handle: MaudeHandle| {
-        tamarin_utils::cancellation::check()?;
-        let probe = synthesise_probe(rule, idx, &vars);
-        let warnings = prove_probe(
-            &probe,
-            handle,
-            &vars,
-            timeout,
-            ndc_cache.as_ref(),
-            parameters,
-        )?;
-        Ok::<_, crate::prove::ProveError>((name, warnings))
-    };
+    let run =
+        move |idx, name: String, rule: &ProtoRuleE, vars: Vec<LVar>, handle: AlgebraSession| {
+            tamarin_utils::cancellation::check()?;
+            let probe = synthesise_probe(rule, idx, &vars);
+            let warnings = prove_probe(
+                &probe,
+                handle,
+                &vars,
+                timeout,
+                ndc_cache.as_ref(),
+                parameters,
+            )?;
+            // The result of a failed job is its failure.
+            tamarin_term::algebra_session::job_status()?;
+            Ok::<_, crate::prove::ProveError>((name, warnings))
+        };
     let results = if let Some(pool) = pool.filter(|_| rayon::current_num_threads() > 1) {
         let items = rules
             .map(|(idx, opr, vars)| (idx, opr.name().to_owned(), opr.rule.clone(), vars))
             .collect();
-        let primary = maude.clone();
+        let primary = algebra.clone();
         let pool = pool.clone();
         // Every rule is checked. The ordered map is used only so that the
         // error reported is the first failing rule's, as in the serial arm.
@@ -156,14 +159,16 @@ pub fn check_message_derivation(
                     .map(tamarin_utils::parallel::Helper::Own)
             },
             move |lease, (idx, name, rule, vars)| {
-                let maude = lease.as_deref().unwrap_or(&primary).clone();
-                run(idx, name, &rule, vars, maude)
+                let algebra = lease.as_deref().unwrap_or(&primary).clone();
+                run(idx, name, &rule, vars, algebra)
             },
             |_| false,
         )?
     } else {
         rules
-            .map(|(idx, opr, vars)| run(idx, opr.name().to_owned(), &opr.rule, vars, maude.clone()))
+            .map(|(idx, opr, vars)| {
+                run(idx, opr.name().to_owned(), &opr.rule, vars, algebra.clone())
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
     let per_rule = results
@@ -392,7 +397,7 @@ fn synthesise_probe(rule: &ProtoRuleE, idx: usize, free_vars: &[LVar]) -> Probe 
 /// variables).
 fn prove_probe(
     probe: &Probe,
-    maude: MaudeHandle,
+    algebra: AlgebraSession,
     free_vars: &[LVar],
     timeout: Option<Duration>,
     ndc_cache: Option<&IntrRuleCache>,
@@ -424,7 +429,7 @@ fn prove_probe(
     // consumes it as-is), so the NDC tags — and the permutation — carry
     // into probe proofs without re-running the check per probe.
     let mut ctx = ProofContext::try_with_options(
-        maude,
+        algebra,
         rules,
         ProofContextOptions {
             intruder_rules: ndc_cache.cloned(),
@@ -551,7 +556,7 @@ mod tests {
     /// is the same misconfiguration as a `MAUDE_PATH` that points at nothing.
     /// So this function panics.  It does not silently skip every maude-backed
     /// test in this file.
-    fn maude() -> Option<MaudeHandle> {
+    fn maude() -> Option<AlgebraSession> {
         Some(start_maude(
             &require_maude_path()?,
             tamarin_term::maude_sig::pair_maude_sig(),
@@ -559,8 +564,8 @@ mod tests {
     }
 
     /// See [`maude`] for why a failed start is a panic, not a skip.
-    fn start_maude(path: &str, sig: tamarin_term::maude_sig::MaudeSig) -> MaudeHandle {
-        MaudeHandle::start(path, sig).unwrap_or_else(|e| {
+    fn start_maude(path: &str, sig: tamarin_term::maude_sig::MaudeSig) -> AlgebraSession {
+        AlgebraSession::start(path, sig).unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  test here would otherwise skip silently"
@@ -595,7 +600,8 @@ mod tests {
         let sig = thy.signature.clone();
         let primary = start_maude(&path, sig.clone());
         let helpers = std::sync::Arc::new(
-            tamarin_term::maude_proc::MaudePool::new(&path, sig, 1, Default::default()).unwrap(),
+            tamarin_term::algebra_session::MaudePool::new(&path, sig, 1, Default::default())
+                .unwrap(),
         );
         let workers = rayon::ThreadPoolBuilder::new()
             .num_threads(2)

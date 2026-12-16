@@ -20,16 +20,20 @@ rust-version = "1.96"
 license = "GPL-3.0"
 repository = "https://github.com/tamarin-prover/tamarin-prover"
 
+# The crates whose default feature is `lean-unification` are depended on
+# without their default features, so that `--no-default-features` on the
+# crates being built turns the Lean library off everywhere; each dependent
+# crate turns it on through its own default instead.
 [workspace.dependencies]
 tamarin-build = { path = "crates/tamarin-build", version = "1.13.0" }
 tamarin-utils = { path = "crates/tamarin-utils", version = "1.13.0" }
-tamarin-term = { path = "crates/tamarin-term", version = "1.13.0" }
-tamarin-theory = { path = "crates/tamarin-theory", version = "1.13.0" }
-tamarin-sapic = { path = "crates/tamarin-sapic", version = "1.13.0" }
-tamarin-accountability = { path = "crates/tamarin-accountability", version = "1.13.0" }
-tamarin-parser = { path = "crates/tamarin-parser", version = "1.13.0" }
+tamarin-term = { path = "crates/tamarin-term", version = "1.13.0", default-features = false }
+tamarin-theory = { path = "crates/tamarin-theory", version = "1.13.0", default-features = false }
+tamarin-sapic = { path = "crates/tamarin-sapic", version = "1.13.0", default-features = false }
+tamarin-accountability = { path = "crates/tamarin-accountability", version = "1.13.0", default-features = false }
+tamarin-parser = { path = "crates/tamarin-parser", version = "1.13.0", default-features = false }
 tamarin-test-support = { path = "crates/tamarin-test-support", version = "1.13.0" }
-tamarin-server = { path = "crates/tamarin-server", version = "1.13.0" }
+tamarin-server = { path = "crates/tamarin-server", version = "1.13.0", default-features = false }
 
 rayon = "1"
 clap = { version = "4.5", features = ["derive"] }

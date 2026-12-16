@@ -60,6 +60,29 @@ fn workspace_root(manifest: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
     .to_path_buf()
 }
 
+/// The most workers a test's pool over the corpus gets.
+pub const MAX_CORPUS_WORKERS: usize = 8;
+
+/// The workers of a test's rayon pool over the corpus: as many as rayon
+/// would start (`RAYON_NUM_THREADS` when it is a positive number, otherwise
+/// the machine's cores), and at most [`MAX_CORPUS_WORKERS`]. Each worker
+/// holds a theory and its work at once, and an uncapped pool exhausted the
+/// memory of a 24-core machine without swap.
+pub fn corpus_workers() -> usize {
+    resolve_corpus_workers(
+        std::env::var("RAYON_NUM_THREADS").ok().as_deref(),
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+    )
+}
+
+fn resolve_corpus_workers(requested: Option<&str>, cores: usize) -> usize {
+    requested
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(cores)
+        .min(MAX_CORPUS_WORKERS)
+}
+
 /// Absolute maude locations probed when `MAUDE_PATH` is unset, ahead of
 /// `$PATH`.  These two are the pair the port's own `default_maude_path`
 /// (tamarin-prover's `run.rs`) walks, so a test that resolves a maude here
@@ -103,6 +126,16 @@ fn maude_on_path() -> Option<String> {
         .map(|c| c.to_string_lossy().into_owned())
 }
 
+/// Explicit oracle opt-in for tests that also run in a proved-only CI job.
+pub fn configured_maude_path() -> Option<String> {
+    let path = std::env::var("MAUDE_PATH").ok()?;
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "MAUDE_PATH={path} does not exist; unset it or point it at a real maude"
+    );
+    Some(path)
+}
+
 /// The maude a test runs against: `$MAUDE_PATH` when set, else the first of
 /// [`MAUDE_CANDIDATES`], `$PATH`, [`MAUDE_PREFIXES`] that exists.
 ///
@@ -118,14 +151,7 @@ fn maude_on_path() -> Option<String> {
 /// path handed to a server config — stay usable in a run that has no maude
 /// and no maude-backed pins.
 pub fn maude_path() -> Option<String> {
-    if let Ok(p) = std::env::var("MAUDE_PATH") {
-        assert!(
-            std::path::Path::new(&p).exists(),
-            "MAUDE_PATH={p} does not exist; unset it to fall back to \
-             {MAUDE_CANDIDATES:?} / $PATH / {MAUDE_PREFIXES:?}, or point it \
-             at a real maude — skipping every maude-backed test would report \
-             green vacuously"
-        );
+    if let Some(p) = configured_maude_path() {
         return Some(p);
     }
     if let Some(c) = MAUDE_CANDIDATES
@@ -236,6 +262,18 @@ mod tests {
     /// Two positive controls stop the scan itself from passing while it
     /// asserts nothing.  It checks that the walk reached [`PROBE`], and that
     /// a needle still matches inside it.
+    #[test]
+    fn corpus_workers_follow_rayon_up_to_the_cap() {
+        use super::{resolve_corpus_workers as workers, MAX_CORPUS_WORKERS as MAX};
+        assert_eq!(workers(None, 24), MAX);
+        assert_eq!(workers(None, 4), 4);
+        assert_eq!(workers(Some("2"), 24), 2);
+        assert_eq!(workers(Some("64"), 24), MAX);
+        // Rayon falls back to the cores on 0 and on what it cannot parse.
+        assert_eq!(workers(Some("0"), 3), 3);
+        assert_eq!(workers(Some("many"), 24), MAX);
+    }
+
     #[test]
     fn maude_path_is_read_in_one_place() {
         let workspace = super::workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref());

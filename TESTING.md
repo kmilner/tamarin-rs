@@ -46,7 +46,11 @@ sudo apt-get install bash build-essential ca-certificates coreutils curl \
 ```
 
 You also need Rust 1.96 or later (including Cargo, rustfmt and Clippy),
-Stack for `./setup.sh testing`, and Maude; Maude 3.5.1 matches CI. Set
+Stack for `./setup.sh testing`, and Maude; Maude 3.5.1 matches CI. A default
+build also compiles the Lean algebra library, which needs elan (`lake` on
+`PATH`) and GNU binutils and takes about five minutes the first time
+([build guide](docs/DEVELOPMENT.md#the-lean-algebra-library-default));
+`--no-default-features` builds without it. Set
 `MAUDE_PATH` if Maude is not installed at a location described below.
 GNU `time` is required only for `scripts/bench.sh` (`sudo apt-get install time`),
 and `lld` is an optional but substantially faster linker for the full Rust
@@ -359,7 +363,7 @@ are available.
 content type and comparison mode (bytes, load stamp blanked, version banner
 blanked, `contains:`, `redirect`, or a documented `diverge`). Rows below a
 `SERVE` line run in order against one fresh server on both sides.
-`tests/capture_haskell_fixtures.sh` replays the table against the pinned
+`scripts/capture_server_refs.sh` replays the table against the pinned
 oracle and rewrites `tests/fixtures/haskell-responses/`; `server_responses.rs`
 replays it against the port. Adding a server pin is "add a row, re-run the
 capture".
@@ -963,6 +967,394 @@ command:
 scripts/test.sh harness
 ```
 
+## Algebra backends
+
+The binary has three algebra backends (README, "Algebra backends").
+`--algebra-backend=maude` is the oracle-compatible one every gate above
+measures. `--algebra-backend=native` and `--algebra-backend=proved-only`
+exist in a build with the feature `lean-unification` (on by default) and
+answer from the Lean library in-process; neither starts Maude. A run that
+names no backend is on `native` in a default build (the `test` self-test on
+`maude`) and on `maude` in a build with `--no-default-features`.
+
+Every script under `scripts/` that runs the port names its backend:
+`--algebra-backend=$RS_ALGEBRA_BACKEND`, `native` unless the environment
+sets it (`gate_common.sh` holds the default). Native's stdout is the Maude
+backend's except for one line of the theory header, `Maude version not used
+(native)` (or `(proved-only)`) where Maude's and the oracle's read `Maude
+version 3.5.1`. Every comparison of the port's stdout with a Haskell capture or
+a committed hash blanks that one line on both sides, to `Maude version #`, by
+the single rule in `scripts/maude_version_line.sed`: `gate_common.sh`'s
+`strip_env`, `strip_env_lines` and `norm` apply it, and the divergence
+fixtures apply it to their committed captures at comparison time.
+`ci_ref_fast.tsv` holds hashes of the blanked text, so `rs_ref_check.sh check`
+passes on native, proved-only and maude alike. The gate caches' key ends in
+`__out3` since that rule (an `__out2` entry, normalized without it, is not
+reused). The line itself is pinned by
+`the_maude_backend_names_its_maude_version_in_the_header`
+(`crates/tamarin-prover/tests/cli_port.rs`) on Maude and by
+`native_is_the_default_backend` (`tests/native_backend.rs`) on native. Set
+`RS_ALGEBRA_BACKEND=maude` for a binary built with `--no-default-features` or
+to measure the Maude backend. This covers
+`rs_ref_check.sh` (both `generate` and `check`), `corpus_file_diff.sh`,
+`corpus_raw_diff.sh`, `diff_proof_raw.sh`, the sweeps of `sweep_common.sh`
+and `json_sweep.sh`, `triage_diff_vs_hs.sh`, `rs_vs_rs_diff.sh`, the slice
+checks of `gate_common.sh`, the divergence fixtures, `upstream_regressions.py`
+(`test.sh regressions`), `bench.sh`, `prove_and_reverify.sh` and
+`test_gui.mjs`. The web gates (`web_parity.sh`, `pane_byte_check.sh`) add it
+to the Rust server's theory flags only, so the server command that is part
+of the fingerprint of the Haskell web cache does not change. The scripts
+whose point is to compare backends name each backend they run themselves:
+`backend_gate.py`, `interactive_backend_check.sh` and
+`audit_scope_theories.py`. The Rust suites that pin oracle bytes or need
+Maude's process stay on Maude (`common::MAUDE_BACKEND` in
+`crates/tamarin-prover/tests`). `native_is_the_default_backend` in
+`crates/tamarin-prover/tests/native_backend.rs` holds the default to
+native, and `algebra_backend_selection_is_explicit_and_global` in
+`crates/tamarin-prover/src/cli_tests.rs` to each build's default.
+
+A default build and test run has them:
+
+```bash
+cargo build --profile ci -p tamarin-prover
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace
+# The Maude-only build:
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci --workspace --no-default-features
+```
+
+The CI jobs `lean-spec` and `test` run the Lean-backend suites; the job
+`test-maude-only` runs the suite with `--no-default-features`, where those
+tests compile to nothing or check only that the backend is refused.
+
+### Parallel search on native and proved-only
+
+Parallel proof search (`--processors=N`) runs on all three backends. A
+native or proved-only session has no process to lease, so the batch
+pipeline builds no pool for it and every job of a search shares the
+session's one handle. Jobs do not take turns on it: each answer is computed
+on the calling Rayon worker (Lean's per-thread state is set up on a
+worker's first call; the workers have 64 MiB stacks), no lock is held
+across a call into the Lean library, and the session memos sit behind their
+own short locks. An answer is a function of the request alone, so a job
+gets the same answer whether it computes it or reads what another job
+stored, and stdout and the exit status are the same for every
+`--processors`, also when the backend fails (below).
+
+A search under a cancelled scope stops inside its Lean call: the call polls
+the flag of the scope its job runs under, and a request on any enclosing
+token raises that flag at once. A stopped call returns no reply, so nothing
+is stored, and it is a cancellation, never a failure of the session. A job
+that runs into a failure after its request was cancelled records nothing
+either.
+
+A failure that a live job runs into (an unsupported request, an exhausted
+search budget, an error absorbed where there is no error channel) is held by
+that job, not by the session. The jobs in question are the cases of a forked
+search node and the rules of the derivation checks, which run as an ordered
+map (`tamarin_utils::parallel::try_map_until`) whose later items are
+speculative; each item has a scope of its own
+(`CancellationScope::job`) that holds its first failure.
+
+- Inside the failed job every further backend call fails with that failure,
+  and `AlgebraSession::check_backend_status` fails. Nothing the job computes
+  afterwards leaves it: the session memos take no entry from a failed job,
+  a source set built under one is not stored
+  (`SharedOnce`, `SourceSlot`), and the job's result is the failure
+  (`visit_forked` checks the status before it returns a case).
+- A failed job ends the traversal of its map where a returned error would.
+  If the map returns the job's result, the failure moves to the job around
+  the map, and from the outermost job to the session latch, which fails the
+  run with the message a one-worker run prints. If an earlier case stops
+  the traversal first, the job is discarded and its failure with it.
+- Work outside such a job (the main thread, a lemma of a batch, a source
+  build that a lemma starts) is always wanted, and its failures go to the
+  job around it or straight to the session latch, as on one worker.
+
+So a run fails for every `--processors` exactly when it fails for one, with
+the same message. `a_discarded_search_job_takes_its_failure_with_it` and
+`a_failure_on_the_path_of_the_search_fails_every_number_of_workers`
+(`crates/tamarin-prover/tests/native_backend.rs`) run both directions on
+proved-only, on one and eight workers, under a reduced
+`TAM_RS_ALGEBRA_SEARCH_WORK`.
+
+The provenance tally (`[ALGEBRA_PROVENANCE]`, stderr) counts what the jobs
+asked, so its split between fresh and cached answers, and the requests of
+speculative jobs, vary with the number of workers and between runs. Its
+first line, `[ALGEBRA_PROVENANCE] solver (…)`, counts the constraint
+solver's own algebra questions: those it settled in trusted Rust without
+asking the backend (`unify free_mgu`, `contradiction`;
+`normal_form structural`; `source_match local`, `guard_match local`), which
+only `maude` and `native` do, and those it passed on (`sent_on`); the lines
+after it count only what reached the backend (README, "What is trusted").
+Its label says which backend's reading applies. On proved-only every
+cell but `sent_on` is 0: every unification of the equation store and every
+match goes to the proved exports, and its normal-form verdicts are counted
+under `[NORMAL_FORMS]` instead (below).
+`proved_only_solver_asks_the_proved_matcher_for_every_match`
+(`crates/tamarin-prover/tests/lean_unification.rs`) checks this on
+`Tutorial.spthy`, and that the output equals native's. In the proved-only
+corpus run of November 2026 (451 theories, `TAM_ALGEBRA_STATS=1`; 449
+finished within 300 s, and `sapic/export/5G_AKA/5G_AKA` and
+`sapic/export/States/canauth`, which did not, print no counters) the cells
+summed to `unify free_mgu=0 contradiction=0 sent_on=10212143`,
+`normal_form structural=0 sent_on=0`, `source_match local=0 sent_on=375722`
+and `guard_match local=0 sent_on=70732781`.
+
+### The solver's normal-form check on proved-only
+
+On proved-only the solver's normal-form verdicts (`has_non_normal_terms`,
+`SubstNfChecker` in `contradictions.rs`) come from the proved normalizer,
+never from `norm::go_nf` (README, "What is trusted"). The cells
+`normal_form structural=` and `sent_on=` of `[ALGEBRA_PROVENANCE] solver (…)`
+in `TAM_ALGEBRA_STATS=1` count `go_nf`'s verdicts, and are 0 on every
+proved-only run. On proved-only a variable and a constant are asked too,
+and so is every candidate on a signature without reducible symbols, where
+the other two backends check nothing. `[NORMAL_FORMS]` counts the
+questions asked of the proved normalizer (`proved_asked=`), those answered
+from its memo (`memo_hits=`), and those decided afresh (`decided=`), of
+which `refuted=` were not normal. In the corpus run of November 2026 above
+(with a binary that did not yet ask about constants or signatures without
+reducible symbols) they summed to `proved_asked=86312872
+memo_hits=84679638 decided=1633234 refuted=11257`, 9.6 s in the
+normalizer. `proved_only_takes_no_normal_form_verdict_from_rust`
+(`native_backend.rs`) checks that on a certified and an uncertified table,
+and `proved_only_normal_forms_agree_with_go_nf_without_asking_it`
+(`norm_tests.rs`) that the two verdicts agree on every pattern `go_nf` knows.
+
+### The "assumed convergent" line
+
+On native and proved-only a proved certifier examines the session's rewrite
+table. The three built-in tables are certified; a table with user equations
+may not be, and then normalizations and variant answers are counted under
+the origin `assumed` (`TAM_ALGEBRA_STATS=1` prints the counts as
+`[ALGEBRA_PROVENANCE]`, and the certifier's verdict as
+`[ALGEBRA_PROVENANCE] rewrite table: certified|uncertified`). The
+exception is proved-only's normal-form verdicts, counted on the `reduce`
+line too: the reply of the single-path export is a proved irreducible
+reduct of the term, so the term is normal exactly when the reply is the
+term modulo AC and C, on any table, and they count as `proved`. Such a run
+prints, once per theory, on stderr:
+
+```
+[Theory <name>] note: the equational theory's convergence was not certified by the proved checker; results assume the user-specified equations are convergent, as Maude-based Tamarin also assumes
+```
+
+- The wording is stable (`tamarin_term::algebra_backend::ASSUMED_CONVERGENT_NOTICE`);
+  match on `convergence was not certified`.
+- It is printed as soon as the session's table has been built and the
+  certifier has declined it, which is while the rule variants are computed:
+  after `Theory translated` and before any lemma is attempted. A theory that
+  leaves the pipeline early on an error still gets the line if its table was
+  uncertified. Interactive mode prints it at each theory load.
+- It never reaches stdout, so the byte comparisons of stdout are unaffected.
+  It is a Rust-side diagnostic, so `--quiet` drops it. The Maude backend
+  never prints it: Maude has no certifier and assumes convergence always.
+
+`crates/tamarin-prover/tests/lean_unification.rs` pins all of this: an
+uncertified user-equation theory prints the line exactly once, a theory of
+built-ins prints none, and the Maude backend prints none. The uncertified
+theory of these tests and of `native_backend.rs` is the fixture
+`native_user_equations_pairing.spthy`. Its trapdoor commitment alone would be
+certified; its `dup(x) = twice(x, x)`, which copies a variable and so does not
+decrease the certifier's termination weight, keeps the table refused at every
+depth.
+
+The certifier is asked at depth 4 and, while it replies that the depth ran
+out of budget, again at 16 and at 384; a rejection holds at every depth
+(`theoryCertify_rejected`), so a rejected table is asked once
+(`CERTIFIER_RETRY_DEPTHS` in
+`crates/tamarin-term/src/lean_unification/whole/reduction.rs`). On the 451
+theories of the corpus list it refuses 15 tables: the 13 csf26-ac models
+with `unionUD(add(x, y)) = x`, which gives `unionUD(a + b)` the two normal
+forms `a` and `b` under the AC operator `add`, and the two fixtures
+`native_ac_marker_trace` and `native_user_equations_pairing`. The trapdoor
+commitments of regression/diff/issue223 and post17/okamoto_eligibility are
+accepted at 384 (they are from 48 and 64), the malleable commitment of
+esorics23-bluetooth/models/ble at 384 (from 352), and
+regression/trace/issue216 at 16. The trapdoor verdicts need a
+tamarin-algebra whose frontier search drops the successors with a reducible
+input and whose pairwise check charges 2 for a variable that cannot branch;
+`a_trapdoor_commitment_is_certified_on_the_retry_ladder` (`reduction.rs`)
+pins them.
+
+### The AC coherence warning
+
+The wellformedness report's "AC Coherence Warning" (upstream PR 992) is
+computed by matching and normalizing through the session's algebra backend,
+so on native and proved-only the Lean exports answer those questions. Its
+text is the same on all three backends.
+`crates/tamarin-theory/tests/ac_coherence_report.rs` pins the oracle's report
+on each backend the build can run, for the marker theory
+(`crates/tamarin-prover/tests/fixtures/native_ac_marker_trace.spthy`), a wrong
+and a correct written-out extension, an idempotent equation and a
+user-defined exclusive or. `every_backend_prints_the_same_ac_coherence_warning`
+(`crates/tamarin-prover/tests/lean_unification.rs`) compares the whole
+wellformedness block of the marker theory and of its coherent extension
+(`native_ac_coherent_extension.spthy`) across the backends of the binary.
+
+### Variants the loader supplies on proved-only
+
+On Maude and native the theory loader supplies two kinds of variants without
+asking the backend, as upstream Tamarin does: a protocol rule without a
+reducible function symbol is its own only variant
+(`tools/rule_variants.rs`), and the Diffie-Hellman and bilinear-pairing
+intruder rules are read from the precomputed files
+`data/intruder_variants_{dh,bp}.spthy` (`intruder_variants.rs`).
+Proved-only (`AlgebraBackend::may_supply_variants_in_rust`) asks the backend
+for the variants of such a rule and fails unless they are the identity. It
+uses a precomputed file only after `certify_intruder_variant_rules` has
+compared it with the rules built from the variants that the proved export
+of Maude's listings gives on the file's own signature (about 0.4 s for the
+Diffie-Hellman file, 0.7 s for the bilinear-pairing one).
+
+On proved-only the shipped files are certified once per build, by the test
+`the_precomputed_intruder_rules_are_certified_by_the_proved_variants`, not
+per run. That test runs the comparison on both embedded files read with
+their own signatures (every answer of the comparing session is proved, and
+two variant queries per file come from the proved listing) and checks that
+their texts have the SHA-256 digests the binary records
+(`CERTIFIED_DH_SHA256`, `CERTIFIED_BP_SHA256` in `intruder_variants.rs`). A
+run uses a file on that certificate when the compiler's digest of the
+embedded text (a constant, `IntruderVariantsFile::embedded_text_is_certified`)
+is the recorded one, the theory's signature reads the file as the file's
+own signature does (`intruder_rules_route`, a comparison of the two
+readings), and the linked tamarin-algebra is exactly the pinned revision
+(`AlgebraBuild::is_pinned`; the test certifies what that revision's export
+gives). It certifies at run time, once per process, only when the
+theory's signature reads the file differently (a theory that declares its
+own `mult`, or its own `em` with bilinear pairing, reads `c_mult` or the
+`em` rules differently, and that reading is refused), when the embedded
+text is not the certified one, or when the library is another build
+(`-dirty`, `+toolchain:`, `+lake:`, another commit; a path patch to a
+tamarin-algebra tree that is not the pinned commit, or has local changes,
+is one). With `TAM_DBG_VARIANTS=1` or
+`TAM_ALGEBRA_STATS=1` a run says on stderr which it did
+(`[INTRUDER_RULES] … taken on the build's certificate` or `… certified at
+run time`), and with `TAM_DBG_VARIANTS=1` a run-time certification prints
+the comparison's counts. The certificate is that test's run of the proved
+export, not data a proof checked: the variants are proved by the export's
+theorem, and the rules built from them and the comparison are trusted Rust.
+`maude` and `native` read the same embedded files, which the test
+certifies, but use a file however the theory's signature reads it, as
+upstream does.
+
+A change to either file must come with its new digest
+(`sha256sum data/intruder_variants_{dh,bp}.spthy`) in `intruder_variants.rs`,
+once the certification test passes on it; until then
+`the_embedded_files_are_the_ones_the_build_certifies` (a `tamarin-theory`
+unit test) and the certification test fail, and proved-only certifies the
+file at run time.
+
+Tests in `crates/tamarin-prover/tests/native_backend.rs` pin this:
+`proved_only_asks_the_backend_for_the_variants_of_rules_without_reducible_symbols`,
+`the_precomputed_intruder_rules_are_certified_by_the_proved_variants`,
+`proved_only_takes_the_precomputed_rules_on_the_builds_certificate` (a
+Diffie-Hellman and a bilinear-pairing theory take the certificate, or with
+another build of the library certify at run time, and print what native
+prints; a theory with its own `mult` or `em` is certified at run time and
+refused) and `a_tampered_precomputed_intruder_rule_is_refused` (a
+changed rule and a missing rule). The `tamarin-theory` unit tests
+`the_embedded_files_are_the_ones_the_build_certifies` and
+`only_the_certified_reading_takes_the_build_certificate` pin the digests and
+the route (by reading and by the library's identity), and `the_digests_are_those_of_sha_256` the `const fn` SHA-256
+(`intruder_variants_sha256.rs`; the workspace has no hash crate).
+
+### Interactive mode on proved-only
+
+`tamarin-rs interactive --algebra-backend=proved-only <theories>` serves the
+web UI from in-process Lean sessions. `crates/tamarin-server/tests/routes_proved_only_backend.rs`
+drives a session over HTTP on proved-only and on Maude (theory page, open a
+lemma, one manual proof step, autoprove from the state it reached, the
+finished proof, and requests that arrive together) and compares the
+responses: byte for byte on a Diffie-Hellman theory, and up to the
+numbering of variables on an XOR theory.
+
+```bash
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci -p tamarin-server \
+    --test routes_proved_only_backend
+```
+
+`scripts/interactive_backend_check.sh` does the same against the real binary
+with `curl`: it starts one server per backend on a free localhost port,
+saves every response under `scripts/results/interactive_backend/<backend>/`, stops
+the server by PID and ends in `INTERACTIVE_BACKEND_CHECK verdict=OK|FAIL`.
+
+### Backend gate
+
+Every answer that reaches the proved-only backend is proved correct, and
+on proved-only the constraint solver's unifications, normal-form verdicts
+and matches all reach it (what Rust still decides there: README, "What is
+trusted"). That it answers at all, and in reasonable time,
+is not proved, so `scripts/backend_gate.py` measures both against
+the Maude backend of the same binary. It proves each theory of a list on
+Maude and on proved-only (`--processors=1 --derivcheck-timeout=30`), every prover
+process under its own memory cap and timeout, and fails when
+
+| Status | Meaning |
+|---|---|
+| `VERDICT_DIFF` | a lemma's verdict, or the number of wellformedness warnings, differs from Maude's and the pair is not listed in `scripts/backend_gate/verdict_exceptions.tsv` |
+| `NATIVE_FAIL` | the theory finishes on Maude but not on proved-only (nonzero exit, memory cap or timeout) and is not listed in `scripts/backend_gate/pending.tsv` |
+| `SLOW` | Maude takes more than `--min-ref-seconds` (1 s) and proved-only more than `--max-ratio` (2) times Maude, by the minimum over `--runs` runs of each backend, and the theory is not pending |
+| `REF_FAIL` | Maude itself does not finish (`--allow-ref-failures` reports it as `REF_FAIL_OK` instead) |
+| `XPASS` | a pending theory now finishes within the limits: remove its line |
+| `STALE_EXCEPTION` | a listed verdict exception no longer differs: remove its line |
+| `PROOFS_UNCHECKED` | the binary's `--version` does not end its `tamarin-algebra` line in `proofs checked`: its build of tamarin-algebra skipped the Lean proofs and the export audit (`TAMARIN_ALGEBRA_SKIP_PROOFS`) or does not say. The gate stops before running anything; `--allow-unchecked-proofs` runs such a binary for local development |
+| `ALGEBRA_UNPINNED` | the binary's `tamarin-algebra` line does not say `(the pinned revision)`: the source is `-dirty`, another commit (a `[patch]` path to another checkout), had no Git data, or was built with another Lean toolchain (`+toolchain:`) or with `TAMARIN_LAKE` (`+lake:`). The gate stops before running anything; `--allow-unpinned-algebra` runs such a binary for local development |
+
+`XFAIL` (a pending theory that still fails) and `EXCEPTION` (a listed
+verdict difference, with exactly the listed verdicts) are reported and do not
+fail the gate. A pending entry never excuses a verdict difference. The last
+line is `DONE_BACKEND_GATE verdict=OK|FAIL ...`; the exit status is 0, 1 for
+a failed gate and 2 when the gate could not run.
+
+```bash
+cargo build --profile ci -p tamarin-prover
+scripts/backend_gate.py --smoke      # 33 theories, about two minutes; what CI runs
+scripts/backend_gate.py --full       # the 454-theory corpus; manual or nightly
+scripts/backend_gate.py --list my.tsv --timeout 300 --runs 3
+# A build against a local tamarin-algebra checkout ([patch] path):
+scripts/backend_gate.py --smoke --allow-unpinned-algebra --bin <binary>
+```
+
+A build with a `[patch]` path to a local tamarin-algebra checkout (see
+"Algebra backends") reports that checkout's commit, `-dirty` if it has
+changes, and is refused as `ALGEBRA_UNPINNED` unless the run passes
+`--allow-unpinned-algebra`; CI builds the pinned revision and passes
+neither override.
+
+- **`--smoke`** reads `scripts/backend_gate/smoke.tsv`: fast theories over
+  Diffie-Hellman, XOR, bilinear pairing, multisets, natural numbers, user
+  equations and SAPIC, the native regression fixtures, and the pending
+  theories. Three runs per backend where the timing rule applies, 60 s per
+  process. The `lean-spec` CI job runs it after `scripts/test_backend_gate.py`,
+  which tests the gate itself against a stand-in prover.
+- **`--full`** reads `scripts/backend_gate/corpus.tsv`: the parity corpus,
+  the remaining provable examples and the fixtures, with their per-file
+  flags. One run, 300 s per process, Maude failures reported only. Add
+  `--jobs N` on a machine with memory to spare and `--resume` to continue an
+  interrupted run from the records in `--out`.
+- A **list** holds one theory per line, relative to `tamarin-prover/examples`,
+  optionally followed by a tab and extra prover flags. The pending and
+  exceptions files name theories by the same path.
+- **Caps.** `--mem` (6G) and `--timeout` apply to each prover process.
+  `--mem-cap=auto` puts each process in a transient systemd scope with
+  `MemoryMax` when `systemd-run --user --scope` works, which bounds resident
+  memory and lets a timeout kill the whole scope; otherwise it sets
+  `RLIMIT_AS`, as `ulimit -v` does. `--jobs` (2) bounds how many run at once.
+  A pending theory's native run gets the shorter `--pending-timeout` (20 s).
+- **Results** go to `scripts/results/backend_gate/<mode>/` (`--out`): stdout and
+  stderr of every run, one JSON record per run (exit status, seconds, peak
+  RSS, command), and `summary.tsv` with one row per theory. `--verbose`
+  prints every row and `--steps` lists step-count differences, which are
+  reported as `OK_STEPS` and do not fail the gate.
+
+`verdict_exceptions.tsv` is currently empty. `pending.tsv` lists the fixture
+`native_ac_marker_trace`: its equation is not AC-coherent, the contract export
+of Maude's listings gives up on it, and proved-only stops with the error of
+"Variants on native and proved-only" below (an `XFAIL`; the smoke gate ends
+`verdict=OK ... xfail=1 exceptions=0`). Maude's listing misses a variant on
+that theory, so its verdicts are no reference either.
+
 ## Debugging a divergence
 
 Work top-down: which lemma → which proof step → which solver call.
@@ -991,6 +1383,20 @@ the search and are for experiments, never for a gate:
 | `TAM_RS_NO_SOURCE_CACHE=1` | disable persistent session source-case reuse (recompute for each proof/source context; A/B oracle) |
 | `TAM_RS_DISABLE_PARALLEL_EXPAND=1` | expand proof-tree siblings serially instead of per-child in parallel |
 | `TAM_RS_KEEP_SYS=1` | keep every proof node's `System` instead of dropping the ones the search no longer needs |
+| `TAM_ALGEBRA_STATS=1` (or its old name `TAM_MAUDE_CACHE_STATS=1`) | one reduce/unify/reply cache hit-rate line (`[ALGEBRA_STATS]`) per theory session at teardown, with the session's `[ALGEBRA_PROVENANCE]` tally (first the line `[ALGEBRA_PROVENANCE] solver (…)`, the algebra questions of the constraint solver that it settled in trusted Rust, which only maude and native do, or passed on to the backend; then the backend's answers by origin), `[VARIANT_ROUTES]`, `[STORE_UNIFY]`, on proved-only `[NORMAL_FORMS]` (the solver's normal-form questions asked of the proved normalizer, those answered from its memo, those decided afresh and, of those, the ones refuted) and `[UNIFY_CHECK]`, and on native and proved-only `[REDUCE_EXPORT]` (normalizer calls, verdicts from the memo of request words, time spent encoding, in the export and decoding) and `[MATCH_COST]` (milliseconds in the proved matcher, memo lookups included, and in the requests the memo did not answer) and `[MATCH_WORDS]` (of those requests, the ones whose reply was read from the memo of the matcher's replies by the words of the request, which differ only in the names of their variables and constants from an earlier one, and the ones that called the export) |
+| `TAM_DBG_VARIANTS=1` | every variant family as handed to the caller, one member per line, and on native and proved-only what the contract export of Maude's listings made of the request; compare two backends' dumps to find a family listed differently |
+| `TAM_DBG_UNIFY=1` | every unification request with its answers as handed to the caller, on every backend |
+| `TAM_DBG_NORMAL_FORMS=1` | proved-only: also run `norm::go_nf` on every normal-form question of the solver and print each term on which its verdict differs from the proved normalizer's (`[NORMAL_FORMS] disagree:`); `go_nf`'s verdict is never used |
+| `TAM_DBG_UNIFY_CHECK=1` | proved-only: every unification request on which the check of native's family of unifiers did not accept it, with the reason (`TAM_ALGEBRA_STATS=1` reports the first of a session); see "What Rust does with a unifier" |
+| `TAM_DBG_STORE_UNIFY=1` | proved-only: every unification of the equation store whose split by the free unifier did not stand for the proved family, with both; see "What Rust does with a unifier" |
+| `TAM_RS_NATIVE_REFERENCE=<ops>` | native and proved-only: answer the listed operations (comma separated `reduce`, `unify`; `1` for both, `0` for none) from the whole-command exports alone. `reduce` skips the normal-form shortcuts and the memo, and follows one rewrite path on a table the certifier did not accept; `unify` (proved-only) answers every unification with the proved total unifier's family, without proposing native's family to the check |
+| `TAM_DBG_VARIANT_CHECK=1` | proved-only: every family submitted to the Lean variant certificate checker with its member count, its charge against the work bound, the verdict and the time |
+| `TAM_RS_VARIANT_CHECK_WORK=<n>` | proved-only: work bound of the variant certificate checker (default 65536, `0` for none); see "Variant check budget" |
+| `TAM_RS_VARIANT_CHECK_SEARCH=<n>` | proved-only: search steps one call of the variant certificate checker may take (default 67108864, `0` for none); see "Variant check budget" |
+| `TAM_RS_ALGEBRA_SEARCH_WORK=<n>` | native and proved-only: work bound of one interruptible Lean search, in questions asked (default 16777216, `0` for none); see "Search budget" |
+| `TAM_RS_MAUDE_VARIANTS_WORK=<n>` | native and proved-only: work bound of one call of the contract export of Maude's variant listings, in questions asked (default 16777216, `0` for none); past it the export gives up and the run stops (`1` makes every request stop it, for tests of that error) |
+| `TAM_RS_MAUDE_VARIANTS_FUEL=<n>` | native and proved-only: fuel of one call of the contract export of Maude's variant listings, a bound on its narrowing layers and on the depth of its recursions (default 1024, `0` for 2^20); past it the export gives up and the run stops; see "Variant check budget" |
+| `TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` | native and proved-only: print to stderr every interruptible Lean call that asked at least `n` questions |
 | `TAM_SATURATION_LIMIT=<n>` | source-saturation step cap; outranks the CLI `-s=` |
 | `TAM_PROVE_DEADLINE_MS=<n>` | per-search wall-clock cap (co-operative) |
 
@@ -1003,6 +1409,498 @@ escape hatches are separate:
 `TAM_ALLOW_NO_MAUDE=1`, `TAM_ALLOW_NO_CORPUS=1`, and
 `TAM_ALLOW_NO_DOT=1` explicitly permit the corresponding tests to skip when
 that external dependency is unavailable. They should not be set for a gate.
+`TAM_TEST_QUEUED_SEARCH_CHILD` marks the child process that one
+`tamarin-theory` search test starts to get a Rayon pool of its own; it is not
+for setting by hand.
+
+### Variant check budget
+
+On native and proved-only a variants query goes first to the contract
+export of Maude's listings (`tamarin_lean_theory_maude_variants`, described
+at the end of "What Rust does with a unifier"). Its family is complete by
+its theorem on a canonical table. Native uses it as it is; proved-only uses
+it as it is on a table the certifier accepted and submits it to the Lean
+certificate checker (`tamarin_lean_theory_variant_check`) on any other.
+There is no switch that skips the check. Where the export gives up or
+declines, or the checker refuses its family, the session stops with "no
+in-process route lists the variants of T on --algebra-backend=B: <why the
+export did not answer, or the checker's reason>. No incomplete set of
+variants was used; --algebra-backend=maude computes them with Maude". No other route
+lists a family of variants. The specialised Rust solvers that used to answer
+here (pairing, the exclusive-or of two fresh values, the constructor rule
+table, the joined solver) and the Lean proposers behind them were retired
+in December 2026: in a normal corpus run they answered requests on one
+theory only, the fixture `native_ac_marker_trace`, and made to answer every
+request they changed the printed proofs of 19 of the 451 theories, so they
+were not faithful to Maude. The three Lean searches that listed a whole
+family (`tamarin_fold_variants`, `tamarin_checked_variants`,
+`tamarin_general_variants`) were removed before them.
+
+The checker runs under two bounds, and it can be cancelled.
+
+- **Work bound** (`TAM_RS_VARIANT_CHECK_WORK`, default 65536, `0` for none):
+  the number of positions that are not variables at which it looks for
+  narrowing steps, added up over the members of the family in their listed
+  order (the family's *charge*, which `TAM_DBG_VARIANT_CHECK=1` prints). The
+  members within the bound are checked; unless that is the whole family, the
+  reply is "variants not certified: out of budget". The contract limits this
+  reply exactly: status 3 with a nonzero work bound implies that the bound
+  is below the charge or that a term the check has to normalize has a
+  rewrite path as long as the depth (`theoryVariantCheck_decides`, clause
+  `exhausts`). When the default was chosen (November 2026, when every family
+  of the corpus went through the checker), the largest charge among the 9593
+  checks of the 449 corpus theories that finish was 4204 (320 members,
+  `idbased/BP_IBS_3`, 6.3 s), a factor of fifteen below it.
+- **Search bound** (`TAM_RS_VARIANT_CHECK_SEARCH`, default 67108864 = 2^26,
+  `0` for none): the checker asks before every member, before every
+  narrowing successor and inside every unification, matching and reduction
+  it runs whether to go on (`lean/TamarinAlgebra/Core/Interrupt.lean` in
+  tamarin-algebra). A call that has asked more often is stopped and fails the
+  session with "out of budget: one Lean variant check was stopped after N
+  search steps"; it is never an answer. The count is a function of the
+  request, so the bound is deterministic. In the same measurement the
+  largest check asked 1,456,150 questions (`idbased/BP_IBS_3`), a factor of
+  46 below the default; `TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` prints every call
+  that asks at least `n`.
+- **Cancellation.** The same questions are answered "stop" as soon as the
+  request's cancellation token is set. The call returns no reply, the error
+  is the ordinary "request cancelled", and the session stays usable.
+
+The search bound is what stops a family whose cost is inside the unifier,
+which the charge does not see. The 247-member family of
+`LIST(x*x.1, x*inv(x.1))` has a charge of only 1958, and a check of it did
+not finish in 900 s (7.7 GB) when it could not be interrupted. The tests
+that held that check to a prompt stop on cancellation and at a search bound
+of 2^20 checked a family of a retired solver and went with it. On the path
+that reaches the checker now (proved-only, a table the certifier refuses),
+`the_variant_checkers_search_bound_stops_the_run_and_the_default_does_not`
+in `crates/tamarin-prover/tests/native_backend.rs` runs the fixture
+`native_user_equations_pairing` with a bound of one step, which stops the
+run with the message above and uses no family, and with the default bound
+and none, which prove the same results; it also checks that a value that is
+not a number is refused. `the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run`
+does the same for the work bound. No test cancels a running check any more.
+
+On a kind-level AC product, one that holds a factor outside the sort of its
+operator (no well-sorted theory produces one, and the corpus has none), the
+narrowing layer sets aside only sub-products of the factors outside the
+sort, so the cost of the closure test does not grow exponentially with the
+width of the product (`kind_level_product_check_is_not_exponential`: 129
+public names and one Node variable). It is still exponential in the number
+of factors outside the sort; the search bound stops such a call.
+
+The contract export of Maude's listings runs first, on native and
+proved-only alike. Its question bound (`TAM_RS_MAUDE_VARIANTS_WORK`,
+default 2^24) does not bound its time on a theory without the finite
+variant property, where each question takes longer than the one before; its
+fuel (`TAM_RS_MAUDE_VARIANTS_FUEL`, default 1024) does, since it bounds the
+number of narrowing layers, one per variant `s(...(f(y)))` of `f(x)` on
+`f(s(x)) = s(f(x))`, and the depth of every recursion of the search. The
+export's give-up says why it gave up, and the error that stops the session
+repeats it. Measured on `f(s(x)) = s(f(x))`
+(`native_infinite_variants.spthy`, release build, November 2026): the export
+gives up after 17 s (534000 questions; 2 s at fuel 512, 122 s at 2048). In the same month fuel 48 kept every listing of
+idbased/BP_IBS_2, sp14/group_joux, sp14/TAK1 and sp14/Joux and their output;
+at 32 the first two had listings that gave up, at 16 sp14/TAK1 too, and at 8
+sp14/Joux.
+
+When a session stops with that error, the run prints on stderr, before
+the error, the Subterm Convergence and AC Coherence warnings of the theory
+as the wellformedness report words them: the report's own entries once it
+exists, and otherwise (the rule variants failed) the subterm convergence
+check of the signature and the AC coherence check on a new session of the
+backend, whose matches and reductions need no variants. Nothing is written
+to stdout. In the corpus only `native_ac_marker_trace` takes this route.
+Regressions: `variants_without_a_finite_family_stop_the_run_with_an_error`,
+`unlisted_rule_variants_print_the_equation_warnings_first`,
+`rule_variants_come_from_the_contract_export_or_stop_the_run`,
+`the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error`
+and `a_name_constant_in_the_equations_stops_the_run_without_pointing_at_maude`
+(`tamarin-prover/tests/native_backend.rs`).
+
+### Search budget
+
+On native and proved-only, unification (the proved total unifier and, on
+native, the port of Maude's unification algorithm), the existence decision
+of a unifier and the single-path reducers are Lean exports whose searches
+can take time, and for unification memory, exponential in the width of an
+AC product. Each of these exports asks its caller before every step of a
+search whether to go on (`lean/TamarinAlgebra/Core/Interrupt.lean` in tamarin-algebra),
+and the C bridge answers "stop" from then on as soon as
+
+- the request's cancellation token is set (a timeout, a cancelled sibling of
+  a parallel search), or
+- the call has asked more questions than its work bound.
+
+A stopped call returns no reply. Cancellation surfaces as the ordinary
+"request cancelled" and leaves the session usable. The work bound fails the
+session with "out of budget: one Lean unification was stopped after N search
+steps" (or "reduction", "unifiability decision", "Maude unification"); it is
+never an answer, and never a shorter family. The number of questions a call
+asks is a function of its request, so the bound is deterministic.
+
+The default bound is 16777216 questions (`TAM_RS_ALGEBRA_SEARCH_WORK`, `0` for
+none). When it was chosen (proved-only, November 2026), the largest call over
+the 449 corpus theories that finish asked 11967 questions (a unifiability
+decision of `sp14/group_joux`), the largest unification 6331 (`TAK1`) and
+the largest reduction 1906 (`wireguard`), a factor of 1400 below it.
+`TAM_RS_ALGEBRA_SEARCH_REPORT=<n>` prints every call that asks at least `n`.
+What the bound bought on the runaway calls of the fuzzing campaign (one call
+each, optimized build, November 2026; the fuzzer's watchdog resolves 0.1 s,
+the tests measure the two exact figures):
+
+| request | before the exports asked | cancelled | at the default bound |
+| --- | --- | --- | --- |
+| unify `i+i+i+i+j+j+j+n = l+l+l+m+m+m+k+k` over naturals | no reply; 7.6 GB after 8 s | returns 54 ms after a cancellation at 0.3 s (136 MB), 0.4 s after one at 2 s (0.8 GB, the time to release it) | "out of budget" after 1.2 s at 0.4 GB |
+| unify `merge(v,v,w,w,w,w) = merge(z,y,x)`, user AC symbol | no reply; 4.7 GB after 30 s | within 0.1 s of a cancellation at 0.3 s, 0.6 s after one at 5 s (1.3 GB to release) | "out of budget" after 1.2 s at 0.4 GB |
+| unifiable `'a'+u+u+u+y+y+y+y = x+x+x+z+z+z+w` | answers after 1.9 s, deaf to a cancellation at 1 s | returns within 0.1 s of the cancellation | answers (144513 questions) |
+| reduce `select(pair(f0+…+f63, hash(x)), other)`, rule with a product of three variables | no reply in 45 s at 15 MB, when the run was killed | returns 0.2 ms after the cancellation | "out of budget" after 15 s at 15 MB |
+
+A question costs the first-match search of the reducers about fifteen times
+as much time as it costs the enumeration of the unifier, which is why the
+same bound is spent in 15 s there and in 1.2 s here.
+
+The questions sit where the measured runaway calls spend their time (the
+first-match search of the bag matcher, the selection of basis solutions and
+the answers built from them, the frontier of the component search and the
+partition fallback). Nothing proves that every long loop asks: a call that
+is slow somewhere else still returns only when it is done. The other
+interruptible exports have bounds of their own: the variant checker (see
+"Variant check budget"), the contract export of Maude's
+listings (`TAM_RS_MAUDE_VARIANTS_WORK`), and the unify check
+(see "What Rust does with a unifier"). Matching (`theory_match`,
+`theory_match_exists`), table certification and the proposer of a unifier's
+names are not interruptible. The tests are `interruption::*` in
+`crates/tamarin-term/tests/proved_only_backend`.
+
+### What Rust does with a unifier
+
+On the proved-only backend the answer to a unification request is computed and
+named in Lean. Rust walks trees in both directions and decides nothing:
+
+- **The request** (`Packet::encode_total`) lists the rows of the term graph,
+  with variables and constants numbered by first occurrence and operators by
+  the fixed ids of the session's theory description (`Theory`, see
+  `lean/TamarinAlgebra/Spec/Wire/Theory.lean` in tamarin-algebra): the builtin flags, the
+  arities of the other free symbols and the number of user AC symbols. Lean
+  builds the declarations from that description.
+- **The reply** of `tamarin_lean_theory_unify` is not read on its own. Its
+  words go to no decision except "does the family have a member"
+  (`family_has_member`, the one place that reads a stored family for the
+  existence question).
+- **The names** of the variables in the range of an answer come from
+  `tamarin_lean_name_unifiers`. Rust sends it the name hint and index of every
+  request variable and receives a table for each answer, and
+  `read_named` reads the reply through the tables as the Lean library
+  specifies (`UnifierNames.apply`): a variable token is the variable its
+  entry names, a binding to a variable that stands for its own request
+  variable is left out, and anything the tables do not cover is an error.
+  The contract theorem is about what this reading returns.
+- **Maude's names** are proposed, not applied. `unifier_presentation` computes
+  the names the Maude backend composes and sends them as a proposal. The
+  export takes them when they rename each answer injectively and apart from
+  the request, and the answer keeps them when it is then read back as the
+  composition; otherwise every range variable is called `x` and numbered
+  above the request (`unspelled=` in `TAM_ALGEBRA_STATS=1` counts those
+  families).
+- **Lean's own proposal.** For a request the Maude backend's free unifier
+  solves alone, by a test that unifies nothing (`solved_by_free_unifier`: no
+  AC or C symbol, or each AC or C term faces only a variable used once), the
+  proposal comes from the algebra library instead (`Unifiers::self_named`,
+  `tamarin_lean_self_name_unifiers`): Rust tells a proposer in Lean which
+  request variables each variable of the answer is the whole image of and how
+  often it occurs, the proposer proposes the names the Maude backend composes,
+  and the bridge passes them to `tamarin_name_unifiers` in the same call. The
+  answer is read through those tables only when they are the tables of that
+  proposal; otherwise the request takes the path above (`self_named=` and
+  `self_declined=` count the two, `spelled=` the requests of that path). In
+  builds with debug assertions every such answer is compared with the answer of
+  the path above.
+
+- **Native's family, certified.** The total unifier lists its family in its
+  own order and numbers its witnesses its own way, so a proof that rests on
+  an AC unification could print differently from the Maude backend's. On a
+  miss of the memo of answers proved-only therefore also lists the family
+  native lists for the request (`AlgebraSession::native_unifiers`: the Maude
+  backend's free unifier, the port of Maude's unification algorithm below on
+  the delayed equations, decoded and composed by that backend's code, and
+  where the port gives up the total unifier on them, named and composed as
+  native does). Where that family is the proved one, member for member,
+  nothing more is done. Otherwise its rows go to the contract export
+  `tamarin_lean_theory_unify_check` with the request of the total unifier,
+  and the family is the answer only if the export accepts it, which proves it
+  a complete, sound, domain-restricted family of unifiers of the request
+  (`theoryUnifyCheck_correct`); it then counts as proved, as the total
+  unifier's family does. Where it cannot be listed (`unavailable=`) or
+  written for the export (`unencodable=`: a member binds a variable outside
+  the request, or has a term outside the theory), has more than 8192 rows
+  (`too_large=`: the export reads the rows by a recursion as deep as their
+  number, which overflowed a 2 MB thread stack at 46080 rows and not at
+  21504, and its time grows faster than the family), or the export refuses it
+  (`refused_shape=`, `refused_sort=`, `refused_unsound=`,
+  `refused_uncovered=`), finds its rows malformed or gives up, the proved
+  family answers. `TAM_ALGEBRA_STATS=1` prints these counters on a
+  `[UNIFY_CHECK]` line, with `requests=`, `equal=`, `checked=`, `accepted=`,
+  `reused=` (verdicts taken from the session's store, kept by the words of
+  the request and of the rows) and the milliseconds spent listing native's
+  families and in the export, and reports the first refusal of the session
+  on stderr. A refusal would mean that native's factoring disagrees with the
+  proved unifier. Only a cancellation of the export is an error. The
+  export has its own work bound, 2^20 questions (or the bound of "Search
+  budget" where that is lower): it lists the proved family again and
+  matches each of its members, which on two stress tests of wide AC
+  products (`uniform_ac_multiplicities_keep_wide_principal_sums`,
+  `ac_output_budget_covers_every_two_by_six_allocation` in
+  `tamarin-term/tests/proved_only_backend.rs`) asked more than 2^24 questions
+  where the total unifier asked far fewer (the largest check of the corpus
+  asks 91246, in `features/xor/CH07`); past the bound the proved
+  family, already in hand, answers (`over_budget=`) and the session goes
+  on. `TAM_RS_NATIVE_REFERENCE=unify` turns the proposal off.
+
+  The export reads a member literally, as a substitution of the request's
+  variables, applied simultaneously and without renaming. The prover reads a
+  member as a fresh substitution (`SubstVFresh`): a request variable outside
+  its domain stays itself, and the variables of its range are fresh, apart
+  from the request, whatever their names. Its consumers rename them before
+  they apply a member (`freshToFree`, `composeVFresh`, the renaming in the
+  equation store's `applyBound`) or only ask which places of a range share a
+  variable (`isRenaming` in `equalRuleUpToRenaming`), so a range variable
+  spelled like a request variable is not that variable. The one step that
+  reads names, `applyBound`'s lift of system variables, has nothing to lift
+  on a family that is sound under this reading: the two sides of its request
+  share no variable and AC and C are regular, so a member that left a
+  left-side variable unbound would not be a unifier. On proved-only a
+  nonempty lift is therefore an error (`refuse_lift_on_proved_only`). The Maude backend
+  lists such members: `composeVFresh` renames the range of the free unifier
+  above the variables it binds or names, not above the request's others, so
+  a witness can land on the name of a variable the member leaves unbound.
+  Rust writes the rows of the prover's reading
+  (`lean_unification/whole/unify_check.rs`): every request variable has a
+  row under its own identifier and sort in the request's packet, a variable
+  the member leaves unbound as itself; every variable of a range, whatever
+  its name, gets an identifier above all of the request's; a member whose
+  domain has a variable outside the request is not written; and the family
+  used is the one the rows read back to, names and all (a row that names a
+  request variable anywhere but as its own unbound variable reads back to
+  nothing), which must be the family proposed. The names of the range
+  variables steer only the numbering of later witnesses and the printed
+  names. The tests `unify_check::tests::*` and `certified_unifiers::*` (in
+  `algebra_session/tests.rs`) hold the rows, the read-back, the verdicts (a
+  member whose literal reading is a unifier and whose fresh reading is not
+  is refused), the fallbacks and the interruption of the export to that,
+  and
+  `proved_only_prints_what_maude_prints_on_xor_with_certified_unifiers`
+  (`tamarin-prover/tests/lean_unification.rs`) compares a whole proof with
+  Maude's.
+
+  In the proved-only corpus run of November 2026 (451 theories,
+  `TAM_ALGEBRA_STATS=1`; the two that did not finish within 300 s print
+  no counters), of 1843888 requests answered afresh native's family was
+  the proved one on 1830929 and 12959 went to the check (10492 of them with
+  a stored verdict); all were accepted, and none was refused, too large,
+  out of its bound or unencodable (`[UNIFY_CHECK]` summed over the run). An
+  earlier run of the corpus, in which proved-only printed what the Maude
+  backend prints on 450 of the 451 theories (the other is
+  `native_ac_marker_trace`, whose equation is not AC-coherent), still had
+  187 families that could not be written: their range named a request
+  variable that the member leaves unbound (in the `csf26-ac/fast` copies of
+  `KCL07`, `NSLPK3xor` and `chaum_offline_anonymity`, and one in
+  `SCADA/opc_ua_secure_conversation`). The rows write such variables as
+  fresh now, and on each of the three `csf26-ac/fast` theories the 62
+  requests are accepted, with the output unchanged. The
+  check costs most on `features/xor/CRxor` (0.45 s without it, 1.32 s with
+  it, best of three, `--processors=1`): 0.85 s in the export, nearly all in
+  the three checks of a 106-member family (about 45000 questions each,
+  where the total unifier's own call on the request asks under 2000).
+
+- **The equation store's requests.** On Maude and native the store's free
+  unifier settles a unification alone or splits it, and only the AC and C
+  equations it leaves reach the backend. On proved-only it only proposes
+  (`AlgebraSession::certified_unify_split`): the whole request goes to the
+  proved total unifier, and the store keeps the free unifier and unifiers
+  of the equations it leaves (the form in which it keeps every answer) only
+  where their compositions, as `composeVFresh` composes them, are the
+  proved family member for member or the unify check above accepts them;
+  otherwise it keeps the proved family whole, under an empty free unifier.
+  The unifiers of the equations left are first the family native lists for
+  them, only proposed, which is the handle's own answer to them wherever
+  the check accepts it; where its compositions are neither the proved
+  family nor accepted, the handle answers those equations and its
+  unifiers are tried in the same way. So the equations left are not
+  unified and checked on their own where native's family already stands
+  for the proved one. What the check is sent is what the store's answer means:
+  the store applies the free unifier as it stands and reads the unifiers of
+  the rest as fresh substitutions, and a composition read as a fresh
+  substitution is that answer with each range variable of the free unifier
+  that the unifier leaves unbound renamed to a fresh one, so the two have
+  the same instances. A request with no unifier in the proved family is a
+  contradiction, whatever the free unifier says. The answers are kept by
+  the equations as sent. `[STORE_UNIFY]` in `TAM_ALGEBRA_STATS=1`
+  counts the store's requests answered from that memo (`memo=`), with no
+  unifier (`none=`), as a split equal to the proved family (`equal=`) or
+  accepted by the check (`checked=`), of those two the splits with native's
+  unifiers of the equations left (`proposed=`), and kept whole (`whole=`, of which
+  `failed=` because the proposal failed with an error after the proved
+  family was in hand: that error is not latched for the session, and a
+  cancellation stays a cancellation), and the milliseconds spent on each
+  part; `TAM_DBG_STORE_UNIFY=1` prints every request kept whole. A request
+  with a natural-number sum the free unifier cannot sort is not split, as
+  the Maude backend does not split it. The `[ALGEBRA_PROVENANCE] solver`
+  line counts every store request on proved-only as `sent_on`, none as
+  `free_mgu` or `contradiction`, which
+  `proved_only_proof_rests_on_the_proved_exports_and_matches_maude`
+  (`tamarin-prover/tests/lean_unification.rs`) holds it to. In the corpus
+  run of November 2026 above that is 10212143 requests, 8896630 of them
+  from the memo; of the rest 842840 have no unifier, 460826 splits are
+  equal to the proved family, 11847 were accepted by the check, and none
+  was kept whole. On
+  `idbased/BP_IBS_2` that is 516354 requests, 440846 of them from the memo;
+  of the rest 68363 have no unifier, 6238 are equal and 907 checked. Until
+  the check was sent the fresh reading of a range variable spelled like a
+  request variable (above), 78 requests on each of the three
+  `csf26-ac/fast` theories named there were kept whole (none now), and so
+  was one in
+  `features/auto-sources/tamarin-repo/sapic/statVerifLeftRight/stateverif_left_right`
+  (`~n =? x /\ ~n.1 =? y /\ aenc(<~n,~n.1>,pk(~n.3)) =? aenc(<x,y>,pk(~n.3))`,
+  whose composition names the unbound `~n.3`), where proved-only then
+  printed `~n.1` for Maude's `~n.2`; it prints what Maude prints now. In
+  November 2026, under load, best of three at `--processors=1`, it cost
+  0.28 s against 0.30 s on `classic/NSLPK3`, 2.08 against 2.17 on
+  `sp14/Joux`, 5.45 against 5.57 on `experiments/MTI_C0_eCK`, 8.22 against
+  8.85 on `features/xor/CH07` (with the matcher asked for the ground
+  permutations of `remove_permutations`) and 76.7 against 79.2 on
+  `idbased/BP_IBS_2`, with the same output on all of them.
+
+On the native backend the delayed AC and C equations of a request, which the
+Maude backend sends to Maude, go to `tamarin_lean_theory_maude_unify`, the
+proved port of Maude's unification algorithm. Rust sends the terms of the
+`unify` command that backend writes (`xN` as the variable with identifier
+`N`, a name constant `p(k)` as the name with identifier `k`) and the ranks of
+Maude's term order on the session's module (`crate::maude_ranks`), reads the
+reply into the form of a parsed Maude reply, and decodes and composes it with
+the Maude backend's own code (`decode_unify_reply`). Where the port gives up
+or cannot take a request, the total unifier above answers instead
+(`maude_port=`, `maude_port_gave_up=` and `maude_port_declined=` in
+`TAM_ALGEBRA_STATS=1` count the three; in the corpus runs of November
+2026 only the first was nonzero). `native_lists_maudes_*` in
+`crates/tamarin-term/src/algebra_session/lean_unification_integration_tests.rs` compare the
+answers with the Maude backend's.
+
+On the native and proved-only backends a variants query, which the Maude
+backend sends to Maude as `get variants`, goes first to
+`tamarin_lean_theory_maude_variants`, the contract export of the generator of Maude's listings
+(`TamarinAlgebra.TheoryMaudeVariants`). Rust sends the session's rewrite table, word
+for word as the certificate checker gets it, the command's term as the
+observations (a fact's arguments, one root each, with the command's
+identifiers for its variables and names, so that the export orders them as
+Maude does), Maude's ranks, the
+fuel, and the module's equations in the order the module text writes them
+(`lean_unification::module_equations`). It reads the family into the form of
+a parsed Maude reply and decodes it with the Maude backend's own code
+(`AlgebraSession::variants_as_maude`, `lean_unification::proved_maude_variants`).
+On a canonical table the family is a complete set of variants of the query
+(`theoryMaudeVariants_correct`), so it is used without the checker; it counts
+as proved on a table the certifier accepted and as assumed on any other
+(`proved_maude_listing=` in `[VARIANT_ROUTES]`). A table that has a name is
+not sent, since a name of the table and one of the command could share an
+identifier. Both backends build the request, read the reply and keep the
+verdict for the session with the same code, under the same fuel and work
+bounds; the ranks, the module's equations and the encoding steer only the
+order and the names of the family, whose correctness statement holds for any
+of them, so no Rust shortcut decides a proved-only family of variants. A raw
+proved-only session (`AlgebraSession::start_with_backend`, as the library's
+tests start one) does not ask the export on a table the certifier did not
+accept, where its family is complete only on the theory author's premise
+that the equations are convergent; it takes no answer on that premise, as
+its normalizer does not. A session started for a Tamarin theory, as every
+run of the prover is, asks it on any table.
+
+On proved-only, on a table the certifier did not accept, the export's
+family is complete only on the theory author's premise that the equations
+are convergent, so proved-only submits it to the checker; native uses it at
+once. Where the checker refuses it, the run stops ("the certificate checker
+did not accept the listing ... (<the checker's reason>; the equations may not
+be convergent or AC-coherent)",
+`unsupported_theory_fails_without_publishing_proofs_or_output_files`).
+
+The export's give-up `#[3, r]` says why: its search ran out
+(`TAM_RS_MAUDE_VARIANTS_FUEL`, default 1024 layers, or
+`TAM_RS_MAUDE_VARIANTS_WORK`, default 2^24 questions, `0` for no bound), the
+module's AC equations are not AC-coherent, an observation has a kind-level
+product of an operator at the top of a left side, the module's equations are
+not the table's rules, or a check of its search or family failed. On native
+and proved-only alike, wherever the export gives up or does not take the
+request, the session stops with an error that says why, and the verdict is
+kept for the session by the command's bytes. Native asked the unproved generator behind the
+export, `tamarin_maude_variants`, after a give-up until November 2026; over
+the corpus it answered 15 requests, all of `native_ac_marker_trace`, and it
+was retired.
+
+In `TAM_ALGEBRA_STATS=1`, `maude_variants_proved=` and
+`maude_variants_proved_gave_up=` count the requests the export answered and
+gave up on, and `maude_variants_proved_gave_up_exhausted=`, `_incoherent=`,
+`_rules=`, `_check=` and `_other=` the give-ups by reason;
+`maude_variants_refused=` counts the export's families proved-only's checker
+refused and `maude_variants_declined=` the requests the export did not take.
+`TAM_DBG_VARIANTS=1` prints each listing with the time each call took.
+
+In the corpus runs of November 2026 (449 theories that finish within
+300 s), the export answered 10269 requests on proved-only and gave up on 17,
+all of them those of `native_ac_marker_trace`, whose equation is not
+AC-coherent, where both backends' own routes answered and printed the same
+(they stop there now: see "Variant check budget").
+On sp14/Joux, sp14/TAK1, sp14/group_joux, idbased/BP_IBS_2,
+csf26-ac/fast/KCL07, csf26-ac/fast/chaum_offline_anonymity,
+features/xor/CH07 and the fixtures `native_ac_coherent_extension` and
+`native_ac_idempotence` the export answered every request. On the
+18 theories whose table the certifier does not accept, the checker accepted
+every family of the export (`maude_variants_refused=0`). The export cost
+time where a retired specialised solver and the checker were faster: on
+sp14/Joux its 160-member listing took 1.5 s where the join solver and the
+check took 0.9 s (the whole run 2.08 s against 1.42 s, best of three;
+sp14/group_joux 4.63 s against 4.12 s), and on an uncertified table the
+check comes on top of the export (csf26-ac/fast/Joux 5.9 s against 4.4 s,
+single runs).
+
+| test | what it holds the code to |
+| --- | --- |
+| `maude_listing::*` in `crates/tamarin-term/src/algebra_session/tests.rs` | the export's listing is taken without the checker and kept for the session; out of work (bound 1) the export gives up and the native session stops, with the reason |
+| `maude_variants::tests` in `crates/tamarin-term/src/lean_unification/whole/maude_variants.rs` | the export's replies parse to the substitutions of a captured Maude reply; out of fuel or work the export gives up and says its search ran out; a term outside the theory is not sent; a cancelled request stops the export within 2 s |
+| `maude_listing::proved_only_*` in `crates/tamarin-term/src/algebra_session/tests.rs` | proved-only takes the export's listing without the checker, the listing native takes, and keeps it for the session; on an uncertified table it takes it once the checker accepts it, and where the checker refuses it (a member dropped) the session stops; where the export gives up (bound 1) the session stops with the reason, without running the checker |
+| `native_and_proved_only_print_what_maude_prints_on_a_bilinear_protocol_with_many_variants` in `crates/tamarin-prover/tests/lean_unification.rs` | `sp14/TAK1`, whose rule variants native and proved-only used to list in another order, prints on each what the Maude backend prints; the export answers every variants request and the checker runs on none |
+| `the_ac_marker_theory_stops_native_and_proved_only_with_the_coherence_error` in `crates/tamarin-prover/tests/native_backend.rs` | on `native_ac_marker_trace` the export gives up as not AC-coherent on every request; native and proved-only stop with an error that says so and points at the Maude backend, after the AC Coherence warning |
+| `the_checked_listing_counts_as_assumed_and_a_refused_one_stops_the_run` in `crates/tamarin-prover/tests/native_backend.rs` | on an uncertified table proved-only's families are the export's, checked and counted as assumed; a checker out of its work bound stops the run with the checker's reason |
+| `Tests/TheoryMaudeVariants.lean` in the algebra repository | captured Maude replies (pairing, exclusive or, Diffie-Hellman over two layers), give-ups with their reasons (out of fuel, not AC-coherent, not the table's rules), malformed requests and interruption |
+
+`crates/tamarin-term/src/lean_unification/whole/wire_tests.rs` holds the
+tests, on the queries of `examples/audit_fuzz.rs` for every signature that
+fuzzer knows (the file is included as a module, so the two cannot drift):
+
+| test | what it holds the code to |
+| --- | --- |
+| `a_request_reads_back_as_the_terms_it_was_built_from` | the rows of a request, read with its own tables, are the terms that were encoded |
+| `a_term_sent_through_the_matcher_comes_back_as_itself` | request encoder, Lean reader and writer, and Rust reader compose to the identity on a term |
+| `requests_that_differ_have_different_words`, `a_changed_variable_changes_the_words_and_a_renaming_does_not` | two requests have the same words only if they differ in the choice of names of variables and constants: constants, sorts, free against AC operators, one operator against another, argument order, one variable against two, one theory against another |
+| `the_reader_of_a_named_family_agrees_with_the_library` | `read_named` returns what Lean's own `apply` returns for the same reply and tables, also for tables that were damaged, and fails where it has no reading |
+| `a_free_request_is_named_by_the_library_as_the_maude_backend_names_it` | for a request the free unifier solves alone, with or without AC operators, the names Lean proposes itself give the Maude backend's answer, the composition of the empty fresh substitution with the free unifier |
+| `a_request_is_solved_by_the_free_unifier_only_where_no_ac_terms_meet` | the test of those requests: AC terms face to face, a product bound by a variable used once or more, a clash |
+| `a_family_has_a_member_exactly_when_a_row_follows_its_status_row` | the empty family, a family of answers without bindings, and words that are no family |
+| `a_reply_is_read_only_through_tables_that_name_all_of_it` | default names, a proposed name, a request variable's own name, proposals that are not taken, and the memo of tables |
+
+```bash
+MAUDE_PATH="$(command -v maude)" cargo test --profile ci -p tamarin-term \
+    --lib wire_tests -- --test-threads=4
+```
+
+The naming export costs one Lean call for each unification the session has
+not answered before, unless the same names were asked for the same shape of
+family before (the tables are memoized by the words of the request,
+`UnifyReplies`). A call takes 9 to 15 µs, and reading the reply through the
+tables as long as the decoder it replaces. Theories that ask thousands of
+new unifications a second pay a few percent of CPU time for it
+(`csf12/KEA_plus_AdvKey` 8%, `ake/dh/NAXOS_eCK` 3 to 7%, `wireguard` 5%,
+`csf26-ac/fast/Joux` 4%, `csf18-xor/CH07` 2%); over the whole corpus it is
+0.3%.
 
 ## Script index
 

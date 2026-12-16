@@ -47,6 +47,13 @@ pub(crate) fn load_from_source(
     origin: TheoryOrigin,
     cfg: &crate::ServerConfig,
 ) -> Result<TheoryEntry, LoadError> {
+    cfg.load
+        .algebra_backend
+        .validate()
+        .map_err(|e| LoadError::Close(crate::theory_loader::LoadError::Other(e)))?;
+    // Attach the local path or uploaded filename to the structured diagnostic.
+    // Errors originating in an included file already carry that file's path
+    // and source text, which `with_source` deliberately leaves unchanged.
     let source_name = origin.label();
     // `#include` resolves against the theory file's directory; an upload has
     // none (HS `takeDirectory` of a bare name is "."), so it resolves
@@ -62,7 +69,7 @@ pub(crate) fn load_from_source(
     Ok(TheoryEntry {
         idx: 0,
         typed_theory: closed.theory,
-        prover_maude_sig: closed.maude.maude_sig(),
+        prover_maude_sig: closed.algebra.maude_sig(),
         cut: closed.cut,
         origin,
         loaded_at: Local::now(),
@@ -112,6 +119,38 @@ mod tests {
         Edited(&'static str, &'static str, &'static str),
         /// Local files written side by side; the first is loaded.
         Files(&'static [(&'static str, &'static str)]),
+    }
+
+    /// A proved-only web load never takes the best-effort path that a
+    /// missing Maude opens: a build without the Lean library refuses the
+    /// backend, and a build with it closes the theory without any Maude.
+    #[test]
+    fn proved_only_web_load_does_not_silently_use_best_effort_fallback() {
+        use tamarin_term::algebra_backend::AlgebraBackend;
+        let mut cfg = ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            PathBuf::new(),
+            "/nonexistent/maude-for-test".into(),
+        );
+        cfg.load.algebra_backend = AlgebraBackend::ProvedOnly;
+        let loaded = load_from_source(
+            "theory T begin builtins: diffie-hellman rule R: [ In(x), Fr(~k) ] --> [ Out(x^~k) ] end",
+            TheoryOrigin::Upload("t.spthy".into()),
+            &cfg,
+        );
+        match AlgebraBackend::ProvedOnly.validate() {
+            Err(reason) => {
+                let error = loaded.err().expect("proved-only web load must fail");
+                assert!(error.to_string().contains(&reason), "{error}");
+            }
+            Ok(()) => {
+                let entry =
+                    loaded.unwrap_or_else(|error| panic!("proved-only web load failed: {error}"));
+                // The variants block is what the best-effort path leaves out.
+                let rule = entry.typed_theory.rules().next().unwrap();
+                assert!(!rule.variant_substs().is_empty());
+            }
+        }
     }
 
     /// One property of a loaded theory.

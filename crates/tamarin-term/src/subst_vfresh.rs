@@ -8,11 +8,12 @@
 //! substitutions cannot be applied directly; the caller must first convert
 //! them to a regular `Subst` by re-naming away from existing free vars.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use tamarin_utils::fresh::{after_index, shift_index, FastFreshState};
+use tamarin_utils::fresh::FastFreshState;
 
 use crate::bind::Bindings;
+use crate::function_symbols::FunSym;
 use crate::lterm::{HasFrees, LVar, Name};
 use crate::term::{Term, TermSize};
 use crate::vterm::{Lit, VTerm};
@@ -23,7 +24,7 @@ use crate::vterm::{Lit, VTerm};
 // ordering so split-case enumeration matches Haskell (e.g. KAS2_eCK
 // Resp_1 variant `c1 = aenc(x, pk(~lkR))` comes before the trivial
 // one, giving `split_case_1` = the meaningful variant).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubstVFresh<C, V> {
     map: BTreeMap<V, VTerm<C, V>>,
 }
@@ -127,11 +128,10 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
     /// fresh variable with an EMPTY name hint, sort preserved, indices assigned
     /// 0,1,2,… in order of first appearance across the range terms (visited in
     /// domain-key order) — mirrors HS `renameDropNamehint` applied to
-    /// `map snd (substToListVFresh s)`. Domain keys are kept unchanged. Two
-    /// substitutions that are α-equivalent in their range map to the same
-    /// canonical form, so a stable `sort_by_cached_key(drop_name_hints)`
-    /// (= HS `sortOnMemo dropNameHintsLNSubstVFresh`) orders the split cases
-    /// structurally, independent of the fresh-allocation counter.
+    /// `map snd (substToListVFresh s)`. Domain keys are kept unchanged.
+    /// The traversal uses the stored order of AC and commutative children.
+    /// Renaming range variables can change that order, so α-equivalent
+    /// substitutions can have different split-case sort keys.
     pub fn drop_name_hints(&self) -> Self {
         let mut bindings = Bindings::new();
         let mut fresh = FastFreshState::nothing_used();
@@ -229,7 +229,8 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
     /// `varsRangeVFresh self` (HS: `renameFreshAvoiding s2 (varsRangeVFresh s)`).
     /// The shift = freshStart - min(idx of vs_new); applied to each var in
     /// vs_new uniformly, preserving relative ordering — mirrors HS's
-    /// `rename` semantics (LTerm.hs).
+    /// `rename` semantics (LTerm.hs). If the shift exceeds u64 the
+    /// allocator uses unoccupied indices in the same relative order.
     pub fn extend_with_renaming(&self, vs: &[LVar]) -> Self {
         // Domain probes go straight to the map (`image_of` = `BTreeMap::get`)
         // and the first-appearance dedup uses a hash `seen` set: both are
@@ -248,11 +249,8 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         if vs_new.is_empty() {
             return self.clone();
         }
-        // Fresh state: `evalFreshAvoiding (varsRangeVFresh s)` =
-        //   succ . maxIdx . vars (or 0 if empty).  Only the max idx is
-        //   consumed, so fold it over the range terms directly instead of
-        //   materialising the sorted/deduped `vars_range` list (dedup and
-        //   order are irrelevant to a max).
+        // The usual shift needs only the maximum. Collect the occupied
+        // indices only if the full shift cannot be represented.
         let mut avoid_max: Option<u64> = None;
         for t in self.range() {
             use crate::lterm::HasFrees;
@@ -260,76 +258,53 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
                 avoid_max = Some(avoid_max.map_or(v.idx, |m| m.max(v.idx)));
             });
         }
-        let fresh_start: u64 = avoid_max.map_or(0, after_index);
-        // HS's `rename`: minVar, maxVar; freshStart from monad; shift =
-        // freshStart - minVar; new idx = old idx + shift (signed).
-        let vs_min: u64 = vs_new.iter().map(|v| v.idx).min().unwrap();
-        // Signed math because shift may go negative when fresh_start < vs_min
-        // (e.g., self is empty so fresh_start=0 but vs_min > 0).  This is
-        // a faithful translation of HS's Integer math.
-        let shift: i128 = fresh_start as i128 - vs_min as i128;
-        let new_entries: Vec<(LVar, VTerm<C, LVar>)> = vs_new
-            .iter()
-            .map(|v| {
-                let new_idx = shift_index(v.idx, shift);
-                let v_new = LVar {
-                    name: v.name,
-                    sort: v.sort,
-                    idx: new_idx,
-                };
-                (*v, Term::Lit(Lit::Var(v_new)))
-            })
-            .collect();
-        // `from_list(to_list() ++ new_entries)` would rebuild the whole map from
-        // a Vec; the keys are disjoint (`vs_new` excludes `dom self`), so
-        // cloning the map and inserting the new entries yields the identical
-        // BTreeMap without the intermediate Vec + re-sort.
+        let indices = IndexRenaming::avoiding(&vs_new, avoid_max, || {
+            distinct_range_vars(self.range())
+                .into_iter()
+                .map(|v| v.idx)
+                .collect()
+        });
         let mut map = self.map.clone();
-        for (v, t) in new_entries {
-            map.insert(v, t);
+        for v in vs_new {
+            map.insert(v, Term::Lit(Lit::Var(indices.rename(v))));
         }
         SubstVFresh { map }
     }
 
-    /// HS `freshToFreeAvoidingFast` (Term/Substitution.hs): shift every
-    /// range variable uniformly so the smallest lands on `fresh_start`
-    /// (`succ . maxIdx` of the avoided set), keeping their relative order.
-    pub fn fresh_to_free_uniform_shift(&self, fresh_start: u64) -> crate::subst::Subst<C, LVar> {
-        use crate::subst::Subst;
-        // Collect ALL distinct range vars in insertion order.
-        let range_vars: Vec<LVar> = distinct_range_vars(self.range());
-        if range_vars.is_empty() {
-            // No range vars to rename — just downgrade (through `from_list`,
-            // which drops trivial `x ~> x` mappings exactly as before).
-            return Subst::from_list(self.iter().map(|(v, t)| (*v, t.clone())));
-        }
-        // HS: `evalFreshAvoiding t` initial counter = succ . maxIdx . frees t,
-        // precomputed by the caller and handed in as `fresh_start`.
-        let min_idx = range_vars.iter().map(|v| v.idx).min().unwrap();
-        let shift: i128 = fresh_start as i128 - min_idx as i128;
-        // Lookup-only rename table: keyed by LVar (interned name, sort, idx),
-        // probed once per var occurrence in the range walk below — a hash map
-        // beats per-occurrence BTree descents and is never iterated.
-        let mut rename: tamarin_utils::FastMap<LVar, LVar> = Default::default();
-        for old in &range_vars {
-            let new_idx = shift_index(old.idx, shift);
-            let new = LVar {
-                name: old.name,
-                sort: old.sort,
-                idx: new_idx,
-            };
-            rename.insert(*old, new);
-        }
-        let mut pairs: Vec<(LVar, VTerm<C, LVar>)> = Vec::with_capacity(self.len());
-        // Borrow the entries in place; `map_free_monotone` takes only a shallow
-        // clone and reuses any unchanged subtree.
-        for (v, t) in self.iter() {
-            let renamed = t
-                .clone()
-                .map_free_monotone(&mut |v| rename.get(&v).copied().unwrap_or(v));
-            pairs.push((*v, renamed));
-        }
-        Subst::from_list(pairs)
+    /// Shift every range index by the same offset so the minimum lands at
+    /// `fresh_start`. Returns `None` if that uniform shift cannot fit in u64.
+    /// Callers with the actual finite scope can use `fresh_to_free_avoiding_vars`.
+    pub fn fresh_to_free_uniform_shift(
+        &self,
+        fresh_start: u64,
+    ) -> Option<crate::subst::Subst<C, LVar>> {
+        let indices =
+            IndexRenaming::uniform_bounds(range_index_bounds(self.range()), Some(fresh_start))?;
+        Some(self.rename_range(&indices))
+    }
+
+    /// Freshen all images together, preserving the upstream uniform shift
+    /// whenever it fits. At the index boundary the full scope identifies
+    /// unused indices which can be assigned in increasing order.
+    pub fn fresh_to_free_avoiding_vars(&self, avoid: &[LVar]) -> crate::subst::Subst<C, LVar> {
+        let avoid_max = avoid.iter().map(|v| v.idx).max();
+        // The shift reads only the range's least and greatest index, so
+        // the range variables are listed only when it does not fit.
+        let start = avoid_max.map_or(Some(0), |m| m.checked_add(1));
+        let indices = IndexRenaming::uniform_bounds(range_index_bounds(self.range()), start)
+            .unwrap_or_else(|| {
+                IndexRenaming::avoiding(&distinct_range_vars(self.range()), avoid_max, || {
+                    avoid.iter().map(|v| v.idx).collect()
+                })
+            });
+        self.rename_range(&indices)
+    }
+
+    fn rename_range(&self, indices: &IndexRenaming) -> crate::subst::Subst<C, LVar> {
+        crate::subst::Subst::from_list(
+            self.iter()
+                .map(|(v, t)| (*v, t.clone().map_free_monotone(&mut |w| indices.rename(w)))),
+        )
     }
 
     /// HS `freshToFreeAvoiding s t = freshToFree s `evalFreshAvoiding` t`
@@ -356,9 +331,17 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
         // Every range variable is renamed; one binding per range variable.
         let mut slist: Vec<(LVar, VTerm<C, LVar>)> = self.to_list();
         slist.sort_by_key(|(_, t)| t.size());
+
+        // Step 1: cache binding map (range var → new var), built
+        // incrementally as we walk substs in sorted order.
         let mut rename: BTreeMap<LVar, LVar> = BTreeMap::new();
+
+        // Step 2: process each (lv, t) and rename inner vars per HS
+        // semantics.  When t is a singleton Var, use lv's name as hint;
+        // otherwise use the inner var's name.
         let mut pairs: Vec<(LVar, VTerm<C, LVar>)> = Vec::with_capacity(slist.len());
         for (lv, t) in slist.into_iter() {
+            // Determine the namehint mode based on the OUTER term shape.
             let outer_is_singleton_var = matches!(&t, Term::Lit(Lit::Var(_)));
             let renamed = t.map_free(&mut |v| {
                 *rename.entry(v).or_insert_with(|| LVar {
@@ -377,6 +360,67 @@ impl<C: Ord + Clone> LSubstVFresh<C> {
     }
 }
 
+/// Both representations preserve the order of source indices, including ties
+/// between variables of different names or sorts at the same index.
+enum IndexRenaming {
+    Uniform { min: u64, start: u64 },
+    Sparse(BTreeMap<u64, u64>),
+}
+
+impl IndexRenaming {
+    fn uniform(vars: &[LVar], start: Option<u64>) -> Option<Self> {
+        let bounds = vars.iter().fold(None, |bounds, v| widen(bounds, v.idx));
+        Self::uniform_bounds(bounds, start)
+    }
+
+    /// [`Self::uniform`] given the least and greatest index of the variables
+    /// (`None` when there are none).
+    fn uniform_bounds(bounds: Option<(u64, u64)>, start: Option<u64>) -> Option<Self> {
+        let Some((min, max)) = bounds else {
+            return Some(Self::Uniform { min: 0, start: 0 });
+        };
+        let start = start?;
+        start.checked_add(max - min)?;
+        Some(Self::Uniform { min, start })
+    }
+
+    fn avoiding(
+        vars: &[LVar],
+        avoid_max: Option<u64>,
+        occupied: impl FnOnce() -> BTreeSet<u64>,
+    ) -> Self {
+        let start = avoid_max.map_or(Some(0), |m| m.checked_add(1));
+        if let Some(shift) = Self::uniform(vars, start) {
+            return shift;
+        }
+        let used = occupied();
+        let sources: BTreeSet<_> = vars.iter().map(|v| v.idx).collect();
+        let mut free = (0..=u64::MAX).filter(|i| !used.contains(i));
+        // Both sets fit in addressable memory, so together they contain
+        // fewer than 2^64 indices. Each new source consumes one free index.
+        Self::Sparse(
+            sources
+                .into_iter()
+                .map(|i| {
+                    (
+                        i,
+                        free.next()
+                            .expect("finite witness scope exhausted all u64 indices"),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn rename(&self, v: LVar) -> LVar {
+        let idx = match self {
+            Self::Uniform { min, start } => start + (v.idx - min),
+            Self::Sparse(map) => map[&v.idx],
+        };
+        LVar { idx, ..v }
+    }
+}
+
 /// `freeToFreshRaw`: re-tag a free `Subst`'s entries as a `SubstVFresh`.
 /// Mirrors HS `Term.Substitution.freeToFreshRaw` (Term/Substitution.hs):
 /// considers all variables in the range as fresh.  No structural change —
@@ -387,12 +431,300 @@ pub fn free_to_fresh_raw<C: Ord + Clone>(s: crate::subst::Subst<C, LVar>) -> LSu
     LSubstVFresh { map: s.into_map() }
 }
 
+/// `composeVFresh s1_0 s2` (Term/Substitution.hs).  Dispatches to a
+/// closed-form fast path for the dominant `s1_0 = ∅` shape and otherwise runs
+/// the full 4-stage pipeline in [`compose_vfresh_general`].
+///
+/// Every locally-solved `unify` runs `flattenUnif` as `[∅ composeVFresh m]`
+/// (algebra_session.rs local fast paths), so `s1_0` is empty by construction there;
+/// the AC-arm and rule-variant call sites pass a non-empty `s1_0` and take the
+/// general path unchanged.
+pub fn compose_vfresh<C>(
+    s1_0: &LSubstVFresh<C>,
+    s2: &crate::subst::Subst<C, LVar>,
+) -> LSubstVFresh<C>
+where
+    C: Ord + Clone,
+{
+    if s1_0.is_empty() {
+        let fast = compose_vfresh_empty_s1(s2);
+        // Differential guard: the fast path must be VALUE-identical to the
+        // general composition (witness idxs feed `Ord LNSubstVFresh` and
+        // split-case ordering).  Only compiled in debug builds; the
+        // full-corpus byte gate is the release check.
+        #[cfg(debug_assertions)]
+        {
+            let slow = compose_vfresh_general(s1_0, s2);
+            debug_assert!(
+                fast == slow,
+                "compose_vfresh empty-s1 fast path diverged from general composition",
+            );
+        }
+        return fast;
+    }
+    compose_vfresh_general(s1_0, s2)
+}
+
+/// Closed-form `composeVFresh ∅ s2`.
+///
+/// The two rebasing steps in the general pipeline collapse to a single
+/// order-preserving rename of the range variables of `s2`. The occupied
+/// indices come from the domain and range of `s2`. When the uniform shift
+/// overflows, ranking the original indices gives the same assignment as
+/// ranking them after subtracting their minimum. Applying the rename to
+/// each image and retaining its bindings outside the domain of `s2` gives
+/// the same substitution as the general composition.
+fn compose_vfresh_empty_s1<C>(s2: &crate::subst::Subst<C, LVar>) -> LSubstVFresh<C>
+where
+    C: Ord + Clone,
+{
+    // No range vars ⇒ nothing to rename: extendWithRenaming is a no-op and
+    // freshToFreeAvoidingFast is the identity, so composeVFresh collapses to
+    // `freeToFreshRaw s2` — a pure re-tag, so clone the map wholesale
+    // (`SubstVFresh::from_list` does no trivial-drop; the entries are
+    // identical to the `from_list(to_list)` round-trip).
+    if s2.range().all(crate::vterm::is_ground_vterm) {
+        return SubstVFresh {
+            map: s2.clone().into_map(),
+        };
+    }
+    SubstVFresh::from_list(compose_vfresh_empty_list(s2))
+}
+
+/// `composeVFresh ∅ s2` as the list of its bindings in the order of their
+/// variables, which is what [`SubstVFresh::to_list`] of [`compose_vfresh`]
+/// gives.
+pub fn compose_vfresh_empty_list<C>(
+    s2: &crate::subst::Subst<C, LVar>,
+) -> Vec<(LVar, VTerm<C, LVar>)>
+where
+    C: Ord + Clone,
+{
+    EmptyComposition::new(s2.clone()).to_list()
+}
+
+/// `composeVFresh ∅ s2`, held as `s2` and the rename of its range variables
+/// without building the renamed images: the bindings of `s2` with every
+/// range variable renamed, and a binding of each range variable outside the
+/// domain of `s2` to its new name.
+///
+/// `s1 `compose` s2` takes the images of `s2` under `s1`, which renames
+/// every variable of every image, by one map of indices that keeps their
+/// order (and the name and sort). SAPIC can preserve source order for XOR
+/// operands, so a changed AC or C node still needs the smart constructor
+/// used by general substitution.
+pub struct EmptyComposition<C> {
+    s2: crate::subst::Subst<C, LVar>,
+    /// The range variables outside the domain of `s2`, in order.
+    added: Vec<LVar>,
+    indices: IndexRenaming,
+}
+
+/// An image of an [`EmptyComposition`].
+pub enum ComposedImage<'a, C> {
+    /// The image of `s2`, under the rename.
+    Renamed(&'a VTerm<C, LVar>),
+    /// The new name of a range variable.
+    Var(LVar),
+}
+
+impl<C: Ord + Clone> EmptyComposition<C> {
+    pub fn new(s2: crate::subst::Subst<C, LVar>) -> Self {
+        // Distinct range vars of s2 (varsRange s2), plus the max idx over
+        // all of s2's free vars (its avoid set; frees s2 walks BOTH domain
+        // and range). Their order does not matter: the renaming reads their
+        // indices as a set. A short list is deduplicated by a linear scan, a
+        // long one through a set.
+        let mut range_vars: Vec<LVar> = Vec::new();
+        let mut seen: tamarin_utils::FastSet<LVar> = Default::default();
+        let mut max_idx: Option<u64> = None;
+        for v in s2.dom() {
+            max_idx = Some(max_idx.map_or(v.idx, |m| m.max(v.idx)));
+        }
+        for t in s2.range() {
+            t.for_each_free(&mut |v| {
+                if range_vars.len() < SHORT_SCAN {
+                    if range_vars.contains(v) {
+                        return;
+                    }
+                    if range_vars.len() + 1 == SHORT_SCAN {
+                        seen.extend(range_vars.iter().copied());
+                        seen.insert(*v);
+                    }
+                } else if !seen.insert(*v) {
+                    return;
+                }
+                max_idx = Some(max_idx.map_or(v.idx, |m| m.max(v.idx)));
+                range_vars.push(*v);
+            });
+        }
+        // Without range vars the rename is never called.
+        let indices = IndexRenaming::avoiding(&range_vars, max_idx, || {
+            s2.dom().chain(range_vars.iter()).map(|v| v.idx).collect()
+        });
+        // `compose`'s second arm: s1's own bindings whose domain s2 does
+        // not rebind.
+        let mut added: Vec<LVar> = range_vars
+            .into_iter()
+            .filter(|w| s2.image_of(w).is_none())
+            .collect();
+        added.sort_unstable();
+        Self { s2, added, indices }
+    }
+
+    /// The substitution the composition was built from.
+    pub fn base(&self) -> &crate::subst::Subst<C, LVar> {
+        &self.s2
+    }
+
+    /// The new name of a range variable of `s2`.
+    pub fn rename(&self, w: LVar) -> LVar {
+        self.indices.rename(w)
+    }
+
+    /// The bindings in the order of their variables. `s1 `compose` s2`
+    /// drops a binding of a variable to itself, which a renamed image never
+    /// is: its variables are named above, or apart from, every variable of
+    /// `s2`. The test is kept all the same.
+    pub fn entries(&self) -> impl Iterator<Item = (LVar, ComposedImage<'_, C>)> + '_ {
+        let mut renamed = self
+            .s2
+            .iter()
+            .filter(|(v, t)| !matches!(t, Term::Lit(Lit::Var(w)) if self.rename(*w) == **v))
+            .peekable();
+        let mut added = self.added.iter().peekable();
+        std::iter::from_fn(move || {
+            let take_added = match (renamed.peek(), added.peek()) {
+                (Some((v, _)), Some(w)) => *w < *v,
+                (None, Some(_)) => true,
+                (_, None) => false,
+            };
+            if take_added {
+                let w = *added.next()?;
+                Some((w, ComposedImage::Var(self.rename(w))))
+            } else {
+                let (v, t) = renamed.next()?;
+                Some((*v, ComposedImage::Renamed(t)))
+            }
+        })
+    }
+
+    /// The variable an image is, if it is one.
+    pub fn as_var(&self, image: &ComposedImage<'_, C>) -> Option<LVar> {
+        match image {
+            ComposedImage::Renamed(Term::Lit(Lit::Var(w))) => Some(self.rename(*w)),
+            ComposedImage::Renamed(_) => None,
+            ComposedImage::Var(w) => Some(*w),
+        }
+    }
+
+    /// Whether `v` has a binding.
+    pub fn binds(&self, v: &LVar) -> bool {
+        match self.s2.image_of(v) {
+            Some(Term::Lit(Lit::Var(w))) => self.rename(*w) != *v,
+            Some(_) => true,
+            None => self.added.binary_search(v).is_ok(),
+        }
+    }
+
+    /// Whether `list` is the list of the bindings, compared term by term
+    /// with each image renamed on the way.
+    pub fn is_list(&self, list: &[(LVar, VTerm<C, LVar>)]) -> bool {
+        let mut rest = list.iter();
+        let same = self.entries().all(|(key, image)| {
+            rest.next().is_some_and(|(v, t)| {
+                *v == key
+                    && match image {
+                        ComposedImage::Renamed(u) => self.renamed_is(u, t),
+                        ComposedImage::Var(w) => matches!(t, Term::Lit(Lit::Var(x)) if *x == w),
+                    }
+            })
+        }) && rest.next().is_none();
+        debug_assert_eq!(same, self.to_list().as_slice() == list);
+        same
+    }
+
+    /// Whether the image `u` of `s2`, renamed, is `t`.
+    fn renamed_is(&self, u: &VTerm<C, LVar>, t: &VTerm<C, LVar>) -> bool {
+        match (u, t) {
+            (Term::Lit(Lit::Var(w)), Term::Lit(Lit::Var(x))) => self.rename(*w) == *x,
+            (Term::Lit(Lit::Con(a)), Term::Lit(Lit::Con(b))) => a == b,
+            (Term::App(FunSym::Ac(_) | FunSym::C(_), _), _) => self.rename_image(u) == *t,
+            (Term::App(f, us), Term::App(g, ts)) => {
+                f == g
+                    && us.len() == ts.len()
+                    && us.iter().zip(ts.iter()).all(|(u, t)| self.renamed_is(u, t))
+            }
+            _ => false,
+        }
+    }
+
+    fn rename_image(&self, t: &VTerm<C, LVar>) -> VTerm<C, LVar> {
+        t.clone().map_free(&mut |w| self.rename(w))
+    }
+
+    /// The bindings, with the images built.
+    pub fn to_list(&self) -> Vec<(LVar, VTerm<C, LVar>)> {
+        let out: Vec<_> = self
+            .entries()
+            .map(|(v, image)| {
+                let t = match image {
+                    ComposedImage::Renamed(t) => self.rename_image(t),
+                    ComposedImage::Var(w) => Term::Lit(Lit::Var(w)),
+                };
+                (v, t)
+            })
+            .collect();
+        // Differential guard, as in `compose_vfresh`: the list is that of
+        // the general composition.
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            out == compose_vfresh_general(&SubstVFresh::empty(), &self.s2).to_list(),
+            "EmptyComposition diverged from the general composition",
+        );
+        out
+    }
+}
+
+/// Up to this many range variables are deduplicated by a linear scan.
+const SHORT_SCAN: usize = 16;
+
+/// `bounds` widened to take in `idx`.
+fn widen(bounds: Option<(u64, u64)>, idx: u64) -> Option<(u64, u64)> {
+    Some(bounds.map_or((idx, idx), |(min, max)| (min.min(idx), max.max(idx))))
+}
+
+/// The least and greatest index of a variable in the range terms, or `None`
+/// when they have no variable: what [`IndexRenaming::uniform`] reads of
+/// [`distinct_range_vars`], without listing the variables.
+fn range_index_bounds<'a, C: 'a>(
+    range: impl Iterator<Item = &'a VTerm<C, LVar>>,
+) -> Option<(u64, u64)> {
+    fn walk<C>(t: &VTerm<C, LVar>, bounds: &mut Option<(u64, u64)>) {
+        match t {
+            Term::Lit(Lit::Var(v)) => *bounds = widen(*bounds, v.idx),
+            Term::Lit(Lit::Con(_)) => {}
+            Term::App(_, args) => {
+                for a in args.iter() {
+                    walk(a, bounds);
+                }
+            }
+        }
+    }
+    let mut bounds = None;
+    for t in range {
+        walk(t, &mut bounds);
+    }
+    bounds
+}
+
 /// Collect all distinct range vars in first-appearance order.
 ///
 /// Walks the given range terms (each expanded via `vars_vterm`, whose per-term
 /// order is preserved) and keeps only the first occurrence of each var, guarded
-/// by a `seen` set.  Shared by `fresh_to_free_uniform_shift` and
-/// `compose_vfresh`, which differ only in which subst's range is walked.
+/// by a `seen` set.  Shared by `fresh_to_free_avoiding_vars` (when no
+/// uniform shift fits) and `compose_vfresh_general`, which differ only in
+/// which subst's range is walked.
 /// The `seen` set is membership-only (`out` carries the byte-visible order),
 /// so a hash set replaces the per-occurrence BTree insert.
 fn distinct_range_vars<'a, C: 'a>(range: impl Iterator<Item = &'a VTerm<C, LVar>>) -> Vec<LVar> {
@@ -421,38 +753,81 @@ fn distinct_range_vars<'a, C: 'a>(range: impl Iterator<Item = &'a VTerm<C, LVar>
 ///             (s2, s1_0)
 /// ```
 ///
-pub fn compose_vfresh<C>(
+/// Pipeline per variant:
+/// 1. `extendWithRenaming (varsRange s2) s1_0` — add renaming entries
+///    for s2's range vars not already in s1_0's domain.  Renamings get
+///    uniform-shifted fresh idxs above `varsRangeVFresh s1_0`.
+/// 2. `freshToFreeAvoidingFast _ (s2, s1_0)` — uniformly shift all range
+///    vars above max idx in (s2, s1_0).  Convert to free `Subst`.
+/// 3. `s1 \`compose\` s2` — Robinson compose.
+/// 4. `freeToFreshRaw` — re-tag range as fresh.
+///
+/// This is what HS uses per-variant in `variantsProtoRule`
+/// (RuleVariants.hs).  Without this pipeline, two variants whose
+/// Maude-back-conversion shapes happen to collide will end up with
+/// structurally-identical range vars and collapse at `perform_split`.
+fn compose_vfresh_general<C>(
     s1_0: &LSubstVFresh<C>,
     s2: &crate::subst::Subst<C, LVar>,
 ) -> LSubstVFresh<C>
 where
     C: Ord + Clone,
 {
+    compose_vfresh_renaming(s1_0, s2).0
+}
+
+/// [`compose_vfresh`], together with the name it gave each range variable of
+/// `s1_0`. The composition renames those variables by index alone, so the
+/// second component is an injective map.
+pub fn compose_vfresh_traced<C>(
+    s1_0: &LSubstVFresh<C>,
+    s2: &crate::subst::Subst<C, LVar>,
+) -> (LSubstVFresh<C>, BTreeMap<LVar, LVar>)
+where
+    C: Ord + Clone,
+{
+    if s1_0.is_empty() {
+        return (compose_vfresh(s1_0, s2), BTreeMap::new());
+    }
+    let (composed, indices) = compose_vfresh_renaming(s1_0, s2);
+    let renamed = distinct_range_vars(s1_0.range())
+        .into_iter()
+        .map(|v| (v, indices.rename(v)))
+        .collect();
+    (composed, renamed)
+}
+
+fn compose_vfresh_renaming<C>(
+    s1_0: &LSubstVFresh<C>,
+    s2: &crate::subst::Subst<C, LVar>,
+) -> (LSubstVFresh<C>, IndexRenaming)
+where
+    C: Ord + Clone,
+{
     // varsRange s2: vars in s2's range
     let vs_in_range_s2: Vec<LVar> = distinct_range_vars(s2.range());
     let extended = s1_0.extend_with_renaming(&vs_in_range_s2);
-    // `frees (s2, s1_0)`: `frees s2` walks s2's domain and range, but
-    // `frees` of a `SubstVFresh` reads its domain keys only
-    // (SubstVFresh.hs).  Only the maximum index is needed.
-    let mut max_idx: Option<u64> = None;
-    let mut bump = |idx: u64| {
-        max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+    // Avoid set for freshToFreeAvoidingFast: `evalFreshAvoiding (s2, s1_0)`
+    // (Term/Substitution.hs) = `frees (s2, s1_0)` = `frees s2 <> frees s1_0`.
+    //
+    // `frees s2` (s2 :: free LNSubst) walks BOTH domain and range.
+    // `frees s1_0` (s1_0 :: LNSubstVFresh) uses `foldFrees (SubstVFresh n
+    // LVar) = foldFrees f . M.keys` (SubstVFresh.hs) — i.e. ONLY the
+    // DOMAIN KEYS, NOT the range (witnesses).  Including s1_0's range here
+    // would over-count the avoid set and inflate the re-based witnesses
+    // (Responder_secrecy: the Setup_Key `~k` variant witnesses at ~k.30/42
+    // vs HS's ~k.11/12/15, rotating the 3-way split via `Ord LNSubstVFresh`).
+    let occupied = || {
+        s2.dom()
+            .chain(s1_0.dom())
+            .chain(vs_in_range_s2.iter())
+            .map(|v| v.idx)
     };
-    // s2's domain
-    for v in s2.dom() {
-        bump(v.idx);
-    }
-    for t in s2.range() {
-        use crate::lterm::HasFrees;
-        t.for_each_free(&mut |v: &LVar| bump(v.idx));
-    }
-    for v in s1_0.dom() {
-        bump(v.idx);
-    }
-    let fresh_start: u64 = max_idx.map_or(0, after_index);
-    let s1 = extended.fresh_to_free_uniform_shift(fresh_start);
+    let vars = distinct_range_vars(extended.range());
+    let indices = IndexRenaming::avoiding(&vars, occupied().max(), || occupied().collect());
+    let s1 = extended.rename_range(&indices);
     let composed = s1.compose(s2);
-    free_to_fresh_raw(composed)
+    (free_to_fresh_raw(composed), indices)
 }
 
 #[cfg(test)]
@@ -556,6 +931,52 @@ mod tests {
     }
 
     #[test]
+    fn explicit_identity_binding_preserves_nonground_input_correlation() {
+        use crate::function_symbols::AcSym;
+        use crate::lterm::pub_term;
+        use crate::subst::apply_vterm;
+        use crate::term::f_app_ac;
+
+        // Ordinary {x -> y+a} solves x=y+a. VFresh treats every stored
+        // range variable as a witness, so y must have its own stored entry.
+        // This is the boundary example proved in Lean's SpecAudit.lean.
+        let x = lv("x", 0);
+        // Equal numeric indices must still preserve the full identities.
+        let y = lv("y", 0);
+        let lhs = var_term(x);
+        let rhs = f_app_ac(AcSym::Union, vec![var_term(y), pub_term("a")]);
+        let naive = SubstVFresh::from_list([(x, rhs.clone())]);
+        let closed = SubstVFresh::from_list([(x, rhs.clone()), (y, var_term(y))]);
+        assert_eq!(closed.image_of(&y), Some(&var_term(y)));
+        assert_eq!(closed.remove_renamings(), closed);
+
+        for decoded in [
+            naive.fresh_to_free_avoiding(|_| 20),
+            naive.fresh_to_free_uniform_shift(20).unwrap(),
+        ] {
+            assert_ne!(
+                apply_vterm(&decoded, lhs.clone()),
+                apply_vterm(&decoded, rhs.clone())
+            );
+        }
+        for decoded in [
+            closed.fresh_to_free_avoiding(|_| 20),
+            closed.fresh_to_free_uniform_shift(20).unwrap(),
+        ] {
+            assert_eq!(
+                apply_vterm(&decoded, lhs.clone()),
+                apply_vterm(&decoded, rhs.clone())
+            );
+            assert_ne!(decoded.image_of(&y), Some(&var_term(y)));
+            // An unrelated caller variable is untouched.
+            assert_eq!(
+                apply_vterm(&decoded, var_term(lv("caller", 10))),
+                var_term(lv("caller", 10))
+            );
+        }
+    }
+
+    #[test]
     fn extend_with_renaming_shifts_the_new_vars_uniformly_above_the_range() {
         // HS (SubstVFresh.hs):
         //   extendWithRenaming vs0 s = substFromListVFresh $
@@ -606,6 +1027,105 @@ mod tests {
     }
 
     #[test]
+    fn checked_uniform_shift_preserves_distinct_slots_at_the_last_index() {
+        let pair = |x, y| f_app_no_eq(pair_sym(), vec![var_term(x), var_term(y)]);
+        let key = lv("k", 7);
+        let x = lv("w", 0);
+        let y = lv("w", 1);
+        let s = LSubstVFresh::<C>::from_list([(key, pair(x, y)), (lv("k", 8), var_term(x))]);
+        assert!(s.fresh_to_free_uniform_shift(u64::MAX).is_none());
+        let exact = s.fresh_to_free_uniform_shift(u64::MAX - 1).unwrap();
+        assert_eq!(
+            exact.image_of(&key),
+            Some(&pair(lv("w", u64::MAX - 1), lv("w", u64::MAX)))
+        );
+        let avoid = [lv("w", 0), lv("w", 2), lv("w", u64::MAX)];
+        let sparse = s.fresh_to_free_avoiding_vars(&avoid);
+        assert_eq!(sparse.image_of(&key), Some(&pair(lv("w", 1), lv("w", 3))));
+        assert_eq!(sparse.image_of(&lv("k", 8)), Some(&var_term(lv("w", 1))));
+        let ground = LSubstVFresh::<C>::empty();
+        assert!(ground
+            .fresh_to_free_uniform_shift(u64::MAX)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn sparse_rebasing_preserves_variable_order_sharing_and_sort() {
+        let indices = [0, 1, 2, u64::MAX - 2, u64::MAX - 1, u64::MAX];
+        for source_mask in 1..64 {
+            let vars: Vec<_> = indices
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| source_mask & (1 << i) != 0)
+                .flat_map(|(_, idx)| {
+                    [
+                        lv("x", *idx),
+                        lv("y", *idx),
+                        LVar::new("x", LSort::Fresh, *idx),
+                    ]
+                })
+                .collect();
+            for avoid_mask in 0..64 {
+                let occupied: BTreeSet<_> = indices
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| avoid_mask & (1 << i) != 0)
+                    .map(|(_, i)| *i)
+                    .collect();
+                let rebase =
+                    IndexRenaming::avoiding(&vars, occupied.last().copied(), || occupied.clone());
+                for &v in &vars {
+                    let new = rebase.rename(v);
+                    assert_eq!((v.name, v.sort), (new.name, new.sort));
+                    assert!(!occupied.contains(&new.idx));
+                    for &w in &vars {
+                        assert_eq!(v.cmp(&w), new.cmp(&rebase.rename(w)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_composition_paths_avoid_occupied_indices_at_max() {
+        let x = lv("w", 0);
+        let y = lv("w", 1);
+        let k = lv("k", u64::MAX);
+        let pair = |x, y| f_app_no_eq(pair_sym(), vec![var_term(x), var_term(y)]);
+        let s2 = crate::subst::Subst::<C, LVar>::from_list([(k, pair(x, y))]);
+        let empty = LSubstVFresh::empty();
+        let actual = compose_vfresh(&empty, &s2);
+        assert_eq!(actual, compose_vfresh_general(&empty, &s2));
+        assert_eq!(actual.image_of(&k), Some(&pair(lv("w", 2), lv("w", 3))));
+        assert_eq!(actual.image_of(&x), Some(&var_term(lv("w", 2))));
+        assert_eq!(actual.image_of(&y), Some(&var_term(lv("w", 3))));
+
+        // Both extension and final freshening now encounter an occupied MAX.
+        let original = LSubstVFresh::from_list([(lv("z", 2), var_term(lv("w", u64::MAX)))]);
+        let actual = compose_vfresh(&original, &s2);
+        assert_eq!(actual.image_of(&k), Some(&pair(lv("w", 3), lv("w", 4))));
+        assert_eq!(actual.image_of(&lv("z", 2)), Some(&var_term(lv("w", 5))));
+    }
+
+    #[test]
+    fn empty_composition_reorders_source_order_xor_after_renaming() {
+        use crate::function_symbols::AcSym;
+        use crate::subst::Subst;
+        use crate::term::unsafe_f_app;
+
+        let xor: VTerm<C, LVar> = unsafe_f_app(
+            FunSym::Ac(AcSym::Xor),
+            vec![var_term(lv("x", 2)), var_term(lv("x", 1))],
+        );
+        let base = Subst::from_list([(lv("y", 0), xor)]);
+        let expected = compose_vfresh_general(&SubstVFresh::empty(), &base).to_list();
+        let composition = EmptyComposition::new(base);
+        assert_eq!(composition.to_list(), expected);
+        assert!(composition.is_list(&expected));
+    }
+
+    #[test]
     fn fresh_to_free_uniform_shift_rebases_the_range_and_drops_trivial_mappings() {
         // HS `freshToFreeAvoidingFast` (Term/Substitution.hs):
         //   freshToFreeAvoidingFast s t =
@@ -625,7 +1145,7 @@ mod tests {
             ),
             (lv("b", 10), var_term(lv("b", 2))),
         ]);
-        let free = s.fresh_to_free_uniform_shift(10);
+        let free = s.fresh_to_free_uniform_shift(10).unwrap();
         // minVarIdx over the whole range = 2, so every range var moves by +8.
         // The spacing between y and z survives.  A per-entry allocation or a
         // dense allocation would put `z` next to `y`.  The two `y.2`
@@ -648,7 +1168,7 @@ mod tests {
         let name = Name::new(crate::lterm::NameTag::Pub, "n");
         let konst: LSubstVFresh<C> =
             SubstVFresh::from_list(vec![(lv("c", 0), crate::vterm::const_term(name))]);
-        let free2 = konst.fresh_to_free_uniform_shift(10);
+        let free2 = konst.fresh_to_free_uniform_shift(10).unwrap();
         assert_eq!(
             free2.image_of(&lv("c", 0)),
             Some(&crate::vterm::const_term(name))
@@ -656,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_vfresh_avoid_set_reads_s1_domain_keys_not_its_range() {
+    fn compose_vfresh_general_avoid_set_reads_s1_domain_keys_not_its_range() {
         use crate::subst::Subst;
         // HS `composeVFresh s1_0 s2 = freeToFreshRaw (s1 `compose` s2)` where
         //   s1 = freshToFreeAvoidingFast
@@ -684,7 +1204,8 @@ mod tests {
         assert_eq!(out.image_of(&lv("v", 3)), Some(&var_term(lv("v", 5))));
         assert_eq!(out.len(), 3);
 
-        // The empty-`s1_0` shape.  The call
+        // This is the empty-`s1_0` shape that the closed form exists for.
+        // Here it runs through the general pipeline.  The call
         // `extendWithRenaming [v.3] ∅` avoids nothing, so freshStart is 0.  It
         // answers `v.3 ~> v.0`.  `freshToFreeAvoidingFast` then avoids
         // `frees (s2,∅)`, so freshStart is 4 and minVarIdx is 0.  That gives
@@ -695,6 +1216,10 @@ mod tests {
             (lv("u", 0), var_term(lv("v", 4))),
             (lv("v", 3), var_term(lv("v", 4))),
         ]);
+        assert_eq!(compose_vfresh_general(&empty, &s2), want);
+        // The fast path that `compose_vfresh` dispatches to must give the same
+        // value.  It must do so in every build, not only under
+        // `debug_assertions`.
         assert_eq!(compose_vfresh(&empty, &s2), want);
     }
 }

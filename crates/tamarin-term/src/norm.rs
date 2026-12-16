@@ -6,11 +6,22 @@
 //! match st-rule LHSes that need AC matching; the pure one counts those as
 //! not matching.
 
+use crate::algebra_session::{AlgebraError, AlgebraSession};
 use crate::function_symbols::{AcSym, FunSym, NoEqSym};
 use crate::lterm::LNTerm;
-use crate::maude_proc::{MaudeError, MaudeHandle};
 use crate::maude_sig::MaudeSig;
 use crate::term::Term;
+
+/// `norm` — normalise a term modulo the configured theory by passing
+/// it to the backend's `reduce`.
+pub fn norm(algebra: &AlgebraSession, t: &LNTerm) -> Result<LNTerm, AlgebraError> {
+    // Variable / constant literals are already normal — skip the
+    // round-trip for them, except on proved-only.
+    if matches!(t, Term::Lit(_)) && algebra.backend().may_decide_normal_forms_in_rust() {
+        return Ok(t.clone());
+    }
+    algebra.reduce(t)
+}
 
 /// HS `nfViaHaskell` (Norm.hs) without a Maude handle.  It is structural:
 /// `mult(tid, x)` and `mult(x, tid)` are both normal, whereas comparing with
@@ -30,15 +41,66 @@ pub fn nf_via_haskell(msig: &MaudeSig, t: &LNTerm) -> bool {
 /// handle's [`MaudeSig`], passed in so callers holding it skip the `Arc`
 /// clone.  HS runs that match purely, so a failed backend is an error,
 /// never "in normal form".
-pub fn nf_via_haskell_maude(
+///
+/// The check is trusted Rust on maude and native: only the matches of
+/// `strule_applicable` that need AC/C reach the handle. The handle's tally
+/// of the solver counts each check as decided structurally or as sent on.
+/// The solver does not call it on proved-only ([`is_normal_on_backend`]).
+pub fn nf_via_session(
     msig: &MaudeSig,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     t: &LNTerm,
-) -> Result<bool, MaudeError> {
-    go_nf(t, msig, Some(maude))
+) -> Result<bool, AlgebraError> {
+    use crate::algebra_provenance::SolverAnswer;
+    let before = SENT_ON.with(std::cell::Cell::get);
+    let normal = go_nf(t, msig, Some(algebra))?;
+    algebra.record_solver(if SENT_ON.with(std::cell::Cell::get) == before {
+        SolverAnswer::NormalFormStructural
+    } else {
+        SolverAnswer::NormalFormSentOn
+    });
+    Ok(normal)
 }
 
-fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<bool, MaudeError> {
+thread_local! {
+    /// The matches [`strule_applicable`] sent to the handle on this thread,
+    /// so that a normal-form check can tell whether it asked the handle.
+    static SENT_ON: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The normal-form verdict the constraint solver acts on: HS's `nf'`
+/// ([`nf_via_session`]) where the backend may decide normal forms in
+/// Rust, and otherwise (proved-only) the proved normalizer's reply compared
+/// with the term ([`AlgebraSession::is_normal_form`]). A failure of the
+/// normalizer is an error, never "in normal form".
+pub fn is_normal_on_backend(
+    msig: &MaudeSig,
+    algebra: &AlgebraSession,
+    t: &LNTerm,
+) -> Result<bool, AlgebraError> {
+    if algebra.backend().may_decide_normal_forms_in_rust() {
+        return nf_via_session(msig, algebra, t);
+    }
+    let normal = algebra.is_normal_form(t)?;
+    // Diagnostic: report where `go_nf` would have answered otherwise. Its
+    // verdict is printed and never used.
+    if tamarin_utils::env_gate!("TAM_DBG_NORMAL_FORMS") {
+        match go_nf(t, msig, Some(algebra)) {
+            Ok(rust) if rust != normal => {
+                eprintln!("[NORMAL_FORMS] disagree: go_nf={rust} proved={normal} term {t}");
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("[NORMAL_FORMS] go_nf failed: {error} term {t}"),
+        }
+    }
+    Ok(normal)
+}
+
+fn go_nf(
+    t: &LNTerm,
+    msig: &MaudeSig,
+    algebra: Option<&AlgebraSession>,
+) -> Result<bool, AlgebraError> {
     // HS dispatches on `viewTerm2`, which recognises the builtin free symbols
     // by complete symbol identity; every other free symbol (including a
     // user-declared one that only shares a builtin's name) is `FAppNoEq`.
@@ -54,11 +116,11 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                 _ => false,
             };
             if plain_top && msig.irreducible_fun_syms.contains(sym) {
-                return all_nf(args, msig, maude);
+                return all_nf(args, msig, algebra);
             }
             // FList is irreducible unconditionally (HS: `FList ts -> all go ts`).
             if matches!(sym, FunSym::List) {
-                return all_nf(args, msig, maude);
+                return all_nf(args, msig, algebra);
             }
             // 2. Nullary constants in NF (One, DHNeutral, NatOne).  HS's
             //    `Zero` arm is unreachable (`viewTerm2` has no `Zero` case),
@@ -73,7 +135,7 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
             //    arms on a `FAppNoEq` / `FAppACfct` top symbol (Norm.hs).
             if plain_top {
                 for rule in &msig.st_rules {
-                    if strule_applicable(maude, t, rule)? {
+                    if strule_applicable(algebra, t, rule)? {
                         return Ok(false);
                     }
                 }
@@ -94,7 +156,7 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                         return Ok(false);
                     }
                     // else walk subterms
-                    return Ok(go_nf(&args[0], msig, maude)? && go_nf(&args[1], msig, maude)?);
+                    return Ok(go_nf(&args[0], msig, algebra)? && go_nf(&args[1], msig, algebra)?);
                 }
                 if s.is_inv_sym() && args.len() == 1 {
                     // inv(inv(_)) → reducible
@@ -111,7 +173,7 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                     if is_nullary(&args[0], NoEqSym::is_one_sym) {
                         return Ok(false);
                     }
-                    return go_nf(&args[0], msig, maude);
+                    return go_nf(&args[0], msig, algebra);
                 }
                 if s.is_pmult_sym() && args.len() == 2 {
                     // pmult(_, pmult(_,_)) → reducible
@@ -122,7 +184,7 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                     if is_nullary(&args[0], NoEqSym::is_one_sym) {
                         return Ok(false);
                     }
-                    return Ok(go_nf(&args[0], msig, maude)? && go_nf(&args[1], msig, maude)?);
+                    return Ok(go_nf(&args[0], msig, algebra)? && go_nf(&args[1], msig, algebra)?);
                 }
             }
             // 5. AC-headed reducible patterns.
@@ -141,7 +203,7 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                         if args.iter().any(reducible_factor) || invalid_mult(args) {
                             return Ok(false);
                         }
-                        return all_nf(args, msig, maude);
+                        return all_nf(args, msig, algebra);
                     }
                     AcSym::Xor => {
                         // HS: `FXor ts | fAppZero `elem` ts || any isXor ts ||
@@ -153,12 +215,12 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                         {
                             return Ok(false);
                         }
-                        return all_nf(args, msig, maude);
+                        return all_nf(args, msig, algebra);
                     }
                     // HS's recursive catch-all section: `FUnion ts`,
                     // `FNatPlus ts` and `FAppACfct _ ts` all walk subterms.
                     AcSym::Union | AcSym::NatPlus | AcSym::AcFct(_) => {
-                        return all_nf(args, msig, maude);
+                        return all_nf(args, msig, algebra);
                     }
                 }
             }
@@ -171,19 +233,23 @@ fn go_nf(t: &LNTerm, msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<boo
                 {
                     return Ok(false);
                 }
-                return all_nf(args, msig, maude);
+                return all_nf(args, msig, algebra);
             }
             // 7. Default fallthrough: walk subterms (HS:
             //    `FAppNoEq _ ts -> all go ts`, `FAppC _ ts -> all go ts`).
-            all_nf(args, msig, maude)
+            all_nf(args, msig, algebra)
         }
     }
 }
 
 /// `all go ts`, stopping at the first subterm out of normal form.
-fn all_nf(ts: &[LNTerm], msig: &MaudeSig, maude: Option<&MaudeHandle>) -> Result<bool, MaudeError> {
+fn all_nf(
+    ts: &[LNTerm],
+    msig: &MaudeSig,
+    algebra: Option<&AlgebraSession>,
+) -> Result<bool, AlgebraError> {
     for t in ts {
-        if !go_nf(t, msig, maude)? {
+        if !go_nf(t, msig, algebra)? {
             return Ok(false);
         }
     }
@@ -283,14 +349,15 @@ fn strule_rewrites(t: &LNTerm, rhs: &crate::subterm_rule::StRhs) -> bool {
 }
 
 /// `struleApplicable` (Norm.hs): `solveMatchLNTerm (t `matchWith` lhs)`,
-/// i.e. the native matcher first and a Maude `match` only on `NeedsAc`
-/// (Term/Unification.hs).  Without a handle an AC problem counts as no
-/// match; a Maude failure is an error.
+/// i.e. the native matcher first and, only on `NeedsAc` (Term/Unification.hs),
+/// the algebra backend's decision whether any match exists: either arm
+/// suffices when several substitutions make the rule applicable.  Without a
+/// handle an AC problem counts as no match; a backend failure is an error.
 fn strule_applicable(
-    maude: Option<&MaudeHandle>,
+    algebra: Option<&AlgebraSession>,
     t: &LNTerm,
     rule: &crate::subterm_rule::CtxtStRule,
-) -> Result<bool, MaudeError> {
+) -> Result<bool, AlgebraError> {
     use crate::rewriting::Match;
     use crate::unification::MatchOutcome;
     let lhs = &rule.lhs;
@@ -302,7 +369,7 @@ fn strule_applicable(
     ) {
         MatchOutcome::NoMatcher => false,
         MatchOutcome::Matched(_) => true,
-        MatchOutcome::NeedsAc => match (maude, t, lhs) {
+        MatchOutcome::NeedsAc => match (algebra, t, lhs) {
             (None, _, _) => false,
             // `match_raw` reports `NeedsAc` for any two AC-headed sides, as
             // HS `matchRaw` does.  The MSG module declares only `[comm
@@ -313,12 +380,13 @@ fn strule_applicable(
             {
                 false
             }
-            (Some(maude), _, _) => !maude
-                .match_eqs(&[crate::rewriting::Equal {
+            (Some(algebra), _, _) => {
+                SENT_ON.with(|sent| sent.set(sent.get().wrapping_add(1)));
+                algebra.has_match_eqs(&[crate::rewriting::Equal {
                     lhs: t.clone(),
                     rhs: lhs.clone(),
                 }])?
-                .is_empty(),
+            }
         },
     };
     Ok(matched && strule_rewrites(t, &rule.rhs))

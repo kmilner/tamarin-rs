@@ -1,0 +1,10 @@
+# Review the solver pin, Rust adapter and downstream CI here.
+/.github/                     @kmilner
+/.cargo/                      @kmilner
+Cargo.toml                    @kmilner
+Cargo.lock                    @kmilner
+build.rs                      @kmilner
+/rust-toolchain*              @kmilner
+/crates/tamarin-build/        @kmilner
+/crates/tamarin-term/         @kmilner
+/crates/tamarin-prover/src/run.rs @kmilner

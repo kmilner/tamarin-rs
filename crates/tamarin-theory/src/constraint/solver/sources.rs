@@ -21,6 +21,7 @@
 
 use crate::constraint::solver::reduction::{GoalBranch, Reduction, SystemBranch};
 use crate::constraint::system::System;
+use std::sync::Arc;
 use tamarin_term::bind::Bindings;
 use tamarin_term::lterm::frees;
 use tamarin_utils::fresh::{after_index, shift_index, FastFreshState};
@@ -101,7 +102,54 @@ pub(crate) struct Source {
 struct SourceCases {
     systems: std::sync::Mutex<Vec<SourceCase>>,
     var_bounds: std::sync::OnceLock<Option<(u64, u64)>>,
+    /// The refined and deduplicated cases [`apply_source`] computed for the
+    /// prepared matches of this source that it applied most recently (see
+    /// [`refined_source_cases_listed`]).
+    refined: std::sync::Mutex<RefinedMemo>,
 }
+
+/// The refined cases of a source's [`REFINED_MEMO_LIMIT`] most recently used
+/// prepared matches. Which matches it keeps decides only what is recomputed.
+#[derive(Default)]
+struct RefinedMemo {
+    /// Each match's cases and the tick of its last use.
+    entries: tamarin_utils::FastMap<PreparedSourceMatch, (Vec<RefinedCase>, u64)>,
+    tick: u64,
+}
+
+/// A refined case of a source and the free variables of its system, each
+/// once, in the order `HasFrees::for_each_free` first reaches them: the
+/// order in which `someInst` draws their new indices (see
+/// [`some_inst_listed`]).
+#[derive(Clone)]
+struct RefinedCase {
+    case: SourceCase,
+    frees: Arc<[tamarin_term::lterm::LVar]>,
+}
+
+impl RefinedCase {
+    fn new(case: SourceCase) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        let mut seen = tamarin_utils::FastSet::default();
+        let mut frees = Vec::new();
+        case.1.for_each_free(&mut |v| {
+            if seen.insert(*v) {
+                frees.push(*v);
+            }
+        });
+        RefinedCase {
+            case,
+            frees: frees.into(),
+        }
+    }
+}
+
+/// Prepared matches whose refined cases one source keeps; a new match evicts
+/// the least recently used one. Proof search reuses a few matches heavily
+/// (93-99% of the applications on most of the profiled theories repeat an
+/// earlier match), and keeping more than this many gained nothing measurable
+/// while holding more memory.
+const REFINED_MEMO_LIMIT: usize = 16;
 
 impl std::fmt::Debug for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,6 +213,7 @@ impl Source {
                 .set(std::sync::Arc::new(SourceCases {
                     systems: std::sync::Mutex::new(cases),
                     var_bounds: Default::default(),
+                    refined: Default::default(),
                 }))
                 .is_ok(),
             "source cases already initialised"
@@ -258,7 +307,7 @@ pub(crate) fn source_patterns(
     ku_patterns.push(tamarin_term::term::Term::Lit(
         tamarin_term::vterm::Lit::Var(LVar::new("t", LSort::Fresh, 1)),
     ));
-    let msig = ctx.maude.maude_sig();
+    let msig = ctx.algebra.maude_sig();
     // `[fAppNoEq o (nMsgVars k) | o <- noEqFunSyms msig, NoEq o `notMember`
     // implicitFunSig, k > 0 || priv == Private]`, destructors included.
     for sym in &msig.fun_syms {
@@ -466,7 +515,7 @@ fn refine_one_source(
     let all_cases = src.cases_take();
     let seed = source_fresh_seed(&src, &all_cases);
     const LARGE_SOURCE: usize = 8;
-    let sig = ctx.maude.maude_sig();
+    let sig = ctx.algebra.maude_sig();
     let needs_dedup = sig.enable_bp || sig.enable_mset;
     // An ordered subset of a deduplicated source is still distinct if every
     // surviving system equals its input after substitution restriction.
@@ -489,24 +538,19 @@ fn refine_one_source(
     }
     // `removeRedundantCases` runs once over all refined branches. Larger
     // sources compute the comparison keys on several workers.
-    let deduped = if still_distinct {
-        deferred_filtered
-    } else if needs_dedup
-        && deferred_filtered.len() >= LARGE_SOURCE
-        && rayon::current_num_threads() > 1
+    let deduped = if still_distinct
+        || !needs_dedup
+        || deferred_filtered.len() < 2
+        || no_case_is_redundant(&deferred_filtered, |c| &c.1, &stable_vars)
     {
+        deferred_filtered
+    } else if deferred_filtered.len() >= LARGE_SOURCE && rayon::current_num_threads() > 1 {
         let keyed = tamarin_utils::parallel::map_independent(deferred_filtered, move |case| {
             (norm_sys_for_compare(&case.1, &stable_vars), case)
         })?;
         deduplicate_normalized_cases(keyed)
     } else {
-        remove_redundant_cases(
-            sig.enable_bp,
-            sig.enable_mset,
-            &stable_vars,
-            |c| &c.1,
-            deferred_filtered,
-        )
+        remove_redundant_cases_by_normalising(&stable_vars, |c| &c.1, deferred_filtered)
     };
     Ok((Source::eager(src.goal, deduped), changed))
 }
@@ -547,10 +591,10 @@ pub(crate) fn saturate_sources_with_simp(
                 .maude_pool
                 .as_ref()
                 .and_then(|pool| pool.try_take_idle_owned());
-            let task_maude = pooled
+            let task_algebra = pooled
                 .as_ref()
-                .map_or_else(|| ctx.maude.clone(), |p| p.handle().clone());
-            let task_ctx = ctx.with_swapped_maude(task_maude);
+                .map_or_else(|| ctx.algebra.clone(), |p| p.handle().clone());
+            let task_ctx = ctx.with_swapped_algebra(task_algebra);
             refine_one_source(&task_ctx, src, &ths_snapshot, iter_n > 0)
         })?;
         let changed = refined.iter().any(|(_, changed)| *changed);
@@ -943,7 +987,7 @@ pub(crate) fn solve_with_source(
         .ctx
         .full_sources
         .iter()
-        .any(|source| source_goal_may_match(&source.goal, goal))
+        .any(|source| source_goal_may_match(&red.ctx.algebra, &source.goal, goal))
     {
         return Ok(None);
     }
@@ -975,11 +1019,11 @@ fn apply_first_source<'s>(
     goal: &crate::constraint::constraints::Goal,
 ) -> Result<Option<(usize, Vec<SourceBranch>)>, crate::prove::ProveError> {
     for (index, source) in sources {
-        if !source_goal_may_match(&source.goal, goal) {
+        if !source_goal_may_match(&red.ctx.algebra, &source.goal, goal) {
             continue;
         }
         if let Some(prepared) = prepare_source_match(red.ctx, source, goal)? {
-            let branches = apply_source(red, source.cases_or_empty(), &prepared, goal)?;
+            let branches = apply_source(red, source, &prepared, goal)?;
             return Ok(Some((index, branches)));
         }
     }
@@ -993,36 +1037,116 @@ fn apply_first_source<'s>(
 /// counter at the pick and carries only its own draws onward.
 fn apply_source(
     red: &Reduction<'_>,
-    cases: Vec<SourceCase>,
+    source: &Source,
     prepared: &PreparedSourceMatch,
     live_goal: &crate::constraint::constraints::Goal,
 ) -> Result<Vec<SourceBranch>, crate::prove::ProveError> {
-    let mut refined = Vec::new();
-    for (name, case_sys) in cases {
-        refined.extend(
-            refine_source_case(red.ctx, prepared, case_sys)?
-                .into_iter()
-                .map(|case| (name.clone(), case)),
-        );
-    }
-    let msig = red.ctx.maude.maude_sig();
-    let refined = remove_redundant_cases(
-        msig.enable_bp,
-        msig.enable_mset,
-        &prepared.stable_vars,
-        |(_, case): &(Vec<String>, System)| case,
-        refined,
-    );
+    let refined = refined_source_cases_listed(red.ctx, source, prepared)?;
     let keep_vars: Vec<_> = prepared.stable_vars.iter().copied().collect();
     let mut out = Vec::new();
-    for (name, case) in refined {
+    for refined_case in refined {
+        let (name, case) = refined_case.case;
         let mut r = red.fork();
-        let case = some_inst_system(case, &keep_vars, &mut r.fresh);
+        let case = some_inst_listed(case, &refined_case.frees, &keep_vars, &mut r.fresh);
         for branch in conjoin_source_case(r, live_goal, &case)? {
             out.push((name.clone(), branch));
         }
     }
     Ok(out)
+}
+
+/// [`refined_source_cases_listed`] without the free variables.
+#[cfg(test)]
+fn refined_source_cases(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    source: &Source,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+    Ok(refined_source_cases_listed(ctx, source, prepared)?
+        .into_iter()
+        .map(|refined| refined.case)
+        .collect())
+}
+
+/// `refineSource` (Sources.hs) of every case of `source` under `prepared`,
+/// with redundant cases removed: the part of [`apply_source`] that reads
+/// neither the live system nor its fresh-variable supply.
+///
+/// The result is a function of the source's cases, the prepared match and
+/// the theory's algebra alone: [`refine_source_case`] starts its reductions
+/// from the case and `prepared.refine_seed`, and the deduplication reads the
+/// signature's flags and `prepared.stable_vars`. Every prepared field is part
+/// of the key, and a source's cases are fixed once set, so a source keeps the
+/// result per prepared match and later applications with an equal match
+/// reuse it. Proof search meets the same goal of the same source very often,
+/// because `cleanup` renumbers the variables of every system it stores.
+///
+/// Each case comes with its free variables (see [`RefinedCase`]), which the
+/// memo keeps beside it.
+fn refined_source_cases_listed(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    source: &Source,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<RefinedCase>, crate::prove::ProveError> {
+    let Some(cases) = source.cases.get() else {
+        return Ok(Vec::new());
+    };
+    {
+        let mut memo = cases.refined.lock().unwrap();
+        memo.tick += 1;
+        let tick = memo.tick;
+        if let Some((refined, used)) = memo.entries.get_mut(prepared) {
+            *used = tick;
+            return Ok(refined.clone());
+        }
+    }
+    let input = cases.systems.lock().unwrap().clone();
+    let refined: Vec<RefinedCase> = refine_source_cases(ctx, input, prepared)?
+        .into_iter()
+        .map(RefinedCase::new)
+        .collect();
+    let mut memo = cases.refined.lock().unwrap();
+    if !memo.entries.contains_key(prepared) {
+        if memo.entries.len() >= REFINED_MEMO_LIMIT {
+            let oldest = memo
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                memo.entries.remove(&oldest);
+            }
+        }
+        let tick = memo.tick;
+        memo.entries
+            .insert(prepared.clone(), (refined.clone(), tick));
+    }
+    Ok(refined)
+}
+
+/// [`refined_source_cases_listed`] without the memo: refine each case in order and
+/// remove the redundant ones.
+fn refine_source_cases(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    cases: Vec<SourceCase>,
+    prepared: &PreparedSourceMatch,
+) -> Result<Vec<SourceCase>, crate::prove::ProveError> {
+    let mut refined = Vec::new();
+    for (name, case_sys) in cases {
+        refined.extend(
+            refine_source_case(ctx, prepared, case_sys)?
+                .into_iter()
+                .map(|case| (name.clone(), case)),
+        );
+    }
+    let msig = ctx.algebra.maude_sig();
+    Ok(remove_redundant_cases(
+        msig.enable_bp,
+        msig.enable_mset,
+        &prepared.stable_vars,
+        |(_, case): &(Vec<String>, System)| case,
+        refined,
+    ))
 }
 
 /// Render a step-name list as a single user-facing case-name string,
@@ -1070,6 +1194,8 @@ fn restrict_eq_store_to_stable_vars(
         .filter(|(v, _)| stable_vars.contains(v))
         .collect();
     sys.invalidate_max_var_idx_cache();
+    // Dropped bindings no longer reserve their variables.
+    sys.subst_applied = None;
     sys.eq_store_mut().subst = tamarin_term::subst::Subst::from_list(kept);
 }
 
@@ -1108,6 +1234,7 @@ fn rename_system_by(sys: System, shift_amount: i128) -> System {
 /// step's own fresh supply.  `keep` is HS's `frees goal`, seeded into the store as
 /// identity bindings that `importBinding` finds and reuses instead of drawing
 /// (Control/Monad/Bind.hs).
+#[cfg(test)]
 fn some_inst_system(
     sys: System,
     keep: &[tamarin_term::lterm::LVar],
@@ -1120,10 +1247,35 @@ fn some_inst_system(
     tamarin_term::bind::some_inst(sys, &mut bindings, fresh)
 }
 
+/// [`some_inst_system`] of `sys` given `frees`, its free variables each once
+/// in the order `for_each_free` first reaches them. `some_inst` imports a
+/// binding at every occurrence its walk reaches, and only the first import of
+/// a variable draws an index; importing each variable once in first-reach
+/// order makes the same draws in the same order, without walking `sys`.
+fn some_inst_listed(
+    sys: System,
+    frees: &[tamarin_term::lterm::LVar],
+    keep: &[tamarin_term::lterm::LVar],
+    fresh: &mut FastFreshState,
+) -> System {
+    use tamarin_term::lterm::HasFrees;
+    let mut bindings = Bindings::new();
+    for v in keep {
+        bindings.insert(*v, *v);
+    }
+    for v in frees {
+        bindings.import(v, fresh);
+    }
+    sys.map_free(&mut |v| bindings.get(&v).unwrap_or(v))
+}
+
 /// Cheap half of Haskell's `maybeMatcher`.  In particular, reject action
 /// sources with incompatible application heads before forcing their lazy
-/// saturated cases or asking Maude for an AC match.
+/// saturated cases or asking Maude for an AC match.  The head comparison
+/// decides that a match does not exist, so proved-only leaves it to the
+/// matcher (`AlgebraBackend::may_settle_matches_in_rust`).
 pub(super) fn source_goal_may_match(
+    algebra: &tamarin_term::algebra_session::AlgebraSession,
     source: &crate::constraint::constraints::Goal,
     live: &crate::constraint::constraints::Goal,
 ) -> bool {
@@ -1142,7 +1294,20 @@ pub(super) fn source_goal_may_match(
                 && live_fact.arity() == 1 =>
         {
             match (&source_fact.terms()[0], &live_fact.terms()[0]) {
-                (Term::App(source_head, _), Term::App(live_head, _)) => source_head == live_head,
+                (Term::App(_, _), Term::App(_, _))
+                    if !algebra.backend().may_settle_matches_in_rust() =>
+                {
+                    true
+                }
+                (Term::App(source_head, _), Term::App(live_head, _)) => {
+                    let may_match = source_head == live_head;
+                    if !may_match {
+                        algebra.record_solver(
+                            tamarin_term::algebra_provenance::SolverAnswer::SourceMatchLocal,
+                        );
+                    }
+                    may_match
+                }
                 // Do not reject a non-Fresh live term for the abstract
                 // `t:Fresh` source here.  Current Haskell checks
                 // `sortOfLNTerm tPat` after already pattern-matching tPat as
@@ -1160,6 +1325,10 @@ pub(super) fn source_goal_may_match(
 /// substitution.  Keeping that boundary explicit both avoids repeated Maude
 /// matching and prevents a failed individual case from being mistaken for a
 /// failed source match.
+///
+/// Equal prepared matches of one source refine its cases to equal results,
+/// which [`refined_source_cases_listed`] keeps under this key.
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct PreparedSourceMatch {
     renamed_abstract_node: tamarin_term::lterm::LVar,
     prem_rewire: Option<(crate::rule::PremIdx, crate::rule::PremIdx)>,
@@ -1220,29 +1389,43 @@ fn prepare_source_match(
         tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(renamed_abstract_node)),
     ));
 
+    // The local matcher's verdicts are trusted Rust; the session's tally
+    // counts them beside the backend's own answers. Proved-only asks the
+    // matcher every time. Its complete set has one member where Rust finds
+    // one, binding every pattern variable in variable order as `to_list`
+    // does.
+    use tamarin_term::algebra_provenance::SolverAnswer;
     use tamarin_term::unification::MatchOutcome;
-    let match_pairs =
-        match tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _, _>(
+    let local = if ctx.algebra.backend().may_settle_matches_in_rust() {
+        tamarin_term::unification::solve_match_lterm::<tamarin_term::lterm::Name, _, _>(
             &tamarin_term::lterm::sort_of_name,
             &|_| true,
             tamarin_term::rewriting::Match::DelayedMatches(pairs.clone()),
-        ) {
-            MatchOutcome::Matched(subst) => subst.to_list(),
-            MatchOutcome::NoMatcher => return Ok(None),
-            MatchOutcome::NeedsAc => {
-                let eqs = pairs
-                    .into_iter()
-                    .map(|(lhs, rhs)| tamarin_term::rewriting::Equal { lhs, rhs })
-                    .collect::<Vec<_>>();
-                let mut matches = ctx.maude.match_eqs(&eqs).map_err(|error| {
-                    crate::prove::ProveError::maude("source matching failed", error)
-                })?;
-                if matches.is_empty() {
-                    return Ok(None);
-                }
-                matches.swap_remove(0)
-            }
-        };
+        )
+    } else {
+        MatchOutcome::NeedsAc
+    };
+    ctx.algebra.record_solver(match local {
+        MatchOutcome::NeedsAc => SolverAnswer::SourceMatchSentOn,
+        _ => SolverAnswer::SourceMatchLocal,
+    });
+    let match_pairs = match local {
+        MatchOutcome::Matched(subst) => subst.to_list(),
+        MatchOutcome::NoMatcher => return Ok(None),
+        MatchOutcome::NeedsAc => {
+            let eqs = pairs
+                .into_iter()
+                .map(|(lhs, rhs)| tamarin_term::rewriting::Equal { lhs, rhs })
+                .collect::<Vec<_>>();
+            let Some(first) = ctx.algebra.first_match_eqs(&eqs).map_err(|error| {
+                crate::prove::ProveError::maude("source matching failed", error)
+            })?
+            else {
+                return Ok(None);
+            };
+            first
+        }
+    };
 
     Ok(Some(PreparedSourceMatch {
         renamed_abstract_node,
@@ -1688,7 +1871,7 @@ fn rn(rename: &Bindings, v: &tamarin_term::lterm::LVar) -> tamarin_term::lterm::
 /// so this sorts and dedups them after the rename.  `dropNameHintsBound`
 /// then rewrites every equation-store disjunct substitution into its
 /// name-hint-free canonical form.
-fn norm_sys_for_compare(
+pub(super) fn norm_sys_for_compare(
     sys: &crate::constraint::system::System,
     stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
 ) -> crate::constraint::system::System {
@@ -1758,7 +1941,7 @@ fn compare_rules_up_to_new_vars(
 /// formulas, solvedFormulas, lemmas, goals, nextGoalNr, sourceKind,
 /// diffSystem.  `SystemContent` declares its fields in another order, so the
 /// chain below names the HS one field by field.
-fn compare_systems_up_to_new_vars(
+pub(super) fn compare_systems_up_to_new_vars(
     a: &crate::constraint::system::System,
     b: &crate::constraint::system::System,
 ) -> std::cmp::Ordering {
@@ -1911,14 +2094,90 @@ where
     // `sortOn fst` are the identity on it, so skip the normalisation
     // (`norm_sys_for_compare` is pure, so eliding it for len<2 cannot
     // perturb fresh-var numbering, goal order, or stdout).
-    if cases.len() < 2 {
+    if cases.len() < 2 || no_case_is_redundant(&cases, &get_sys, stable_vars) {
         return cases;
     }
+    remove_redundant_cases_by_normalising(stable_vars, get_sys, cases)
+}
+
+/// The deduplication of [`remove_redundant_cases`] without its shortcuts:
+/// normalise every case and keep, in input order, the cases `sortednub_by`
+/// keeps.
+pub(super) fn remove_redundant_cases_by_normalising<T, F>(
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+    get_sys: F,
+    cases: Vec<T>,
+) -> Vec<T>
+where
+    F: Fn(&T) -> &crate::constraint::system::System,
+{
     deduplicate_normalized_cases(
         cases
             .into_iter()
             .map(|case| (norm_sys_for_compare(get_sys(&case), stable_vars), case)),
     )
+}
+
+/// Whether the case fingerprints rule out every duplicate: when they are
+/// pairwise distinct, no two cases compare `Equal` after normalisation, so
+/// `sortednub_by` keeps every case and the input order is restored — the
+/// deduplication returns its input unchanged (see [`case_fingerprint`]).
+///
+/// With the `case-fingerprint-check` feature every call also runs the full
+/// comparison and asserts that it agrees.
+///
+/// [`case_fingerprint`]: super::case_fingerprint
+fn no_case_is_redundant<T, F>(
+    cases: &[T],
+    get_sys: F,
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+) -> bool
+where
+    F: Fn(&T) -> &crate::constraint::system::System,
+{
+    let distinct =
+        super::case_fingerprint::fingerprints_distinct(cases.iter().map(&get_sys), stable_vars);
+    #[cfg(feature = "case-fingerprint-check")]
+    check_case_fingerprints(cases.iter().map(&get_sys).collect(), stable_vars, distinct);
+    distinct
+}
+
+/// The `case-fingerprint-check` audit of [`no_case_is_redundant`]: every pair
+/// of cases that compares `Equal` after normalisation has equal
+/// fingerprints, and when the fingerprints are distinct the full
+/// deduplication keeps every case in input order.
+#[cfg(feature = "case-fingerprint-check")]
+fn check_case_fingerprints(
+    systems: Vec<&crate::constraint::system::System>,
+    stable_vars: &std::collections::BTreeSet<tamarin_term::lterm::LVar>,
+    distinct: bool,
+) {
+    use super::case_fingerprint::system_fp;
+    let fingerprints: Vec<u64> = systems.iter().map(|s| system_fp(s, stable_vars)).collect();
+    let normalised: Vec<System> = systems
+        .iter()
+        .map(|s| norm_sys_for_compare(s, stable_vars))
+        .collect();
+    for i in 0..normalised.len() {
+        for j in i + 1..normalised.len() {
+            if compare_systems_up_to_new_vars(&normalised[i], &normalised[j]).is_eq() {
+                assert_eq!(
+                    fingerprints[i], fingerprints[j],
+                    "case fingerprint check: cases {i} and {j} compare Equal after \
+                     normalisation but have different fingerprints"
+                );
+            }
+        }
+    }
+    let n = normalised.len();
+    let survivors = deduplicate_normalized_cases(normalised.into_iter().zip(0..n));
+    if distinct {
+        assert_eq!(
+            survivors,
+            (0..n).collect::<Vec<_>>(),
+            "case fingerprint check: distinct fingerprints but the full path removed a case"
+        );
+    }
 }
 
 fn deduplicate_normalized_cases<T>(cases: impl IntoIterator<Item = (System, T)>) -> Vec<T> {

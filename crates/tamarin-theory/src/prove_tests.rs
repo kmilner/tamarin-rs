@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::constraint::solver::search::{NodeStatus, ProofStatus};
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::maude_sig::{pair_maude_sig, MaudeSig};
 use tamarin_test_support::require_maude_path;
 
@@ -23,15 +23,15 @@ use tamarin_test_support::require_maude_path;
 /// a dangling `MAUDE_PATH`.  A `.ok()` here would hide that error, and every
 /// check in this file would then skip without notice.  This function panics
 /// instead.
-fn maude_with(sig: MaudeSig) -> Option<MaudeHandle> {
+fn maude_with(sig: MaudeSig) -> Option<AlgebraSession> {
     let path = require_maude_path()?;
-    Some(MaudeHandle::start(&path, sig).unwrap_or_else(|e| {
+    Some(AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
         panic!("maude at {path} failed to start: {e:?} — every maude-backed pin here would otherwise skip silently")
     }))
 }
 
 /// Calls [`maude_with`] with the pair-only signature.
-fn maude() -> Option<MaudeHandle> {
+fn maude() -> Option<AlgebraSession> {
     maude_with(pair_maude_sig())
 }
 
@@ -44,9 +44,9 @@ fn elaborated(pt: &tamarin_parser::ast::Theory) -> crate::theory::Theory {
 /// Closes `theory` as the loader does before a prover session is built.
 fn closed(
     theory: crate::theory::Theory,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
 ) -> crate::closed_theory::ClosedTheory {
-    crate::closed_theory::close_theory(theory, maude, None)
+    crate::closed_theory::close_theory(theory, algebra, None)
         .expect("close theory")
         .0
 }
@@ -406,13 +406,13 @@ fn proof_work_is_admitted_to_free_workers() {
         return;
     };
     for (label, source, threads, pool_size, hold_idle, admission, run) in rows {
-        let maude = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let maude = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
         let theory = closed(
             elaborated(&tamarin_parser::parse_theory(source, &[]).unwrap()),
             &maude,
         );
         let pool = pool_size.map(|size| {
-            let pool = tamarin_term::maude_proc::MaudePool::new(
+            let pool = tamarin_term::algebra_session::MaudePool::new(
                 &path,
                 pair_maude_sig(),
                 size,
@@ -510,7 +510,7 @@ fn source_cache_fills_only_what_consumers_force() {
     let disabled = source_cache_disabled();
     let goal_ctx = |session: &ProverSession| {
         let (lemma, prepared) = session.lemma_and_prepared("goal").expect("goal lemma");
-        session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.maude)
+        session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.algebra)
     };
     // A batch whose proofs need no source cases: any filled slot comes from
     // the batch phase, and every renderer already sees it filled.
@@ -572,7 +572,7 @@ fn source_cache_fills_only_what_consumers_force() {
             RAW_AND_REFINED_LEMMAS,
             Box::new(|session| {
                 let raw = session.template_context();
-                let mut refined = raw.with_swapped_maude(raw.maude.clone());
+                let mut refined = raw.with_swapped_algebra(raw.algebra.clone());
                 refined.typing_assumptions = session
                     .source_assumptions
                     .as_ref()
@@ -589,7 +589,7 @@ fn source_cache_fills_only_what_consumers_force() {
                     assert!(kinds
                         .iter()
                         .all(|kind| *kind == Some(SourceKind::RefinedSources)));
-                    let worker: ProofContext = ctx.with_swapped_maude(ctx.maude.clone());
+                    let worker: ProofContext = ctx.with_swapped_algebra(ctx.algebra.clone());
                     assert!(Arc::ptr_eq(
                         &ctx.ensure_saturated().unwrap(),
                         &worker.ensure_saturated().unwrap()
@@ -782,7 +782,7 @@ fn deferred_errors_surface_in_declaration_order() {
     // A lemma context whose ranking cannot fail before sources are forced.
     let lemma_ctx = |session: &ProverSession| {
         let (lemma, prepared) = session.lemma_and_prepared("goal").expect("goal lemma");
-        let mut ctx = session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.maude);
+        let mut ctx = session.setup_per_lemma_ctx(lemma, prepared, &session.template_ctx.algebra);
         ctx.heuristic = Some(
             crate::constraint::solver::goals::parse_heuristic_str_with_tactics(
                 "{missing}",
@@ -1213,7 +1213,7 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
     let branching = |pool: bool| {
         let mut ctx = ProofContext::new(maude().unwrap(), Vec::new());
         if pool {
-            let pool = tamarin_term::maude_proc::MaudePool::new(
+            let pool = tamarin_term::algebra_session::MaudePool::new(
                 &path,
                 pair_maude_sig(),
                 1,
@@ -1322,7 +1322,7 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
                 let ctx = &sources_ctx;
                 scope.spawn(move || {
                     let _guard = CancellationGuard::new(Some(waiter_token));
-                    let worker = ctx.with_swapped_maude(ctx.maude.clone());
+                    let worker = ctx.with_swapped_algebra(ctx.algebra.clone());
                     started.send(()).unwrap();
                     done.send(worker.source_cases().map(drop)).unwrap();
                 });
@@ -1462,7 +1462,10 @@ fn cancellation_fails_cleanly_and_a_retry_matches_a_clean_run() {
 /// A context whose signature has a user AC symbol `xorr` with the
 /// non-subterm rule `xorr(x, x) = zeroo`.
 fn xorr_contradiction_ctx(path: &str) -> ProofContext {
-    ProofContext::new(MaudeHandle::start(path, xorr_maude_sig()).unwrap(), vec![])
+    ProofContext::new(
+        AlgebraSession::start(path, xorr_maude_sig()).unwrap(),
+        vec![],
+    )
 }
 
 /// The pair signature extended by a user AC symbol `xorr` with the
@@ -1536,18 +1539,63 @@ fn xorr_contradiction_system() -> crate::constraint::system::System {
 
 #[test]
 fn a_cancelled_maude_call_stays_a_cancellation() {
-    use tamarin_term::maude_proc::MaudeError;
+    use tamarin_term::algebra_session::AlgebraError;
     assert!(matches!(
-        ProveError::maude("last-node unification", MaudeError::Cancelled),
+        ProveError::maude("last-node unification", AlgebraError::Cancelled),
         ProveError::Cancelled
     ));
     match ProveError::maude(
         "source matching failed",
-        MaudeError::Spawn("no maude".into()),
+        AlgebraError::Spawn("no maude".into()),
     ) {
         ProveError::Maude(message) => assert!(message.starts_with("source matching failed: ")),
         other => panic!("expected a Maude error, got {other:?}"),
     }
+}
+
+/// A failure of an in-process backend names that backend and is not
+/// reported as a Maude error; a failure of Maude still is.
+#[test]
+fn an_in_process_failure_is_not_reported_as_a_maude_error() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::AlgebraError;
+    let failure = || AlgebraError::NativeFailure {
+        backend: AlgebraBackend::ProvedOnly,
+        reason: "boom".into(),
+    };
+    let error = ProveError::maude("source matching failed", failure());
+    assert!(matches!(error, ProveError::InProcess(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "source matching failed: proved-only algebra backend failed: boom"
+    );
+    assert_eq!(
+        ProveError::from(failure()).to_string(),
+        "proved-only algebra backend failed: boom"
+    );
+    let unsupported = ProveError::from(AlgebraError::UnsupportedOperation("matching"));
+    assert!(
+        matches!(unsupported, ProveError::InProcess(_)),
+        "{unsupported:?}"
+    );
+    assert_eq!(
+        ProveError::from(AlgebraError::Spawn("no maude".into())).to_string(),
+        "Maude error: spawn error: no maude"
+    );
+    let variants = crate::tools::rule_variants::VariantsError::from(failure());
+    assert_eq!(
+        variants.to_string(),
+        "proved-only algebra backend failed: boom"
+    );
+    assert!(matches!(
+        ProveError::from(variants),
+        ProveError::InProcess(_)
+    ));
+    let store = crate::tools::equation_store::AddEqsError::from(failure());
+    assert_eq!(
+        store.to_string(),
+        "proved-only algebra backend failed: boom"
+    );
 }
 
 /// What a backend-failure row's operation returns once its backend fails.
@@ -1569,7 +1617,7 @@ struct Backend {
 impl Backend {
     /// A fresh process on `sig`, dead in failure mode.  A fresh handle per
     /// run keeps a healthy run's memoised answers out of the failed one.
-    fn maude(&self, sig: MaudeSig) -> MaudeHandle {
+    fn maude(&self, sig: MaudeSig) -> AlgebraSession {
         let h = self.healthy(sig);
         if self.failed {
             h.kill_subprocess();
@@ -1586,13 +1634,13 @@ impl Backend {
         options: crate::constraint::solver::context::ProofContextOptions,
     ) -> ProofContext {
         let mut ctx = ProofContext::with_options(self.healthy(sig.clone()), Vec::new(), options);
-        ctx.maude = self.maude(sig);
+        ctx.algebra = self.maude(sig);
         ctx
     }
 
     /// A process that stays healthy in both modes.
-    fn healthy(&self, sig: MaudeSig) -> MaudeHandle {
-        MaudeHandle::start(&self.path, sig).expect("start maude")
+    fn healthy(&self, sig: MaudeSig) -> AlgebraSession {
+        AlgebraSession::start(&self.path, sig).expect("start maude")
     }
 
     /// In failure mode, makes every source materialisation of `ctx` fail.
@@ -2023,7 +2071,7 @@ fn backend_normal_forms(backend: &Backend, subst: bool) -> Result<(), ProveError
             LVar::new("k", LSort::Fresh, 0),
             var_term(LVar::new("m", LSort::Fresh, 0)),
         )]);
-        crate::constraint::solver::contradictions::SubstNfChecker::new(&ctx.maude, &sys)
+        crate::constraint::solver::contradictions::SubstNfChecker::new(&ctx.algebra, &sys)
             .check(&LNSubst::empty(), &renaming)
             .map_err(|error| ProveError::maude("normal forms", error))?
     } else {
@@ -2113,7 +2161,7 @@ fn backend_session_sources(backend: &Backend) -> Result<(), ProveError> {
     // materialisation must consult the row's backend rather than that cache.
     std::sync::Arc::get_mut(&mut session.template_ctx)
         .unwrap()
-        .maude = backend.maude(theory.signature.clone());
+        .algebra = backend.maude(theory.signature.clone());
     let mut results = Vec::new();
     for kind in [SourceKind::RawSources, SourceKind::RefinedSources] {
         for _ in 0..2 {

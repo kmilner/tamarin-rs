@@ -54,7 +54,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
     let mut sig = crate::maude_sig::pair_maude_sig();
     sig.enable_dh = true;
     sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig.clone()).unwrap();
+    let h = AlgebraSession::start(&path, sig.clone()).unwrap();
     let tid = LVar::new("tid", LSort::Fresh, 0);
     let ekI = LVar::new("ekI", LSort::Fresh, 0);
     let ekR = LVar::new("ekR", LSort::Fresh, 0);
@@ -77,7 +77,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
     );
 }
 
-// `nf_via_haskell_maude` must detect reducibility through user-`[AC]`
+// `nf_via_session` must detect reducibility through user-`[AC]`
 // cancellation equations, whose st-rule LHSes are Ac-headed and thus
 // invisible to the pure no-AC matcher (csf26-ac CRxor: `xorr/2 [AC]`
 // with `xorr(x, x) = zeroo` and `xorr(xorr(x, y), x) = y`).  Without
@@ -86,7 +86,7 @@ fn nf_via_haskell_detects_inverse_cancellation() {
 // the `splitEqs` case set (6 RS cases vs 2 HS) and flipping the
 // `isSplitGoalSmall` goal ranking.
 #[test]
-fn nf_via_haskell_maude_matches_user_ac_strule() {
+fn nf_via_session_matches_user_ac_strule() {
     use crate::function_symbols::{AcFctSym, Constructability, NdcState, NoEqSym, Privacy};
     use crate::rewriting::RRule;
     let path = match require_maude_path() {
@@ -129,14 +129,14 @@ fn nf_via_haskell_maude_matches_user_ac_strule() {
             .expect("subterm-RHS st rule"),
     );
     let sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig).unwrap();
+    let h = AlgebraSession::start(&path, sig).unwrap();
     let k = crate::builtin::fresh_var("k", 0);
     let na = crate::builtin::fresh_var("na", 0);
     let w = crate::builtin::msg_var("w", 0);
     // xorr(~k, ~k): matches xorr(x, x) → non-NF (Maude AC match).
     let dup = crate::term::f_app_acfct(xorr, vec![k.clone(), k.clone()]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &dup).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &dup).unwrap(),
         "xorr(~k, ~k) must be non-NF via the AC st-rule match"
     );
     // The pure entry point cannot see the Ac-headed rule — documents
@@ -149,15 +149,55 @@ fn nf_via_haskell_maude_matches_user_ac_strule() {
     // (the flattened second rule) → non-NF.
     let dup3 = crate::term::f_app_acfct(xorr, vec![k.clone(), k.clone(), w]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &dup3).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &dup3).unwrap(),
         "xorr(~k, ~k, w) must be non-NF via the flattened cancellation rule"
     );
     // xorr(~k, ~na): no duplicate — stays NF.
     let ok = crate::term::f_app_acfct(xorr, vec![k, na]);
     assert!(
-        nf_via_haskell_maude(&h.maude_sig(), &h, &ok).unwrap(),
+        nf_via_session(&h.maude_sig(), &h, &ok).unwrap(),
         "xorr(~k, ~na) must remain NF"
     );
+}
+
+#[cfg(feature = "lean-unification")]
+#[test]
+fn normal_form_check_uses_existence_for_ambiguous_compound_rule() {
+    use crate::algebra_backend::AlgebraBackend;
+    use crate::builtin::{hash, msg_var};
+    use crate::function_symbols::{AcFctSym, Constructability, NdcState, Privacy};
+    use crate::lterm::pub_term;
+    use crate::rewriting::RRule;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let op = AcFctSym::new(
+        b"mix".to_vec(),
+        Privacy::Public,
+        Constructability::Constructor,
+        NdcState::IsNdc,
+    );
+    let mix = |a, b| crate::term::f_app_acfct(op, vec![a, b]);
+    let mut sig = crate::maude_sig::hash_maude_sig();
+    sig.st_ac_fun_syms.insert(op);
+    let y = msg_var("y", 1);
+    let rule = RRule::new(mix(hash(msg_var("x", 0)), y.clone()), y);
+    sig.st_rules
+        .insert(crate::subterm_rule::rrule_to_ctxt_st_rule(&rule).unwrap());
+    let sig = sig.refresh();
+    let native =
+        AlgebraSession::start_with_backend("/nonexistent", sig.clone(), AlgebraBackend::ProvedOnly)
+            .unwrap();
+    let oracle = AlgebraSession::start_with_backend(&path, sig, AlgebraBackend::Maude).unwrap();
+    let subject = mix(hash(pub_term("a")), hash(pub_term("b")));
+    assert!(!nf_via_session(&oracle.maude_sig(), &oracle, &subject).unwrap());
+    assert!(!nf_via_session(&native.maude_sig(), &native, &subject).unwrap());
+    assert!(oracle.stats().match_count > 0);
+    // Proved-only decides the same match through the proved existence export.
+    use crate::algebra_provenance::{Command, Origin};
+    let tally = native.provenance();
+    assert_eq!(tally.total(Command::Match), 1);
+    assert_eq!(tally.fresh(Command::Match, Origin::Proved), 1);
 }
 
 // A term rooted at one user-`[AC]` symbol is never reducible by an st
@@ -211,18 +251,18 @@ fn cross_ac_symbol_strule_never_applies() {
             .expect("subterm-RHS st rule"),
     );
     let sig = sig.refresh();
-    let h = MaudeHandle::start(&path, sig).unwrap();
+    let h = AlgebraSession::start(&path, sig).unwrap();
     let k = crate::builtin::fresh_var("k", 0);
     let dup = crate::term::f_app_acfct(yorr, vec![k.clone(), k.clone()]);
     assert!(
-        nf_via_haskell_maude(&h.maude_sig(), &h, &dup).unwrap(),
+        nf_via_session(&h.maude_sig(), &h, &dup).unwrap(),
         "yorr(~k, ~k) must stay NF — the xorr rule cannot reach it"
     );
     // The yorr rule itself still fires, so the term above is NF because
     // of the AC symbols, not because the st-rule loop went quiet.
     let cancels = crate::term::f_app_acfct(yorr, vec![k, zeroo]);
     assert!(
-        !nf_via_haskell_maude(&h.maude_sig(), &h, &cancels).unwrap(),
+        !nf_via_session(&h.maude_sig(), &h, &cancels).unwrap(),
         "yorr(~k, zeroo) must be non-NF via its own rule"
     );
     // The pattern is non-ground, so this is a real Maude round-trip and
@@ -309,15 +349,117 @@ fn bare_variable_strule_lhs_never_reduces_builtin_ac_or_c_terms() {
         Some(p) => p,
         None => return,
     };
-    let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+    let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
     for s in &subjects {
         assert!(
-            nf_via_haskell_maude(&sig, &h, s).unwrap(),
+            nf_via_session(&sig, &h, s).unwrap(),
             "the Maude-backed arm applies the same kind gate: {s:?}"
         );
     }
     assert!(
-        !nf_via_haskell_maude(&sig, &h, &fst_k).unwrap(),
+        !nf_via_session(&sig, &h, &fst_k).unwrap(),
         "a NoEq-headed term must still reach the st-rule loop"
     );
+}
+
+/// On proved-only the solver's normal-form predicate is the proved
+/// normalizer's reply compared with the term, and `go_nf` is never asked: on
+/// terms of every reducibility pattern `go_nf` knows (Diffie-Hellman,
+/// exclusive or, bilinear pairing, subterm rules) and their normal
+/// counterparts the two verdicts agree, the handle's count of `go_nf`
+/// verdicts stays zero, and a renamed copy of a term is answered from the
+/// memo of request words with the same verdict. Native still asks `go_nf`.
+#[cfg(feature = "lean-unification")]
+#[test]
+fn proved_only_normal_forms_agree_with_go_nf_without_asking_it() {
+    use crate::algebra_backend::AlgebraBackend;
+    use crate::algebra_provenance::{Command, Origin, SolverAnswer};
+    use crate::builtin::{
+        dh_neutral, emap, exp, fresh_var, fst, inv, msg_var, mult, one_const, pair, pmult, sdec,
+        senc, xor, zero_const,
+    };
+    use crate::maude_sig::{bp_maude_sig, sym_enc_maude_sig, xor_maude_sig};
+    let sig = pair_maude_sig()
+        .merge(sym_enc_maude_sig())
+        .merge(bp_maude_sig())
+        .merge(xor_maude_sig())
+        .refresh();
+    let start = |backend| {
+        AlgebraSession::start_with_backend("/nonexistent/maude", sig.clone(), backend).unwrap()
+    };
+    let (proved, native) = (
+        start(AlgebraBackend::ProvedOnly),
+        start(AlgebraBackend::Native),
+    );
+    let terms = |i: u64| -> Vec<LNTerm> {
+        let (x, y, z) = (msg_var("x", i), msg_var("y", i), msg_var("z", i));
+        let (k, n) = (fresh_var("k", i), fresh_var("n", i));
+        vec![
+            x.clone(),
+            k.clone(),
+            exp(exp(x.clone(), y.clone()), z.clone()),
+            exp(x.clone(), mult(y.clone(), z.clone())),
+            exp(x.clone(), one_const()),
+            exp(dh_neutral(), y.clone()),
+            inv(inv(x.clone())),
+            inv(mult(inv(x.clone()), y.clone())),
+            mult(x.clone(), inv(x.clone())),
+            mult(inv(x.clone()), inv(y.clone())),
+            inv(mult(x.clone(), y.clone())),
+            pair(mult(x.clone(), one_const()), k.clone()),
+            xor(x.clone(), x.clone()),
+            xor(x.clone(), zero_const()),
+            xor(k.clone(), n.clone()),
+            pmult(x.clone(), pmult(y.clone(), z.clone())),
+            pmult(one_const(), z.clone()),
+            pmult(mult(x.clone(), y.clone()), z.clone()),
+            emap(pmult(x.clone(), y.clone()), z.clone()),
+            emap(x.clone(), y.clone()),
+            fst(pair(x.clone(), y.clone())),
+            sdec(senc(x.clone(), k.clone()), k.clone()),
+            sdec(senc(x.clone(), k.clone()), n.clone()),
+            senc(fst(x.clone()), k.clone()),
+            pair(x, senc(y, n)),
+        ]
+    };
+    let mut verdicts = Vec::new();
+    for t in terms(100) {
+        let expected = nf_via_haskell(&sig, &t);
+        assert_eq!(
+            is_normal_on_backend(&sig, &proved, &t).unwrap(),
+            expected,
+            "proved normalizer disagrees with go_nf on {t}"
+        );
+        verdicts.push(expected);
+    }
+    assert!(verdicts.contains(&true) && verdicts.contains(&false));
+    // Renamed copies: same verdicts, from the memo of request words.
+    for (t, expected) in terms(200).iter().zip(&verdicts) {
+        assert_eq!(
+            is_normal_on_backend(&sig, &proved, t).unwrap(),
+            *expected,
+            "{t}"
+        );
+    }
+    proved.check_backend_status().unwrap();
+    let go_nf_verdicts = |h: &AlgebraSession| {
+        h.solver_count(SolverAnswer::NormalFormStructural)
+            + h.solver_count(SolverAnswer::NormalFormSentOn)
+    };
+    assert_eq!(go_nf_verdicts(&proved), 0);
+    // Every term was decided by the certified export once, and its renamed
+    // copy from the memo.
+    let seen = proved.provenance();
+    let (fresh, cached) = (
+        seen.fresh(Command::Reduce, Origin::Proved),
+        seen.cached(Command::Reduce, Origin::Proved),
+    );
+    assert_eq!(
+        (fresh, cached),
+        (verdicts.len() as u64, verdicts.len() as u64)
+    );
+    for t in terms(100) {
+        is_normal_on_backend(&sig, &native, &t).unwrap();
+    }
+    assert_eq!(go_nf_verdicts(&native) as usize, verdicts.len());
 }

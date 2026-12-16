@@ -178,6 +178,7 @@ fn corpus_stored_proof_census() {
     // The parser recurses along the input, so the workers get the 64 MiB
     // stacks the CLI parses on (run.rs).
     let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(tamarin_test_support::corpus_workers())
         .stack_size(64 * 1024 * 1024)
         .build()
         .expect("rayon pool");

@@ -29,8 +29,8 @@ use crate::formula::{BLNTerm, LNFormula};
 use crate::rule::{print_fact_position, print_position, rule_name_string, ExtendedPosition};
 use crate::theory::{OpenProtoRule, RuleVariants, TheoryItem};
 use crate::tools::rule_variants::unfold_closed_rule;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_term::lterm::{rename_avoiding, BVar, LNTerm, LSort};
-use tamarin_term::maude_proc::MaudeHandle;
 use tamarin_term::positions::{at_pos, deepest_prot_subterm, find_pos};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::term::all_prot_subterms;
@@ -280,10 +280,10 @@ fn rule_e_name(o: &OpenProtoRule) -> &str {
 /// theory-item plumbing: given the protocol rules and the open-chain cases,
 /// compute the rule AUTO annotations and the source-lemma formula.
 pub(crate) fn add_auto_sources_lemma(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     rules: &[OpenProtoRule],
     chains: &[((NodeConc, NodePrem), System)],
-) -> Result<AutoSourcesResult, tamarin_term::maude_proc::MaudeError> {
+) -> Result<AutoSourcesResult, tamarin_term::algebra_session::AlgebraError> {
     // allOutConcs: (rule idx, protected output subterm).
     let mut all_out_concs: Vec<(usize, LNTerm)> = Vec::new();
     // allOutConcsNotProt: (rule idx, non-Out conclusion fact).
@@ -425,7 +425,7 @@ pub(crate) fn add_auto_sources_lemma(
                             continue;
                         }
                         let fout = rename_avoiding(tout.clone(), protterm);
-                        if maude.unifiable(&[Equal {
+                        if algebra.unifiable(&[Equal {
                             lhs: protterm.clone(),
                             rhs: fout,
                         }])? {
@@ -459,7 +459,7 @@ pub(crate) fn add_auto_sources_lemma(
                             continue;
                         }
                         let unifout = rename_avoiding(fout.clone(), fact);
-                        if crate::rule::unifiable_ln_facts(maude, fact, &unifout)? {
+                        if crate::rule::unifiable_ln_facts(algebra, fact, &unifout)? {
                             outs.push((*rout_i, fout.clone()));
                         }
                     }
@@ -650,8 +650,8 @@ fn unfold_rule_variants(elaborated: &mut crate::theory::Theory) {
 /// re-running the check.  Returns `true` iff anything was added.
 pub fn apply_auto_sources(
     elaborated: &mut crate::theory::Theory,
-    maude: MaudeHandle,
-    pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    algebra: AlgebraSession,
+    pool: Option<std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     ndc_cache: Option<&crate::constraint::solver::context::IntrRuleCache>,
     parameters: crate::constraint::solver::sources::IntegerParameters,
 ) -> Result<bool, crate::prove::ProveError> {
@@ -670,7 +670,7 @@ pub fn apply_auto_sources(
     unfold_rule_variants(&mut prepared);
     let rules = auto_source_rule_names(&prepared.rules().cloned().collect::<Vec<_>>());
     let mut ctx = ProofContext::try_with_options(
-        maude.clone(),
+        algebra.clone(),
         rules.clone(),
         ProofContextOptions {
             maude_pool: pool,
@@ -708,7 +708,7 @@ pub fn apply_auto_sources(
             }
         }
     }
-    let result = add_auto_sources_lemma(&maude, &rules, &chains)
+    let result = add_auto_sources_lemma(&algebra, &rules, &chains)
         .map_err(|error| crate::prove::ProveError::maude("", error))?;
     *elaborated = prepared;
 
@@ -810,15 +810,15 @@ mod tests {
         use crate::fact::{fresh_fact, in_fact, out_fact};
         use crate::rule::{PremIdx, ProtoRuleEInfo, Rule};
         use crate::theory::{OpenProtoRule, Theory, TheoryItem};
+        use tamarin_term::algebra_session::AlgebraSession;
         use tamarin_term::builtin::{fresh_var, fst, msg_var};
-        use tamarin_term::maude_proc::MaudeHandle;
         use tamarin_term::maude_sig::pair_maude_sig;
 
         let Some(path) = tamarin_test_support::require_maude_path() else {
             eprintln!("skipping: no maude");
             return;
         };
-        let h = MaudeHandle::start(&path, pair_maude_sig()).unwrap();
+        let h = AlgebraSession::start(&path, pair_maude_sig()).unwrap();
 
         // NT: [In(x)] --> [Out(fst(x))] — `fst` is reducible under the pair
         // signature, so the variant disjunction has the identity AND the

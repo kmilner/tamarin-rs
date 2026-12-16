@@ -151,6 +151,89 @@ where
         }
         Subst { map: composed }
     }
+
+    /// `self = factor.compose(self)` without rebuilding the map: the result,
+    /// entry for entry, is the one `compose` returns. Only the images that
+    /// mention `factor`'s domain are rewritten, in place; an entry that
+    /// becomes trivial is dropped, and each binding of `factor` is added
+    /// unless `self` already bound its variable.
+    pub fn compose_into(&mut self, factor: &Self) {
+        if factor.is_empty() {
+            // `compose` maps every image through the empty substitution,
+            // which keeps it, and adds nothing.
+            return;
+        }
+        self.compose_bindings(factor, factor.map.iter());
+    }
+
+    /// `self = from_list([(v, image)]).compose(self)` without rebuilding the
+    /// map: the result, entry for entry, is the one `compose` returns.
+    /// `self`'s images are rewritten in place, an entry that becomes trivial
+    /// is dropped, and `v ↦ image` is added unless `v` was already bound.
+    pub fn compose_binding(&mut self, v: V, image: VTerm<C, V>) {
+        let Some(binding) = SingleBinding::new(&v, &image) else {
+            // `from_list` drops the trivial binding, and composing with the
+            // empty substitution keeps every entry of `self`.
+            return;
+        };
+        self.compose_bindings(&binding, std::iter::once((&v, &image)));
+    }
+
+    /// The shared body of [`compose_into`](Self::compose_into) and
+    /// [`compose_binding`](Self::compose_binding): `factor` is a nonempty
+    /// substitution whose non-trivial entries are `bindings`. Membership is
+    /// decided against `self`'s domain before any entry is dropped, as
+    /// `compose` decides it against its untouched right operand.
+    fn compose_bindings<'a, S>(
+        &mut self,
+        factor: &S,
+        bindings: impl Iterator<Item = (&'a V, &'a VTerm<C, V>)>,
+    ) where
+        S: crate::apply::LeafSubst<Const = C, Var = V>,
+        C: 'a,
+        V: 'a,
+    {
+        let unbound: Vec<(&V, &VTerm<C, V>)> = bindings
+            .filter(|(v, _)| !self.map.contains_key(v))
+            .collect();
+        self.map.retain(|k, t| {
+            if let Some(changed) = t.apply_changed(factor) {
+                *t = changed;
+            }
+            !equal_to_var(t, k)
+        });
+        for (v, t) in unbound {
+            self.map.insert(v.clone(), t.clone());
+        }
+    }
+}
+
+/// The substitution of one variable by a term that is not that variable,
+/// with the lookups of the one-entry [`Subst`] built from it.
+pub struct SingleBinding<'a, C, V> {
+    var: &'a V,
+    image: &'a VTerm<C, V>,
+}
+
+impl<'a, C, V: PartialEq> SingleBinding<'a, C, V> {
+    /// `None` when `image` is `var` itself, which `Subst::from_list` drops.
+    pub fn new(var: &'a V, image: &'a VTerm<C, V>) -> Option<Self> {
+        (!equal_to_var(image, var)).then_some(SingleBinding { var, image })
+    }
+}
+
+impl<C, V: Ord> crate::apply::LeafSubst for SingleBinding<'_, C, V> {
+    type Const = C;
+    type Var = V;
+
+    fn image_of(&self, v: &V) -> Option<&VTerm<C, V>> {
+        // `Ord`, as the map lookup of `Subst::image_of` compares.
+        (v.cmp(self.var) == std::cmp::Ordering::Equal).then_some(self.image)
+    }
+
+    fn is_empty(&self) -> bool {
+        false
+    }
 }
 
 /// `instance Ord c => HasFrees (LSubst c)` (SubstVFree.hs).
@@ -488,5 +571,97 @@ mod tests {
             None,
             "apply_subst must NOT add new keys"
         );
+    }
+
+    /// `compose_binding` keeps exactly the entries, in the same map, that
+    /// `compose` with the one-entry substitution returns: rewritten images,
+    /// an entry that becomes trivial dropped, the binding added only for an
+    /// unbound variable, and nothing for a trivial binding.
+    #[test]
+    fn compose_binding_is_compose_with_a_one_entry_substitution() {
+        let pair = |a, b| f_app_no_eq(pair_sym(), vec![a, b]);
+        let mult = |xs: Vec<VTerm<C, V>>| f_app_ac(AcSym::Mult, xs);
+        let others: Vec<Subst<C, V>> = vec![
+            Subst::empty(),
+            Subst::from_list(vec![("y", var_term("x"))]),
+            Subst::from_list(vec![
+                ("y", mult(vec![var_term("x"), var_term("z")])),
+                ("w", pair(var_term("x"), const_term(3))),
+                ("u", const_term(4)),
+            ]),
+            Subst::from_list(vec![("x", const_term(5)), ("y", var_term("x"))]),
+            Subst::from_list(vec![("y", var_term("z"))]),
+        ];
+        let images: Vec<VTerm<C, V>> = vec![
+            const_term(1),
+            var_term("x"),
+            var_term("y"),
+            var_term("z"),
+            mult(vec![var_term("z"), var_term("u")]),
+            pair(var_term("y"), mult(vec![var_term("y"), var_term("y")])),
+        ];
+        for other in &others {
+            for v in ["x", "y", "z"] {
+                for image in &images {
+                    let expected = Subst::from_list([(v, image.clone())]).compose(other);
+                    let mut composed = other.clone();
+                    composed.compose_binding(v, image.clone());
+                    assert_eq!(composed, expected, "{v} -> {image:?} after {other:?}");
+                }
+            }
+        }
+    }
+
+    /// `compose_into` keeps exactly the entries `compose` returns, for every
+    /// factor of up to three bindings over a small pool of variables and
+    /// images (chains, cycles, AC images, bindings shadowed by the right
+    /// operand, images that become trivial) composed into every right
+    /// operand built the same way.
+    #[test]
+    fn compose_into_is_compose() {
+        let pair = |a, b| f_app_no_eq(pair_sym(), vec![a, b]);
+        let mult = |xs: Vec<VTerm<C, V>>| f_app_ac(AcSym::Mult, xs);
+        let vars = ["x", "y", "z", "u"];
+        let images: Vec<VTerm<C, V>> = vec![
+            const_term(1),
+            var_term("x"),
+            var_term("y"),
+            var_term("z"),
+            var_term("w"),
+            mult(vec![var_term("z"), var_term("u")]),
+            pair(var_term("y"), mult(vec![var_term("y"), var_term("x")])),
+        ];
+        // Every substitution with at most `n` bindings over distinct
+        // variables in `vars` order.
+        let substs = |n: usize| -> Vec<Subst<C, V>> {
+            let mut out: Vec<Vec<(V, VTerm<C, V>)>> = vec![Vec::new()];
+            for v in vars {
+                let mut next = out.clone();
+                for s in &out {
+                    if s.len() < n {
+                        for image in &images {
+                            let mut s = s.clone();
+                            s.push((v, image.clone()));
+                            next.push(s);
+                        }
+                    }
+                }
+                out = next;
+            }
+            out.into_iter().map(Subst::from_list).collect()
+        };
+        let factors = substs(3);
+        let others = substs(2);
+        let mut checked = 0usize;
+        for factor in &factors {
+            for other in &others {
+                let expected = factor.compose(other);
+                let mut composed = other.clone();
+                composed.compose_into(factor);
+                assert_eq!(composed, expected, "{factor:?} after {other:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 100_000, "{checked}");
     }
 }

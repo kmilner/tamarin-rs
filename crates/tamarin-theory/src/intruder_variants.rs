@@ -12,6 +12,7 @@
 //! the committed file, so proving is unaffected.
 
 use tamarin_parser as p;
+use tamarin_term::algebra_backend::{algebra_build, pinned_algebra_revision, AlgebraBuild};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::maude_sig::MaudeSig;
 
@@ -204,6 +205,488 @@ pub(crate) fn ast_rule_to_intr_rule_ac(
     let new_vars = crate::fact::new_variables(&prems, &concs);
 
     Ok(Rule::new(info, prems, concs, acts).with_new_vars(new_vars))
+}
+
+// =============================================================================
+// The precomputed rules on proved-only
+// =============================================================================
+
+/// One of the two files of precomputed intruder rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntruderVariantsFile {
+    Dh,
+    Bp,
+}
+
+impl IntruderVariantsFile {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Dh => DH_INTRUDER_VARIANTS_FILE,
+            Self::Bp => BP_INTRUDER_VARIANTS_FILE,
+        }
+    }
+
+    /// The text of the file the binary embeds.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Dh => DH_INTRUDER_VARIANTS_SPTHY,
+            Self::Bp => BP_INTRUDER_VARIANTS_SPTHY,
+        }
+    }
+
+    /// The signature the file was generated on (HS `Main.Mode.Intruder`).
+    fn signature(self) -> MaudeSig {
+        match self {
+            Self::Dh => tamarin_term::maude_sig::dh_maude_sig(),
+            Self::Bp => tamarin_term::maude_sig::bp_maude_sig(),
+        }
+    }
+
+    /// The SHA-256 digest of the text that the build's certificate is for
+    /// ([`CERTIFIED_DH_SHA256`], [`CERTIFIED_BP_SHA256`]).
+    pub fn certified_digest(self) -> [u8; 32] {
+        match self {
+            Self::Dh => CERTIFIED_DH_SHA256,
+            Self::Bp => CERTIFIED_BP_SHA256,
+        }
+    }
+
+    /// The SHA-256 digest of the embedded text, computed by the compiler.
+    pub fn embedded_digest(self) -> [u8; 32] {
+        match self {
+            Self::Dh => EMBEDDED_DH_SHA256,
+            Self::Bp => EMBEDDED_BP_SHA256,
+        }
+    }
+
+    /// The embedded text is the text the build's certificate is for: a
+    /// constant of the compilation.
+    pub fn embedded_text_is_certified(self) -> bool {
+        match self {
+            Self::Dh => EMBEDDED_DH_IS_CERTIFIED,
+            Self::Bp => EMBEDDED_BP_IS_CERTIFIED,
+        }
+    }
+
+    /// The rules of the embedded text read with the file's own signature,
+    /// once per process: the rules the certification test certifies.
+    pub fn fixed_reading(self) -> &'static [IntrRuleAC] {
+        static DH: std::sync::OnceLock<Vec<IntrRuleAC>> = std::sync::OnceLock::new();
+        static BP: std::sync::OnceLock<Vec<IntrRuleAC>> = std::sync::OnceLock::new();
+        match self {
+            Self::Dh => DH.get_or_init(|| mk_dh_intruder_variants(&self.signature())),
+            Self::Bp => BP.get_or_init(|| mk_bp_intruder_variants(&self.signature())),
+        }
+    }
+}
+
+#[path = "intruder_variants_sha256.rs"]
+mod sha256;
+
+/// The SHA-256 digest of `data/intruder_variants_dh.spthy` that the build's
+/// certificate is for: the test
+/// `the_precomputed_intruder_rules_are_certified_by_the_proved_variants`
+/// (`crates/tamarin-prover/tests/native_backend.rs`) runs
+/// [`certify_intruder_variant_rules`] on the embedded text read with the
+/// file's own signature, and checks that the text has this digest. Change it
+/// only together with the file, once that test passes on the new text
+/// (`sha256sum` prints it). The certificate is that test's run with the
+/// revision of tamarin-algebra the manifest pins, so a run takes it only
+/// with that revision linked ([`intruder_rules_route_with`]); a change of
+/// the pin is certified by the test passing on the new revision.
+pub const CERTIFIED_DH_SHA256: [u8; 32] =
+    sha256::from_hex("8537fb35eef8383f180deee373c7f33c9b872039ab3bdfeeffe3dd155bbfbec5");
+
+/// The same for `data/intruder_variants_bp.spthy`.
+pub const CERTIFIED_BP_SHA256: [u8; 32] =
+    sha256::from_hex("e6dfe9641a29956e7309893181aa8bc2f64cb68b43133a73af98075e6b49ba97");
+
+const EMBEDDED_DH_SHA256: [u8; 32] = sha256::sha256(DH_INTRUDER_VARIANTS_SPTHY.as_bytes());
+const EMBEDDED_BP_SHA256: [u8; 32] = sha256::sha256(BP_INTRUDER_VARIANTS_SPTHY.as_bytes());
+const EMBEDDED_DH_IS_CERTIFIED: bool = sha256::same(&EMBEDDED_DH_SHA256, &CERTIFIED_DH_SHA256);
+const EMBEDDED_BP_IS_CERTIFIED: bool = sha256::same(&EMBEDDED_BP_SHA256, &CERTIFIED_BP_SHA256);
+
+/// The digest of `text`, in lowercase hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+    sha256::to_hex(&sha256::sha256(text.as_bytes()))
+}
+
+/// What [`certify_intruder_variant_rules`] compared.
+#[derive(Debug, Clone)]
+pub struct IntruderVariantsCertificate {
+    /// The rules built from the proved variants
+    /// ([`crate::intruder_rules::intruder_rule_candidates`]).
+    pub candidates: usize,
+    /// Of those, the ones that are a rule of the file up to renaming, that a
+    /// rule of the file makes redundant, and the double-premise rules HS
+    /// `minimizeIntruderRules` drops.
+    pub equal: usize,
+    pub subsumed: usize,
+    pub double_premise: usize,
+    /// The algebra answers of the proved-only session that built the rules.
+    pub provenance: tamarin_term::algebra_provenance::ProvenanceSnapshot,
+    /// The families of variants the contract export of Maude's listings
+    /// gave that session, without the certificate checker.
+    pub proved_listings: u64,
+}
+
+/// Check the precomputed rules `rules` of `file` against the rules built from
+/// the proved variants, in a proved-only session of its own on the file's
+/// signature: the variants of the generator's destructor rules (four
+/// queries: `exp` and `inv` for Diffie-Hellman, `pmult` and `em` for
+/// bilinear pairing) and the normal forms come from that session, which
+/// answers through the proved exports alone, with their default settings
+/// whatever the environment selects for the theory's own session.
+///
+/// Every rule of the file must be one of the built rules up to renaming,
+/// and every built rule must be a rule of the file up to renaming, be made
+/// redundant by one (`equalSubsetRuleUpToRenaming`'s sense), or be a
+/// double-premise rule. The comparison of rules is trusted Rust over the
+/// proved matcher's answers; so is the construction of the rules from the
+/// variants, as in the `variants` subcommand. Every answer of the session
+/// must have come from a proved export with no premise (`Origin::Proved`):
+/// an answer that rests on the convergence premise, or that Rust composed
+/// from proved kernels, fails the check. A refusal is an error that names
+/// the rule, or the answers that were not proved.
+pub fn certify_intruder_variant_rules(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> Result<IntruderVariantsCertificate, tamarin_term::algebra_session::AlgebraError> {
+    certify(file, rules).map_err(CertifyFailure::into_error)
+}
+
+/// Why [`certify_intruder_variant_rules`] did not accept a file.
+enum CertifyFailure {
+    /// The rules were compared and are not the ones built from the proved
+    /// variants, or the answers they were compared with were not all
+    /// proved. The same rules get the same verdict again.
+    Refused(tamarin_term::algebra_session::AlgebraError),
+    /// The session did not answer: a backend error, a bound that ran out,
+    /// or a cancellation. Nothing was decided about the rules.
+    Unanswered(tamarin_term::algebra_session::AlgebraError),
+}
+
+impl CertifyFailure {
+    fn into_error(self) -> tamarin_term::algebra_session::AlgebraError {
+        match self {
+            Self::Refused(error) | Self::Unanswered(error) => error,
+        }
+    }
+}
+
+impl From<tamarin_term::algebra_session::AlgebraError> for CertifyFailure {
+    fn from(error: tamarin_term::algebra_session::AlgebraError) -> Self {
+        Self::Unanswered(error)
+    }
+}
+
+fn certify(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> Result<IntruderVariantsCertificate, CertifyFailure> {
+    use crate::intruder_rules::{
+        intruder_rule_candidates, intruder_rule_subsumes, is_double_premise_intruder_rule,
+        same_intruder_rule_up_to_renaming,
+    };
+    use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
+    let algebra = AlgebraSession::start_for_tamarin_theory(
+        "",
+        file.signature(),
+        tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly,
+        Default::default(),
+    )?
+    .with_default_settings();
+    let candidates = intruder_rule_candidates(file == IntruderVariantsFile::Bp, &algebra)?;
+    let refuse = |what: String| {
+        CertifyFailure::Refused(AlgebraError::Other(format!(
+            "the precomputed intruder rules in {} are not certified by the proved variants: {what}; \
+             proved-only does not use them",
+            file.path()
+        )))
+    };
+    let pretty = |rule: &IntrRuleAC| {
+        crate::pretty_formula::pretty_intruder_variants(std::slice::from_ref(rule))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // Renaming keeps a rule's erased facts, so only rules with equal ones
+    // are compared.
+    let (candidate_facts, rule_facts) = (erased_facts(&candidates), erased_facts(rules));
+    let mut matched = vec![false; candidates.len()];
+    for (index, rule) in rules.iter().enumerate() {
+        let mut found = false;
+        for (c, candidate) in candidates.iter().enumerate() {
+            if candidate.info == rule.info
+                && candidate_facts[c] == rule_facts[index]
+                && same_intruder_rule_up_to_renaming(&algebra, candidate, rule)?
+            {
+                matched[c] = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(refuse(format!(
+                "its rule {} (`{}`) is not built from the proved variants",
+                index + 1,
+                pretty(rule)
+            )));
+        }
+    }
+    let (mut equal, mut subsumed, mut double_premise) = (0, 0, 0);
+    'candidates: for (c, candidate) in candidates.iter().enumerate() {
+        if matched[c] {
+            equal += 1;
+            continue;
+        }
+        for (r, rule) in rules.iter().enumerate() {
+            if candidate.info == rule.info
+                && candidate_facts[c] == rule_facts[r]
+                && same_intruder_rule_up_to_renaming(&algebra, candidate, rule)?
+            {
+                equal += 1;
+                continue 'candidates;
+            }
+        }
+        for (r, rule) in rules.iter().enumerate() {
+            let conclusions = rule.premises.len()..rule.premises.len() + rule.conclusions.len();
+            let candidate_conclusions =
+                candidate.premises.len()..candidate.premises.len() + candidate.conclusions.len();
+            if rule_facts[r].get(conclusions) == candidate_facts[c].get(candidate_conclusions)
+                && intruder_rule_subsumes(&algebra, rule, candidate)?
+            {
+                subsumed += 1;
+                continue 'candidates;
+            }
+        }
+        if is_double_premise_intruder_rule(candidate) {
+            double_premise += 1;
+            continue;
+        }
+        return Err(refuse(format!(
+            "it lacks the rule `{}` built from the proved variants",
+            pretty(candidate)
+        )));
+    }
+    algebra.check_backend_status()?;
+    let provenance = algebra.provenance();
+    let unproved = answers_not_proved(&provenance);
+    if !unproved.is_empty() {
+        return Err(refuse(format!(
+            "the session that built the rules answered {} without a proved export alone",
+            unproved.join(", ")
+        )));
+    }
+    Ok(IntruderVariantsCertificate {
+        candidates: candidates.len(),
+        equal,
+        subsumed,
+        double_premise,
+        provenance,
+        proved_listings: algebra.variant_route_count(
+            tamarin_term::algebra_provenance::VariantRoute::ProvedMaudeListing,
+        ),
+    })
+}
+
+/// The commands of `provenance` some of whose answers, fresh or from a memo,
+/// did not come from a proved export alone, each with their number; empty
+/// where every answer is `Origin::Proved`.
+pub fn answers_not_proved(
+    provenance: &tamarin_term::algebra_provenance::ProvenanceSnapshot,
+) -> Vec<String> {
+    use tamarin_term::algebra_provenance::{Command, Origin};
+    [
+        (Command::Unify, "unify"),
+        (Command::Match, "match"),
+        (Command::Reduce, "reduce"),
+        (Command::Variants, "variants"),
+    ]
+    .into_iter()
+    .filter_map(|(command, name)| {
+        let proved =
+            provenance.fresh(command, Origin::Proved) + provenance.cached(command, Origin::Proved);
+        let others = provenance.total(command) - proved;
+        (others != 0).then(|| format!("{others} {name} requests"))
+    })
+    .collect()
+}
+
+/// Each rule's premises, conclusions and actions, in this order, with every
+/// variable replaced by one of its sort: equal for two rules that are equal
+/// up to renaming.
+fn erased_facts(
+    rules: &[IntrRuleAC],
+) -> Vec<Vec<(crate::fact::FactTag, Vec<tamarin_term::lterm::LNTerm>)>> {
+    use tamarin_term::lterm::{frees, LVar};
+    use tamarin_term::subst::{apply_vterm, Subst};
+    rules
+        .iter()
+        .map(|rule| {
+            rule.premises
+                .iter()
+                .chain(&rule.conclusions)
+                .chain(&rule.actions)
+                .map(|fact| {
+                    let terms = fact
+                        .terms()
+                        .iter()
+                        .map(|term| {
+                            let erase: Subst<_, _> =
+                                Subst::from_list(frees(term).into_iter().map(|v| {
+                                    (v, tamarin_term::vterm::var_term(LVar::new("_", v.sort, 0)))
+                                }));
+                            apply_vterm(&erase, term.clone())
+                        })
+                        .collect();
+                    (fact.tag, terms)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The verdicts of [`certify_intruder_variant_rules`] in this process, by
+/// file and by the rules read from it (the parse depends on the theory's
+/// signature, so a theory whose signature reads the file differently gets a
+/// verdict of its own). Only an acceptance and a refusal are kept: the
+/// session answers through the proved exports with their default settings,
+/// whose bounds are functions of the request, so the same rules get the same
+/// verdict again, in batch and in interactive mode alike. A check the
+/// session did not answer (cancelled, interrupted, out of a bound, or a
+/// backend error) leaves no verdict and is asked again.
+type Verdicts = Vec<(IntruderVariantsFile, Vec<IntrRuleAC>, Result<(), String>)>;
+static CERTIFIED: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Vec::new());
+
+/// How proved-only came to use a reading of a precomputed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntruderRulesRoute {
+    /// The linked Lean library is the pinned revision, the embedded text is
+    /// the one the build's certificate is for, and the theory's signature
+    /// reads it as the file's own signature does: the rules are the ones the
+    /// certification test certified, with the library it ran on.
+    BuildCertificate,
+    /// [`certify_intruder_variant_rules`] ran in this process.
+    RunTime,
+}
+
+/// The route proved-only takes for the reading `rules` of `file` with the
+/// Lean library this binary links ([`intruder_rules_route_with`]).
+pub fn intruder_rules_route(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+) -> IntruderRulesRoute {
+    intruder_rules_route_with(file, rules, algebra_build())
+}
+
+/// The route proved-only takes for the reading `rules` of `file` with the
+/// Lean library `library` linked: the build's certificate where `library`
+/// is exactly the revision the manifest pins ([`AlgebraBuild::is_pinned`]:
+/// not `-dirty`, without a `+toolchain:` or `+lake:` suffix), the embedded
+/// text is the certified one, and `rules` is the reading of it with the
+/// file's own signature; else certification at run time.
+///
+/// The certification test runs on the pinned revision, so the certificate
+/// says what that revision's proved export gives. Another build of the
+/// library may give other variants, and its run certifies the file again.
+pub fn intruder_rules_route_with(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+    library: Option<AlgebraBuild>,
+) -> IntruderRulesRoute {
+    if is_pinned_library(library)
+        && file.embedded_text_is_certified()
+        && rules == file.fixed_reading()
+    {
+        IntruderRulesRoute::BuildCertificate
+    } else {
+        IntruderRulesRoute::RunTime
+    }
+}
+
+/// `library` is exactly the revision of tamarin-algebra the manifest pins.
+fn is_pinned_library(library: Option<AlgebraBuild>) -> bool {
+    library.is_some_and(|library| library.is_pinned(pinned_algebra_revision()))
+}
+
+/// The precomputed rules `rules` of `file` may be used on `backend`: always
+/// on Maude and native, which read them as upstream Tamarin does, and on
+/// proved-only once they are certified. Where the linked Lean library is the
+/// pinned revision, the embedded text is the one the build's certificate is
+/// for and the theory's signature reads it as the file's own signature does,
+/// the rules are the ones the certification test certified, and are used
+/// without a check
+/// ([`IntruderRulesRoute::BuildCertificate`]); any other reading is checked
+/// by [`certify_intruder_variant_rules`]. Either runs once per process for
+/// each file and reading of it.
+pub(crate) fn require_certified(
+    file: IntruderVariantsFile,
+    rules: &[IntrRuleAC],
+    backend: tamarin_term::algebra_backend::AlgebraBackend,
+) -> Result<(), tamarin_term::algebra_session::AlgebraError> {
+    use tamarin_term::algebra_session::AlgebraError;
+    if backend.may_supply_variants_in_rust() {
+        return Ok(());
+    }
+    // Held through the check: concurrent theory loads wait for the one
+    // verdict instead of repeating it.
+    let mut verdicts = CERTIFIED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, verdict)) = verdicts
+        .iter()
+        .find(|(seen, read, _)| *seen == file && read.as_slice() == rules)
+    {
+        return verdict.clone().map_err(AlgebraError::Other);
+    }
+    let started = std::time::Instant::now();
+    let trace = tamarin_utils::env_gate!("TAM_DBG_VARIANTS") || tamarin_utils::algebra_stats();
+    let library = algebra_build();
+    if intruder_rules_route_with(file, rules, library) == IntruderRulesRoute::BuildCertificate {
+        if trace {
+            eprintln!(
+                "[INTRUDER_RULES] {}: taken on the build's certificate (embedded text sha256 {}, \
+                 read as its own signature reads it, tamarin-algebra the pinned revision; \
+                 checked in {} us)",
+                file.path(),
+                sha256::to_hex(&file.embedded_digest()),
+                started.elapsed().as_micros()
+            );
+        }
+        verdicts.push((file, rules.to_vec(), Ok(())));
+        return Ok(());
+    }
+    if trace {
+        let why = if !is_pinned_library(library) {
+            "the linked tamarin-algebra is not the pinned revision"
+        } else if !file.embedded_text_is_certified() {
+            "the embedded text is not the one the build's certificate is for"
+        } else {
+            "the theory's signature reads the file differently"
+        };
+        eprintln!(
+            "[INTRUDER_RULES] {}: certified at run time ({why})",
+            file.path()
+        );
+    }
+    let verdict = match certify(file, rules) {
+        Err(CertifyFailure::Unanswered(error)) => return Err(error),
+        Ok(certificate) => {
+            if tamarin_utils::env_gate!("TAM_DBG_VARIANTS") {
+                eprintln!(
+                    "[variants] {} certified in {} ms: {} rules, {certificate:?}",
+                    file.path(),
+                    started.elapsed().as_millis(),
+                    rules.len()
+                );
+            }
+            Ok(())
+        }
+        Err(CertifyFailure::Refused(error)) => Err(error.to_string()),
+    };
+    verdicts.push((file, rules.to_vec(), verdict.clone()));
+    verdict.map_err(AlgebraError::Other)
 }
 
 // =============================================================================

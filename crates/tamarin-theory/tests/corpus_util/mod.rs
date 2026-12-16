@@ -23,9 +23,11 @@ pub fn corpus_files(label: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
     Some((root, files))
 }
 
-/// A pool whose workers have the same 64 MiB stacks as the web renderer.
+/// A pool whose workers have the same 64 MiB stacks as the web renderer,
+/// at most `tamarin_test_support::MAX_CORPUS_WORKERS` of them.
 pub fn deep_pool() -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
+        .num_threads(tamarin_test_support::corpus_workers())
         .stack_size(64 * 1024 * 1024)
         .build()
         .expect("rayon pool")

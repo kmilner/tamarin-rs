@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tamarin_term::maude_proc::{MaudeHandle, MaudePool, SharedMaudeCaches};
+use tamarin_term::algebra_session::{AlgebraSession, MaudePool, SessionCaches};
 use tamarin_theory::close_rule::NdcCheckedCache;
 use tamarin_theory::closed_theory::{ClosedTheory, PreparedTheory};
 use tamarin_theory::constraint::solver::context::{CutStrategy, IntrRuleCache};
@@ -31,7 +31,7 @@ use tamarin_theory::tools::EvaluationStyle;
 use tamarin_theory::wellformedness::WfReport;
 
 /// HS `TheoryLoadOptions` (TheoryLoader.hs). Field order follows HS's record;
-/// the last two fields are Rust-only.
+/// the last three fields are Rust-only.
 #[derive(Debug, Clone)]
 pub struct TheoryLoadOptions {
     /// HS `proveMode`.
@@ -74,10 +74,16 @@ pub struct TheoryLoadOptions {
     pub maude_processes: usize,
     /// `--quiet`: drop Rust-side diagnostics that have no HS counterpart.
     pub quiet: bool,
+    /// `--algebra-backend`: which algebra backend every session of the
+    /// theory runs on.
+    pub algebra_backend: tamarin_term::algebra_backend::AlgebraBackend,
 }
 
 impl TheoryLoadOptions {
-    /// HS `defaultTheoryLoadOptions` with the given Maude binary.
+    /// HS `defaultTheoryLoadOptions` with the given Maude binary, on the
+    /// Maude backend. The CLI replaces these options with its own
+    /// (`--algebra-backend`, native by default in a build with
+    /// lean-unification).
     pub fn new(maude_path: String) -> Self {
         Self {
             prove_mode: false,
@@ -99,6 +105,7 @@ impl TheoryLoadOptions {
             maude_path,
             maude_processes: 1,
             quiet: false,
+            algebra_backend: tamarin_term::algebra_backend::AlgebraBackend::Maude,
         }
     }
 
@@ -209,17 +216,182 @@ pub fn parse_only_document(
 pub struct ClosedTheoryLoad {
     pub theory: ClosedTheory,
     pub wf_report: WfReport,
-    pub maude: MaudeHandle,
+    pub algebra: AlgebraSession,
     pub maude_pool: Option<Arc<MaudePool>>,
     pub ndc_cache: IntrRuleCache,
     pub cut: CutStrategy,
     pe_trace: String,
+    /// Prints the convergence note once more when the load is dropped, if
+    /// proving brought the session to rest on an uncertified table.
+    _notes: BackendNotes,
 }
 
 impl ClosedTheoryLoad {
     /// Emit the trace when the front end first consumes the closed theory.
     pub fn print_partial_evaluation_trace(&self) {
         eprint!("{}", self.pe_trace);
+    }
+}
+
+/// The once-per-theory notes on stderr of a native or proved-only session.
+/// They are Rust-side diagnostics with no oracle counterpart, so `--quiet`
+/// drops them, and nothing reaches stdout.
+struct BackendNotes {
+    theory_name: String,
+    algebra: AlgebraSession,
+    quiet: bool,
+    convergence_noted: std::sync::atomic::AtomicBool,
+    refutation_noted: std::sync::atomic::AtomicBool,
+}
+
+impl BackendNotes {
+    fn new(opts: &TheoryLoadOptions, theory_name: &str, algebra: &AlgebraSession) -> Self {
+        Self {
+            theory_name: theory_name.to_owned(),
+            algebra: algebra.clone(),
+            quiet: opts.quiet,
+            convergence_noted: std::sync::atomic::AtomicBool::new(false),
+            refutation_noted: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Tell the user, once per theory, that a proved-only run rests on the
+    /// premise that the theory's equations are convergent: the Lean
+    /// certifier did not accept the session's rewrite table (see
+    /// `AlgebraSession::convergence_assumed`). The three built-in tables are
+    /// certified, so only theories with user equations can print it, and
+    /// Maude never does: it has no certifier, and makes the assumption for
+    /// every theory. Called after each stage of the check, so the line
+    /// appears as soon as the table has been built and before any lemma is
+    /// attempted, and once more when the load is dropped.
+    ///
+    /// When the Lean refuter proved the table not convergent (see
+    /// `AlgebraSession::convergence_refuted`), one warning line follows the
+    /// note: the premise is false, for every backend.
+    fn convergence(&self) {
+        use std::sync::atomic::Ordering;
+        if self.quiet {
+            return;
+        }
+        if !self.convergence_noted.load(Ordering::Relaxed)
+            && self.algebra.convergence_assumed()
+            && !self.convergence_noted.swap(true, Ordering::Relaxed)
+        {
+            theory_marker(
+                &self.theory_name,
+                &format!(
+                    "note: {}",
+                    tamarin_term::algebra_backend::ASSUMED_CONVERGENT_NOTICE
+                ),
+            );
+        }
+        if !self.refutation_noted.load(Ordering::Relaxed)
+            && self.algebra.convergence_refuted()
+            && !self.refutation_noted.swap(true, Ordering::Relaxed)
+        {
+            theory_marker(
+                &self.theory_name,
+                &format!(
+                    "warning: {}",
+                    tamarin_term::algebra_backend::REFUTED_CONVERGENCE_WARNING
+                ),
+            );
+        }
+    }
+
+    /// Tell the user, once per theory, that a proved-only run uses the
+    /// theory's own `variants` blocks of rules and declared `rule (modulo
+    /// AC)` intruder rules as written (`theory::author_variants_notice`).
+    /// Maude and native use them as given too, as upstream Tamarin does, and
+    /// do not print it.
+    fn author_variants(&self, theory: &Theory) {
+        if self.quiet
+            || self.algebra.backend() != tamarin_term::algebra_backend::AlgebraBackend::ProvedOnly
+        {
+            return;
+        }
+        if let Some(note) = tamarin_theory::theory::author_variants_notice(theory) {
+            theory_marker(&self.theory_name, &format!("note: {note}"));
+        }
+    }
+}
+
+/// The catch-all for [`BackendNotes::convergence`]: a theory that left the
+/// pipeline early, on an error or otherwise, still gets its line if the
+/// session came to rest on an uncertified table.
+impl Drop for BackendNotes {
+    fn drop(&mut self) {
+        self.convergence();
+    }
+}
+
+/// A backend failure latched by a caller without an error channel
+/// (`AlgebraSession::record_failure`) stops the load: nothing built on its
+/// placeholder is published.
+fn backend_status(algebra: &AlgebraSession) -> Result<(), LoadError> {
+    algebra
+        .check_backend_status()
+        .map_err(|e| LoadError::Other(e.to_string()))
+}
+
+/// Print on stderr, before `error` stops the run, the Subterm Convergence
+/// and AC Coherence warnings of the theory when `error` says that native's
+/// or proved-only's variant computation did not finish or failed: its
+/// message points at them, and the wellformedness report that holds them is
+/// printed only with the theory. The warnings are `report`'s own entries
+/// once it exists (`Some`). Before that (the rule variants failed) they are
+/// computed here from `signature`: the subterm convergence check reads the
+/// signature, and the AC coherence check asks a new session of the backend
+/// on `maude_sig`, which matches and reduces without variants; it is left
+/// out if that session fails too. Nothing reaches stdout, and the error
+/// passes through unchanged.
+pub fn print_equation_warnings(
+    opts: &TheoryLoadOptions,
+    signature: &tamarin_term::maude_sig::MaudeSig,
+    maude_sig: &tamarin_term::maude_sig::MaudeSig,
+    report: Option<&WfReport>,
+    error: &str,
+) {
+    use tamarin_theory::wellformedness::equations;
+    if opts.algebra_backend.uses_maude()
+        || !tamarin_term::algebra_session::is_variant_failure(error)
+    {
+        return;
+    }
+    let warnings: Vec<_> = match report {
+        Some(report) => report
+            .iter()
+            .filter(|e| {
+                [
+                    equations::SUBTERM_CONVERGENCE_TOPIC,
+                    equations::AC_COHERENCE_TOPIC,
+                ]
+                .contains(&e.topic.as_str())
+            })
+            .cloned()
+            .collect(),
+        None => {
+            let mut warnings = equations::subterm_convergence_report(signature);
+            if let Ok(algebra) = AlgebraSession::start_for_tamarin_theory(
+                &opts.maude_path,
+                maude_sig.clone(),
+                opts.algebra_backend,
+                Arc::new(SessionCaches::default()),
+            ) {
+                let coherence = equations::ac_coherence_report(&algebra);
+                if algebra.check_backend_status().is_ok() {
+                    warnings.extend(coherence);
+                }
+            }
+            warnings
+        }
+    };
+    if !warnings.is_empty() {
+        let mut rep = tamarin_theory::pretty_theory::render_wf_error_report(&warnings);
+        while rep.ends_with('\n') {
+            rep.pop();
+        }
+        eprintln!("\nWARNING: the following wellformedness checks failed!\n\n{rep}\n");
     }
 }
 
@@ -329,29 +501,49 @@ impl TranslatedTheory {
         })
     }
 
-    fn maude(
+    /// The theory's session, on the selected backend, under Tamarin's
+    /// contract for the equations (a protocol theory): on Maude the plain
+    /// session; on proved-only it lets a table the certifier did not accept
+    /// answer under the author's convergence premise instead of failing.
+    fn algebra(
         &self,
         opts: &TheoryLoadOptions,
-        caches: &Arc<SharedMaudeCaches>,
-    ) -> Result<MaudeHandle, LoadError> {
-        MaudeHandle::start_with_caches(&opts.maude_path, self.maude_sig.clone(), Arc::clone(caches))
-            .map_err(|_| {
+        caches: &Arc<SessionCaches>,
+    ) -> Result<AlgebraSession, LoadError> {
+        AlgebraSession::start_for_tamarin_theory(
+            &opts.maude_path,
+            self.maude_sig.clone(),
+            opts.algebra_backend,
+            Arc::clone(caches),
+        )
+        .map_err(|e| {
+            let refused = matches!(
+                &e,
+                tamarin_term::algebra_session::AlgebraError::Other(reason)
+                    if reason == tamarin_term::algebra_session::NAMED_EQUATIONS_ON_MAUDE
+            );
+            if opts.algebra_backend.uses_maude() && !refused {
                 LoadError::Other(format!("failed to start maude at {:?}", opts.maude_path))
-            })
+            } else {
+                LoadError::Other(e.to_string())
+            }
+        })
     }
 
     fn maude_pool(
         &self,
         opts: &TheoryLoadOptions,
-        caches: Arc<SharedMaudeCaches>,
+        caches: Arc<SessionCaches>,
     ) -> Option<Arc<MaudePool>> {
-        // Parallel sites lease pool members instead of serialising on `maude`.
-        if opts.maude_processes >= 2 {
-            match MaudePool::new(
+        // Parallel sites lease pool members instead of serialising on `algebra`.
+        // A native or proved-only session has no process to serialise on.
+        if opts.maude_processes >= 2 && opts.algebra_backend.uses_maude() {
+            match MaudePool::new_with_backend(
                 &opts.maude_path,
                 self.maude_sig.clone(),
                 opts.maude_processes,
                 caches,
+                opts.algebra_backend,
             ) {
                 Ok(pool) => Some(Arc::new(pool)),
                 Err(e) => {
@@ -375,23 +567,25 @@ fn check_derivations(
     theory: &Theory,
     report: &mut WfReport,
     opts: &TheoryLoadOptions,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     pool: Option<&Arc<MaudePool>>,
+    notes: &BackendNotes,
 ) -> Result<NdcCheckedCache, LoadError> {
     let checked = tamarin_theory::close_rule::check_close_intr_rule(
-        maude,
+        algebra,
         Some(&theory.name),
         theory.options.deduction_chain_check,
         &theory.intruder_rules,
         opts.parameters,
     )?;
+    notes.convergence();
     // `checkVariableDeducibility`, skipped entirely when disabled.
     let timeout = opts.derivation_checks;
     if timeout.is_enabled() {
         theory_marker(&theory.name, "Derivation checks started");
         report.extend(tamarin_theory::deriv_check::check_message_derivation(
             theory,
-            maude,
+            algebra,
             pool,
             timeout,
             Some(checked.cache.clone()),
@@ -399,6 +593,7 @@ fn check_derivations(
         )?);
         theory_marker(&theory.name, "Derivation checks ended");
     }
+    notes.convergence();
 
     Ok(checked)
 }
@@ -411,19 +606,44 @@ pub fn translate_and_check_theory(
     module: TranslateModule,
 ) -> Result<(Theory, WfReport), LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, Some(module))?;
-    let caches = Arc::new(SharedMaudeCaches::default());
-    let maude = open.maude(opts, &caches)?;
+    let caches = Arc::new(SessionCaches::default());
+    let algebra = open.algebra(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
-    open.report.extend(
-        tamarin_theory::tools::rule_variants::prepare_theory_rules(
-            &mut open.theory,
-            &maude,
-            pool.as_deref(),
-            false,
-        )
-        .map_err(LoadError::variants)?,
-    );
-    check_derivations(&open.theory, &mut open.report, opts, &maude, pool.as_ref())?;
+    let notes = BackendNotes::new(opts, &open.theory.name, &algebra);
+    // A variant computation that did not finish stops the run here, before
+    // the report that explains it is printed.
+    let warned = |error: LoadError, theory: &Theory, report: Option<&WfReport>| {
+        print_equation_warnings(
+            opts,
+            &theory.signature,
+            &open.maude_sig,
+            report,
+            &error.to_string(),
+        );
+        error
+    };
+    let variants_report = tamarin_theory::tools::rule_variants::prepare_theory_rules(
+        &mut open.theory,
+        &algebra,
+        pool.as_deref(),
+        false,
+    )
+    .map_err(LoadError::variants)
+    .and_then(|report| backend_status(&algebra).map(|()| report))
+    .map_err(|e| warned(e, &open.theory, None))?;
+    open.report.extend(variants_report);
+    notes.author_variants(&open.theory);
+    notes.convergence();
+    check_derivations(
+        &open.theory,
+        &mut open.report,
+        opts,
+        &algebra,
+        pool.as_ref(),
+        &notes,
+    )
+    .and_then(|_| backend_status(&algebra))
+    .map_err(|e| warned(e, &open.theory, Some(&open.report)))?;
     if opts.quit_on_warning && !open.report.is_empty() {
         return Err(LoadError::Warning(open.report));
     }
@@ -439,25 +659,44 @@ pub fn close_theory(
     in_file: &str,
 ) -> Result<ClosedTheoryLoad, LoadError> {
     let mut open = TranslatedTheory::translate(opts, parsed, in_file, None)?;
-    let caches = Arc::new(SharedMaudeCaches::default());
-    let maude = open.maude(opts, &caches)?;
+    let caches = Arc::new(SessionCaches::default());
+    let algebra = open.algebra(opts, &caches)?;
     let pool = open.maude_pool(opts, caches);
-    let (prepared, report) = PreparedTheory::prepare(open.theory, &maude, pool.as_deref())
-        .map_err(LoadError::variants)?;
+    let notes = BackendNotes::new(opts, &open.theory.name, &algebra);
+    // A variant computation that did not finish stops the run here or in
+    // the close, before the report that explains it is printed.
+    let signature = open.theory.signature.clone();
+    let maude_sig = open.maude_sig.clone();
+    let warned = |error: LoadError, report: Option<&WfReport>| {
+        print_equation_warnings(opts, &signature, &maude_sig, report, &error.to_string());
+        error
+    };
+    let (prepared, report) = PreparedTheory::prepare(open.theory, &algebra, pool.as_deref())
+        .map_err(LoadError::variants)
+        .and_then(|prepared| backend_status(&algebra).map(|()| prepared))
+        .map_err(|e| warned(e, None))?;
     open.report.extend(report);
+    notes.author_variants(prepared.theory());
+    notes.convergence();
     let checked = check_derivations(
         prepared.theory(),
         &mut open.report,
         opts,
-        &maude,
+        &algebra,
         pool.as_ref(),
-    )?;
+        &notes,
+    )
+    .and_then(|checked| backend_status(&algebra).map(|()| checked))
+    .map_err(|e| warned(e, Some(&open.report)))?;
     theory_marker(&prepared.theory().name, "Theory closed");
     if opts.quit_on_warning && !open.report.is_empty() {
         return Err(LoadError::Warning(open.report));
     }
 
-    let mut theory = prepared.close(&maude).map_err(LoadError::variants)?;
+    let mut theory = prepared
+        .close(&algebra)
+        .map_err(LoadError::variants)
+        .map_err(|e| warned(e, Some(&open.report)))?;
     for f in checked.ndc_funs {
         theory.join_ndc_in_sig(f, tamarin_term::function_symbols::NdcState::IsNdc);
     }
@@ -465,7 +704,7 @@ pub fn close_theory(
     let auto_sources = |theory: &mut ClosedTheory| -> Result<(), LoadError> {
         if open.auto_sources {
             theory.apply_auto_sources(
-                maude.clone(),
+                algebra.clone(),
                 pool.clone(),
                 Some(&checked.cache),
                 opts.parameters,
@@ -477,20 +716,22 @@ pub fn close_theory(
     let mut pe_trace = String::new();
     if let Some(style) = opts.partial_evaluation {
         pe_trace = theory
-            .apply_partial_evaluation(&maude, pool.as_deref(), style)
+            .apply_partial_evaluation(&algebra, pool.as_deref(), style)
             .map_err(|e| {
                 LoadError::Other(format!("partial evaluation of {in_file} failed: {e}"))
             })?;
         auto_sources(&mut theory)?;
     }
+    backend_status(&algebra).map_err(|e| warned(e, Some(&open.report)))?;
     Ok(ClosedTheoryLoad {
         theory,
         wf_report: open.report,
-        maude,
+        algebra,
         maude_pool: pool,
         ndc_cache: checked.cache,
         cut: open.cut,
         pe_trace,
+        _notes: notes,
     })
 }
 

@@ -199,10 +199,10 @@ fn construction_rules_emit_one_rule_per_public_constructor() {
 /// this file, so this function panics instead.
 fn maude_handle_for(
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> Option<tamarin_term::maude_proc::MaudeHandle> {
+) -> Option<tamarin_term::algebra_session::AlgebraSession> {
     let path = require_maude_path()?;
     Some(
-        tamarin_term::maude_proc::MaudeHandle::start(&path, sig).unwrap_or_else(|e| {
+        tamarin_term::algebra_session::AlgebraSession::start(&path, sig).unwrap_or_else(|e| {
             panic!(
                 "maude at {path} failed to start: {e:?} — every maude-backed \
                  pin here would otherwise skip silently"
@@ -211,7 +211,7 @@ fn maude_handle_for(
     )
 }
 
-fn maude_handle() -> Option<tamarin_term::maude_proc::MaudeHandle> {
+fn maude_handle() -> Option<tamarin_term::algebra_session::AlgebraSession> {
     maude_handle_for(tamarin_term::maude_sig::pair_maude_sig())
 }
 
@@ -406,4 +406,43 @@ fn destruction_rules_table() {
             assert_eq!(concs, [crate::fact::FactTag::Kd], "{case}");
         }
     }
+}
+
+/// A dead backend has no variants to report.  The generators used to answer
+/// with the base rule alone (`variants` failing), un-normalised terms
+/// (`reduce` failing) or "not a duplicate" (`unify` failing) — each a
+/// well-formed but wrong rule set.  They now return the error.
+#[test]
+fn intruder_rule_generation_propagates_backend_failure() {
+    let Some(maude) = maude_handle_for(tamarin_term::maude_sig::dh_maude_sig()) else {
+        return;
+    };
+    // With the subprocess gone every query fails; none is cached yet.
+    maude.kill_subprocess();
+    assert!(dh_intruder_rules(&maude).is_err());
+
+    let info = IntrRuleACInfo::ConstrRule {
+        name: b"_shape".to_vec(),
+        fun: FunSym::NoEq(tamarin_term::function_symbols::pair_sym()),
+    };
+    let x = var_term(LVar::new("x", LSort::Msg, 0));
+    let y = var_term(LVar::new("y", LSort::Msg, 0));
+    let mult = |a: LNTerm, b: LNTerm| {
+        tamarin_term::term::f_app_ac(tamarin_term::function_symbols::AcSym::Mult, vec![a, b])
+    };
+    let r1 = Rule::new(
+        info.clone(),
+        vec![ku_fact(mult(x.clone(), y.clone()))],
+        vec![ku_fact(x.clone())],
+        vec![],
+    );
+    let r2 = Rule::new(
+        info,
+        vec![ku_fact(mult(y.clone(), x.clone()))],
+        vec![ku_fact(y)],
+        vec![],
+    );
+    // An AC-headed pair needs the backend, so the comparison cannot answer.
+    assert!(crate::rule::equal_rule_up_to_renaming_ignoring_names(&maude, &r1, &r2).is_err());
+    assert!(minimize_intruder_rules(&maude, vec![r1, r2]).is_err());
 }

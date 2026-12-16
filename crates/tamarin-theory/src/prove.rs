@@ -12,7 +12,7 @@ use crate::constraint::system::SourceKind;
 use crate::guarded::{formula_to_guarded, Guarded};
 use crate::theory::OpenProtoRule;
 use std::sync::Arc;
-use tamarin_term::maude_proc::MaudeHandle;
+use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_utils::cancellation;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,11 @@ pub enum ProveError {
     Guarded(String),
     InvalidHeuristic(String),
     Ranking(RankingError),
+    /// A failure of the Maude backend, or of a request to it.
     Maude(String),
+    /// A failure of an in-process algebra backend (native or proved-only),
+    /// whose message names the backend.
+    InProcess(String),
     UnsupportedInput(String),
 }
 
@@ -36,8 +40,19 @@ impl From<crate::tools::equation_store::AddEqsError> for ProveError {
     fn from(error: crate::tools::equation_store::AddEqsError) -> Self {
         match error {
             crate::tools::equation_store::AddEqsError::Maude(message) => Self::Maude(message),
+            crate::tools::equation_store::AddEqsError::InProcess(message) => {
+                Self::InProcess(message)
+            }
             crate::tools::equation_store::AddEqsError::Cancelled => Self::Cancelled,
         }
+    }
+}
+
+/// A cancelled algebra query is a cancelled proof, never a backend failure.
+/// Call sites that name their context use [`ProveError::maude`].
+impl From<tamarin_term::algebra_session::AlgebraError> for ProveError {
+    fn from(error: tamarin_term::algebra_session::AlgebraError) -> Self {
+        Self::maude("", error)
     }
 }
 
@@ -51,6 +66,9 @@ impl From<crate::tools::rule_variants::VariantsError> for ProveError {
     fn from(error: crate::tools::rule_variants::VariantsError) -> Self {
         match error {
             crate::tools::rule_variants::VariantsError::Maude(message) => Self::Maude(message),
+            crate::tools::rule_variants::VariantsError::InProcess(message) => {
+                Self::InProcess(message)
+            }
             crate::tools::rule_variants::VariantsError::Cancelled => Self::Cancelled,
             other => Self::UnsupportedInput(other.to_string()),
         }
@@ -81,13 +99,19 @@ fn guarded_or_error(f: &crate::formula::LNFormula) -> Result<Guarded, ProveError
 }
 
 impl ProveError {
-    /// A failed Maude call made for `context`. A cancelled call stays a
-    /// cancellation instead of becoming a Maude error.
-    pub(crate) fn maude(context: &str, error: tamarin_term::maude_proc::MaudeError) -> Self {
+    /// A failed algebra call made for `context`. A cancelled call stays a
+    /// cancellation instead of becoming a backend error, and a failure of an
+    /// in-process backend is not reported as a Maude error.
+    pub(crate) fn maude(context: &str, error: tamarin_term::algebra_session::AlgebraError) -> Self {
+        let message = if context.is_empty() {
+            error.to_string()
+        } else {
+            format!("{context}: {error}")
+        };
         match error {
-            tamarin_term::maude_proc::MaudeError::Cancelled => ProveError::Cancelled,
-            error if context.is_empty() => ProveError::Maude(error.to_string()),
-            error => ProveError::Maude(format!("{context}: {error}")),
+            tamarin_term::algebra_session::AlgebraError::Cancelled => ProveError::Cancelled,
+            error if error.in_process() => ProveError::InProcess(message),
+            _ => ProveError::Maude(message),
         }
     }
 }
@@ -101,6 +125,7 @@ impl std::fmt::Display for ProveError {
             ProveError::InvalidHeuristic(m) => f.write_str(m),
             ProveError::Ranking(m) => write!(f, "goal ranking: {m}"),
             ProveError::Maude(m) => write!(f, "Maude error: {m}"),
+            ProveError::InProcess(m) => f.write_str(m),
             ProveError::UnsupportedInput(m) => write!(f, "{m}"),
         }
     }
@@ -115,6 +140,7 @@ impl std::error::Error for ProveError {
             | ProveError::Guarded(_)
             | ProveError::InvalidHeuristic(_)
             | ProveError::Maude(_)
+            | ProveError::InProcess(_)
             | ProveError::UnsupportedInput(_) => None,
         }
     }
@@ -557,7 +583,7 @@ struct PreparedLemma {
 
 /// Frontend policy for one shared prover session.
 pub struct ProverSessionOptions {
-    pub maude_pool: Option<std::sync::Arc<tamarin_term::maude_proc::MaudePool>>,
+    pub maude_pool: Option<std::sync::Arc<tamarin_term::algebra_session::MaudePool>>,
     pub cli_heuristic: CliHeuristic,
     pub cut: crate::constraint::solver::context::CutStrategy,
     pub ndc_cache: Option<IntrRuleCache>,
@@ -600,8 +626,8 @@ impl crate::constraint::solver::context::SourceProvider for SessionSourceProvide
         self.kind == SourceKind::RefinedSources && self.session.source_assumptions.is_err()
     }
 
-    fn materialize(&self, maude: &MaudeHandle) -> Result<SharedSources, ProveError> {
-        self.session.sources(self.kind, maude)
+    fn materialize(&self, algebra: &AlgebraSession) -> Result<SharedSources, ProveError> {
+        self.session.sources(self.kind, algebra)
     }
 }
 
@@ -845,12 +871,12 @@ impl ProverSession {
             && rayon::current_num_threads() > 1
             && let Some(kind) = lemmas.iter().filter_map(|job| job.source_kind).max()
         {
-            self.sources(kind, &self.template_ctx.maude)?;
+            self.sources(kind, &self.template_ctx.algebra)?;
         }
 
         let pool = self.template_ctx.maude_pool.clone();
-        let primary = self.template_ctx.maude.clone();
-        let prove = move |job: LemmaJob, maude: &MaudeHandle| {
+        let primary = self.template_ctx.algebra.clone();
+        let prove = move |job: LemmaJob, algebra: &AlgebraSession| {
             let crate::theory::TheoryItem::Lemma(lemma) = &self.theory.items[job.item_index] else {
                 unreachable!("batch jobs refer to lemma items")
             };
@@ -860,7 +886,7 @@ impl ProverSession {
                 (lemma, &self.prepared_lemmas[job.lemma_index]),
                 job.bound.unwrap_or(usize::MAX),
                 job.bound.is_some(),
-                maude,
+                algebra,
             )?;
             Ok::<_, ProveError>(render(lemma, proof))
         };
@@ -918,7 +944,7 @@ impl ProverSession {
     /// Constructing the context does not force its sources.
     pub fn context_for_lemma(&self, lemma_name: &str) -> Result<ProofContext, ProveError> {
         let (lemma, prepared) = self.lemma_and_prepared(lemma_name)?;
-        Ok(self.setup_per_lemma_ctx(lemma, prepared, &self.template_ctx.maude))
+        Ok(self.setup_per_lemma_ctx(lemma, prepared, &self.template_ctx.algebra))
     }
 
     /// Build a disposable source context for interactive views. Materialise
@@ -979,7 +1005,7 @@ impl ProverSession {
         let session = self.source_session();
         let count_kind = |kind| {
             session
-                .sources(kind, &self.template_ctx.maude)
+                .sources(kind, &self.template_ctx.algebra)
                 .map(|s| count(&s))
         };
         SourceStats {
@@ -995,7 +1021,7 @@ impl ProverSession {
     /// intruder rules.
     pub fn build(
         theory: &crate::closed_theory::ClosedTheory,
-        maude: tamarin_term::maude_proc::MaudeHandle,
+        algebra: tamarin_term::algebra_session::AlgebraSession,
         options: ProverSessionOptions,
     ) -> Result<Self, ProveError> {
         let theory = theory.clone();
@@ -1039,7 +1065,7 @@ impl ProverSession {
         }
         let rules: Vec<OpenProtoRule> = theory.rules().cloned().collect();
         let template_ctx = ProofContext::try_with_options(
-            maude.clone(),
+            algebra.clone(),
             rules,
             crate::constraint::solver::context::ProofContextOptions {
                 maude_pool,
@@ -1070,10 +1096,10 @@ impl ProverSession {
         &self,
         lemma: &crate::theory::Lemma,
         prepared: &PreparedLemma,
-        maude: &MaudeHandle,
+        algebra: &AlgebraSession,
     ) -> ProofContext {
         let source_kind = lemma.source_kind();
-        let mut ctx = self.context_for_process(maude);
+        let mut ctx = self.context_for_process(algebra);
         ctx.use_induction = induction_hint(lemma);
         ctx.is_exists_trace = matches!(
             lemma.trace_quantifier,
@@ -1090,9 +1116,9 @@ impl ProverSession {
         ctx
     }
 
-    fn context_for_process(&self, maude: &MaudeHandle) -> ProofContext {
+    fn context_for_process(&self, algebra: &AlgebraSession) -> ProofContext {
         let mut ctx = (*self.template_ctx).clone();
-        ctx.maude = maude.clone();
+        ctx.algebra = algebra.clone();
         ctx
     }
 
@@ -1111,27 +1137,54 @@ impl ProverSession {
         session
     }
 
-    fn sources(&self, kind: SourceKind, maude: &MaudeHandle) -> Result<SharedSources, ProveError> {
+    fn sources(
+        &self,
+        kind: SourceKind,
+        algebra: &AlgebraSession,
+    ) -> Result<SharedSources, ProveError> {
         self.source_cache.slot(kind).get_or_build(|| {
-            let maude = maude.clone();
+            let algebra = algebra.clone();
             let session = self.clone();
             move || {
-                let mut ctx = session.context_for_process(&maude);
-                if kind == SourceKind::RawSources {
-                    return ctx.build_raw_sources();
-                }
-                let assumptions = session.source_assumptions.as_ref().clone()?;
-                let raw = session.sources(SourceKind::RawSources, &ctx.maude)?;
-                ctx.use_materialized_sources(raw);
-                crate::constraint::solver::sources::refine_with_source_asms(
-                    ctx.full_sources.to_vec(),
-                    &assumptions,
-                    &ctx,
-                )
-                .map(Arc::new)
+                let mut ctx = session.context_for_process(&algebra);
+                let built = if kind == SourceKind::RawSources {
+                    ctx.build_raw_sources()?
+                } else {
+                    let assumptions = session.source_assumptions.as_ref().clone()?;
+                    let raw = session.sources(SourceKind::RawSources, &ctx.algebra)?;
+                    ctx.use_materialized_sources(raw);
+                    Arc::new(crate::constraint::solver::sources::refine_with_source_asms(
+                        ctx.full_sources.to_vec(),
+                        &assumptions,
+                        &ctx,
+                    )?)
+                };
+                // Every proof of the session reads this set. One built past
+                // a failed algebra query is not stored.
+                algebra.check_backend_status()?;
+                Ok(built)
             }
         })
     }
+}
+
+/// Release a proof tree only while the algebra backend is intact.
+///
+/// Some solver passes have no error channel and continue past a failed
+/// algebra query with a placeholder; the backend records that failure
+/// (`AlgebraSession::record_failure`). Every proving entry point passes its
+/// result through here, so each frontend reports the failure instead of a
+/// tree built on the placeholder. The record belongs to the work that ran
+/// into the failure: a parallel job of the search holds its own until its
+/// result is used, and from then on the session does, which withholds
+/// every tree.
+fn publish_proof(
+    ctx: &ProofContext,
+    result: Result<ProofNode, ProveError>,
+) -> Result<ProofNode, ProveError> {
+    let root = result?;
+    ctx.algebra.check_backend_status()?;
+    Ok(root)
 }
 
 /// Prove a lemma using the session's prepared formula, earlier reusable
@@ -1146,7 +1199,7 @@ pub fn prove_lemma_in_session(
         session.lemma_and_prepared(lemma_name)?,
         proof_bound,
         true,
-        &session.template_ctx.maude,
+        &session.template_ctx.algebra,
     )
 }
 
@@ -1169,7 +1222,7 @@ pub fn check_and_extend_lemma_in_session(
         session.lemma_and_prepared(lemma_name)?,
         proof_bound,
         false,
-        &session.template_ctx.maude,
+        &session.template_ctx.algebra,
     )
 }
 
@@ -1187,7 +1240,9 @@ pub fn prove_system_in_session_with_options(
     {
         set_quit_on_empty(rankings);
     }
-    run_proof_search_at_depth(&ctx, sys, options.proof_bound, options.ranking_depth_offset)
+    let result =
+        run_proof_search_at_depth(&ctx, sys, options.proof_bound, options.ranking_depth_offset);
+    publish_proof(&ctx, result)
 }
 
 fn prove_lemma_in_session_mode(
@@ -1195,19 +1250,21 @@ fn prove_lemma_in_session_mode(
     lemma: (&crate::theory::Lemma, &PreparedLemma),
     proof_bound: usize,
     auto_prove: bool,
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
 ) -> Result<ProofNode, ProveError> {
-    let (ctx, sys) = lemma_context_and_system(session, lemma, maude)?;
+    let (ctx, sys) = lemma_context_and_system(session, lemma, algebra)?;
     let (lemma, _) = lemma;
 
     // Replay the stored skeleton before proving open leaves.
     if let Some(tree) = &lemma.proof {
         if auto_prove {
-            return crate::replay::replace_sorry_prove(&ctx, sys, tree, proof_bound);
+            let result = crate::replay::replace_sorry_prove(&ctx, sys, tree, proof_bound);
+            return publish_proof(&ctx, result);
         } else {
             // Non-target lemma: HS close-time check-and-extend
             // replay, no auto-proving of open leaves.
-            return crate::replay::check_and_extend(&ctx, sys, tree, proof_bound);
+            let result = crate::replay::check_and_extend(&ctx, sys, tree, proof_bound);
+            return publish_proof(&ctx, result);
         }
     }
     if !auto_prove {
@@ -1219,7 +1276,8 @@ fn prove_lemma_in_session_mode(
         // the start system, so it renders as plain `by sorry`).
         return Ok(crate::replay::sorry_node(None, sys, []));
     }
-    run_proof_search_at_depth(&ctx, sys, proof_bound, 0)
+    let result = run_proof_search_at_depth(&ctx, sys, proof_bound, 0);
+    publish_proof(&ctx, result)
 }
 
 /// Replay an interactive proof skeleton against a freshly constructed lemma
@@ -1234,15 +1292,16 @@ pub fn check_and_extend_proof_in_session(
     let (ctx, sys) = lemma_context_and_system(
         session,
         session.lemma_and_prepared(lemma_name)?,
-        &session.template_ctx.maude,
+        &session.template_ctx.algebra,
     )?;
-    crate::replay::check_and_extend(&ctx, sys, proof, proof_bound)
+    let result = crate::replay::check_and_extend(&ctx, sys, proof, proof_bound);
+    publish_proof(&ctx, result)
 }
 
 fn lemma_context_and_system(
     session: &ProverSession,
     (lemma, prepared): (&crate::theory::Lemma, &PreparedLemma),
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
 ) -> Result<(ProofContext, crate::constraint::system::System), ProveError> {
     let theory = &session.theory;
     let g = prepared.guarded.clone()?;
@@ -1261,7 +1320,7 @@ fn lemma_context_and_system(
     // A non-target lemma without a stored proof needs only its initial system.
     // Replay and proof search force sources when a proof method reads them,
     // so a run that proves nothing (`--prove=<no match>`) never builds them.
-    let ctx = session.setup_per_lemma_ctx(lemma, prepared, maude);
+    let ctx = session.setup_per_lemma_ctx(lemma, prepared, algebra);
     Ok((ctx, sys))
 }
 
@@ -1276,7 +1335,7 @@ fn lemma_context_and_system(
 pub fn prove_lemma(
     theory: std::sync::Arc<crate::theory::Theory>,
     lemma_name: &str,
-    maude: tamarin_term::maude_proc::MaudeHandle,
+    algebra: tamarin_term::algebra_session::AlgebraSession,
     proof_bound: usize,
 ) -> Result<ProofNode, ProveError> {
     let lemma = theory
@@ -1286,9 +1345,12 @@ pub fn prove_lemma(
     // prover session.
     guarded_or_error(&lemma.formula)?;
 
-    let (theory, _report) =
-        crate::closed_theory::close_theory(std::sync::Arc::unwrap_or_clone(theory), &maude, None)?;
-    let session = ProverSession::build(&theory, maude, ProverSessionOptions::default())?;
+    let (theory, _report) = crate::closed_theory::close_theory(
+        std::sync::Arc::unwrap_or_clone(theory),
+        &algebra,
+        None,
+    )?;
+    let session = ProverSession::build(&theory, algebra, ProverSessionOptions::default())?;
     prove_lemma_in_session(&session, lemma_name, proof_bound)
 }
 

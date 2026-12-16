@@ -14,8 +14,10 @@ From the repository root, on GNU/Linux:
 cargo build --release -p tamarin-prover
 ```
 
-You also need Maude, Graphviz and the system tools listed in
-[TESTING.md](../TESTING.md#prerequisites). The oracle must be built from the
+You also need Maude, Graphviz, elan (the default build compiles the Lean
+algebra library; the corpus tests run the binary on
+`--algebra-backend=native`, or on the backend `RS_ALGEBRA_BACKEND` names)
+and the system tools listed in [TESTING.md](../TESTING.md#prerequisites). The oracle must be built from the
 current submodule and patch list. Both binaries are required even with warm
 caches. Do not rebuild them or edit producer inputs during an active run.
 
@@ -113,6 +115,32 @@ cap-aware, so increasing `FILE_TIMEOUT` permits another attempt.
 `websweep_ledger.tsv` records accepted web differences separately from the
 corpus selection. See [the cache contracts](REFERENCE.md#the-hs-reference-caches)
 for exact identities and publication rules.
+
+## Algebra-backend checks — proved-only against Maude
+
+These compare the two algebra backends of one binary built with the
+feature `lean-unification` (on by default); neither uses the Haskell oracle. Usage, the
+status vocabulary and the CI wiring are in
+[`../TESTING.md`](../TESTING.md#algebra-backends).
+
+- **`backend_gate.py`** — proves a theory list on `--algebra-backend=maude`
+  and `=proved-only`, each prover process under a memory cap (a systemd
+  scope when available, `RLIMIT_AS` otherwise) and a timeout, and fails on a
+  verdict that differs from Maude's, on a theory Maude finishes and
+  proved-only does not, and on a theory that takes Maude over 1 s and
+  proved-only over twice as long (minimum of `--runs` runs). `--smoke` is the
+  CI list, `--full` the whole corpus, `--list` anything else; thresholds,
+  caps and parallelism are parameters. Binary: `--bin`, `$RS_PATH`,
+  `target/ci/tamarin-rs`, then `target/release/tamarin-rs`. Maude: `--maude`,
+  `$MAUDE_PATH`, then `PATH`. Ends in `DONE_BACKEND_GATE verdict=OK|FAIL`.
+- **`test_backend_gate.py`** — the gate's own regression tests, against a
+  stand-in prover; needs neither Maude nor the Lean library.
+- **`interactive_backend_check.sh`** — starts `tamarin-rs interactive` once
+  per backend on a free localhost port, replays one session with `curl`
+  (theory page, open a lemma, one manual step, autoprove, the finished
+  proof) on a Diffie-Hellman and an XOR theory, stops the server by PID and
+  compares the saved responses. Ends in
+  `INTERACTIVE_BACKEND_CHECK verdict=OK|FAIL`.
 
 ## Everything else is supporting coverage or diagnosis
 

@@ -5,9 +5,9 @@
 //! Cheap necessary conditions prune action selections before the exact AC match.
 
 use std::collections::{BTreeMap, BTreeSet};
+use tamarin_term::algebra_session::{AlgebraError, AlgebraSession};
 use tamarin_term::function_symbols::FunSym;
 use tamarin_term::lterm::{frees, rename_avoiding, LNTerm, LSort, LVar};
-use tamarin_term::maude_proc::{MaudeError, MaudeHandle};
 use tamarin_term::rewriting::Equal;
 use tamarin_term::subst::{apply_vterm, Subst};
 use tamarin_term::subst_vfresh::LNSubstVFresh;
@@ -67,7 +67,7 @@ fn force_pairs(env: &mut Renaming, a: &LNTerm, b: &LNTerm) -> Option<()> {
 }
 
 struct Alignment<'a> {
-    maude: &'a MaudeHandle,
+    algebra: &'a AlgebraSession,
     actual_fixed: Vec<LNFact>,
     expected_fixed: Vec<LNFact>,
     expected: Vec<LNFact>,
@@ -166,7 +166,7 @@ impl Alignment<'_> {
         actions: &[(usize, LNFact)],
         expected: &[LNFact],
         selected: &mut Vec<LNFact>,
-    ) -> Result<Option<Vec<LNFact>>, MaudeError> {
+    ) -> Result<Option<Vec<LNFact>>, AlgebraError> {
         let Some((env, bounds)) = self.bounds(env, actions, expected) else {
             return Ok(None);
         };
@@ -190,7 +190,7 @@ impl Alignment<'_> {
         expected: &[LNFact],
         bounds: &[(usize, usize)],
         selected: &mut Vec<LNFact>,
-    ) -> Result<Option<Vec<LNFact>>, MaudeError> {
+    ) -> Result<Option<Vec<LNFact>>, AlgebraError> {
         let Some(e) = expected.first() else {
             let actual: Vec<_> = self
                 .actual_fixed
@@ -206,7 +206,7 @@ impl Alignment<'_> {
                 .collect::<Vec<_>>();
             let actual_vars = frees(&actual);
             let expected_vars = frees(&self.expected);
-            let matches = self.maude.unify(&equations)?.into_iter().any(|bindings| {
+            let matches = self.algebra.unify(&equations)?.into_iter().any(|bindings| {
                 let subst = LNSubstVFresh::from_list(bindings);
                 subst.restrict(&actual_vars).is_renaming()
                     && subst.restrict(&expected_vars).is_renaming()
@@ -269,10 +269,10 @@ impl Alignment<'_> {
 }
 
 pub(super) fn align_rule(
-    maude: &MaudeHandle,
+    algebra: &AlgebraSession,
     member: &ProtoRuleE,
     computed: &ProtoRuleE,
-) -> Result<Option<Vec<LNFact>>, MaudeError> {
+) -> Result<Option<Vec<LNFact>>, AlgebraError> {
     if member.info.name != computed.info.name
         || member.premises.len() != computed.premises.len()
         || member.conclusions.len() != computed.conclusions.len()
@@ -315,7 +315,7 @@ pub(super) fn align_rule(
         .map(|f| (f.clone(), frees(f).into_iter().collect()))
         .collect();
     let alignment = Alignment {
-        maude,
+        algebra,
         actual_fixed,
         expected_fixed: fixed.to_vec(),
         fact_counts: variables

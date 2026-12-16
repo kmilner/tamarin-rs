@@ -610,26 +610,73 @@ pub fn is_true_false(reducible: &FastSet<FunSym>, small: &LNTerm, big: &LNTerm) 
     }
 }
 
-/// Collector companion to [`elem_not_below_reducible`], specialised for the
+/// Membership in a set of reducible symbols that answers most queries for
+/// symbols outside the set without hashing them. A free symbol is looked up
+/// only when a free symbol of the set has the same [`Self::name_bit`], any
+/// other symbol only when the set holds a symbol that is not free. Equal
+/// free symbols have equal names, so a symbol skipped is not in the set:
+/// [`Self::contains`] answers what the set's `contains` does.
+pub struct ReducibleSyms<'a> {
+    set: &'a FastSet<FunSym>,
+    /// The union of the name bits of the set's free symbols.
+    free_name_bits: u64,
+    /// Whether the set holds a symbol that is not free.
+    other: bool,
+}
+
+impl<'a> ReducibleSyms<'a> {
+    pub fn new(set: &'a FastSet<FunSym>) -> Self {
+        let mut free_name_bits = 0;
+        let mut other = false;
+        for sym in set {
+            match sym {
+                FunSym::NoEq(sym) => free_name_bits |= Self::name_bit(sym.name),
+                _ => other = true,
+            }
+        }
+        ReducibleSyms {
+            set,
+            free_name_bits,
+            other,
+        }
+    }
+
+    /// One bit chosen by the length and first byte of a name.
+    fn name_bit(name: &[u8]) -> u64 {
+        let first = usize::from(name.first().copied().unwrap_or(0));
+        1 << ((name.len() + 31 * first) % 64)
+    }
+
+    #[inline]
+    pub fn contains(&self, sym: &FunSym) -> bool {
+        let candidate = match sym {
+            FunSym::NoEq(free) => self.free_name_bits & Self::name_bit(free.name) != 0,
+            _ => self.other,
+        };
+        candidate && self.set.contains(sym)
+    }
+}
+
+/// Visitor companion to [`elem_not_below_reducible`], specialised for the
 /// case where `inner` is a **Fresh-sort variable leaf**.
 ///
 /// For a `Var` `inner`, `elem_not_below_reducible`'s `inner == outer` base case
 /// can only fire at a `Var` leaf (a var is a `Lit`, never an `App`), so the
 /// predicate reduces to "`inner` occurs in `outer` on a root-to-leaf path never
 /// crossing a reducible-headed `App`" — a property of `outer` and the var
-/// alone, INDEPENDENT of which fresh var is queried.  This walk collects, in a
-/// single pass over `t`, EVERY Fresh-sort variable `v` for which
-/// `elem_not_below_reducible(reducible, Lit(Var(v)), t)` holds.  Callers that
+/// alone, INDEPENDENT of which fresh var is queried.  This walk calls `visit`,
+/// in a single pass over `t`, on every occurrence of a Fresh-sort variable `v`
+/// for which `elem_not_below_reducible(reducible, Lit(Var(v)), t)` holds (a
+/// variable occurring more than once is visited more than once).  Callers that
 /// would otherwise probe `t` once per candidate fresh var (see
-/// `enforce_fresh_ordering_pass`) precompute this set once and replace the walk
-/// with a hash-membership test.  The three arms mirror
-/// `elem_not_below_reducible` exactly: cross a reducible head ⇒ stop; other
-/// `App` ⇒ recurse args; a Fresh `Var` leaf ⇒ collect it; anything else ⇒
-/// contributes nothing.
-pub fn collect_fresh_vars_not_below_reducible(
-    reducible: &FastSet<FunSym>,
+/// `enforce_fresh_ordering_pass`) index the visited variables once instead.
+/// The three arms mirror `elem_not_below_reducible` exactly: cross a reducible
+/// head ⇒ stop; other `App` ⇒ recurse args; a Fresh `Var` leaf ⇒ visit it;
+/// anything else ⇒ contributes nothing.
+pub fn for_each_fresh_var_not_below_reducible(
+    reducible: &ReducibleSyms<'_>,
     t: &LNTerm,
-    out: &mut FastSet<tamarin_term::lterm::LVar>,
+    visit: &mut impl FnMut(tamarin_term::lterm::LVar),
 ) {
     use tamarin_term::lterm::LSort;
     use tamarin_term::vterm::Lit;
@@ -639,12 +686,10 @@ pub fn collect_fresh_vars_not_below_reducible(
                 return;
             }
             for a in args.iter() {
-                collect_fresh_vars_not_below_reducible(reducible, a, out);
+                for_each_fresh_var_not_below_reducible(reducible, a, visit);
             }
         }
-        Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => {
-            out.insert(*v);
-        }
+        Term::Lit(Lit::Var(v)) if v.sort == LSort::Fresh => visit(*v),
         _ => {}
     }
 }
@@ -1756,5 +1801,63 @@ mod tests {
         let propagated = store(true);
         assert_ne!(plain, propagated, "Rust equality includes the marker");
         assert_eq!(plain.cmp_hs(&propagated), std::cmp::Ordering::Equal);
+    }
+
+    /// `ReducibleSyms::contains` answers what the set's `contains` does, for
+    /// every symbol of a universe of free symbols that share lengths, first,
+    /// second and last bytes, arities and flags, and the AC, C and list
+    /// symbols, against random subsets of that universe.
+    #[test]
+    fn reducible_syms_answer_what_the_set_answers() {
+        use tamarin_term::function_symbols::{AcSym, CSym, Constructability, NoEqSym, Privacy};
+        let mut universe: Vec<FunSym> = Vec::new();
+        for name in [
+            "", "a", "b", "fst", "snd", "sdec", "senc", "adec", "aenc", "pair", "pk", "h",
+            "verify", "sign", "true", "dec_x", "decx_", "xdec",
+        ] {
+            for arity in 0..3 {
+                for privacy in [Privacy::Public, Privacy::Private] {
+                    for c in [Constructability::Constructor, Constructability::Destructor] {
+                        universe.push(FunSym::NoEq(NoEqSym::new(name, arity, privacy, c)));
+                    }
+                }
+            }
+        }
+        universe.extend([
+            FunSym::Ac(AcSym::Union),
+            FunSym::Ac(AcSym::Mult),
+            FunSym::Ac(AcSym::Xor),
+            FunSym::Ac(AcSym::NatPlus),
+            FunSym::C(CSym::EMap),
+            FunSym::List,
+        ]);
+        let mut state: u64 = 0x853c_49e6_748f_ea9b;
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut skipped = 0;
+        for round in 0..400 {
+            // Sets of a few symbols, as reducible sets are.
+            let size = 1 + next(if round % 2 == 0 { 4 } else { 12 });
+            let set: FastSet<FunSym> = (0..size)
+                .map(|_| universe[next(universe.len() as u64) as usize])
+                .collect();
+            let fast = ReducibleSyms::new(&set);
+            for sym in &universe {
+                assert_eq!(fast.contains(sym), set.contains(sym), "{sym:?} in {set:?}");
+                let candidate = match sym {
+                    FunSym::NoEq(free) => {
+                        fast.free_name_bits & ReducibleSyms::name_bit(free.name) != 0
+                    }
+                    _ => fast.other,
+                };
+                skipped += usize::from(!candidate);
+            }
+        }
+        // The filter does answer most absent symbols on its own.
+        assert!(skipped * 2 > 400 * universe.len(), "{skipped}");
     }
 }

@@ -4,8 +4,96 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 jobs:
+  # The feature lean-unification is on by default. This job names it
+  # explicitly anyway, so that each step says what it needs. Configurations:
+  # lean-spec, checks (Clippy), test and rs-parity build the default
+  # (Lean) configuration; checks (Clippy, MSRV) and test-maude-only build the
+  # Maude-only one (--no-default-features).
+  lean-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Read the solver revision selected by Cargo
+        run: |
+          manifest=$(cargo metadata --locked --format-version 1 --features tamarin-term/lean-unification | jq -er '.packages[] | select(.name == "tamarin-algebra-sys") | .manifest_path')
+          cp -R "$(dirname "$manifest")/lean" .ci-algebra
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: .ci-algebra
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+          leanchecker: "false"
+      - name: Verify the pinned solver's exported contracts
+        working-directory: .ci-algebra
+        run: |
+          lake build TamarinAlgebra.Contract
+          lake env leanchecker TamarinAlgebra.Contract
+      - name: Proved-only operations without a Maude binary
+        run: cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_backend --test proved_only_match_components -- --test-threads=1
+        env:
+          TAM_ALLOW_NO_MAUDE: "1"
+      - name: Measure the public native backend against Lean-generated algebra queries
+        run: cargo test --profile ci -p tamarin-term --features lean-unification --test spec_coverage -- --nocapture
+      - name: Install Maude oracle
+        run: |
+          curl -sSL -o /tmp/maude.zip https://github.com/maude-lang/Maude/releases/download/Maude3.5.1/Maude-3.5.1-linux-x86_64.zip
+          sudo mkdir -p /opt/maude
+          sudo unzip -q /tmp/maude.zip -d /opt/maude
+          sudo chmod +x /opt/maude/maude
+      - name: Compare explicit proved-only sessions with a separate Maude oracle
+        run: |
+          cargo test --profile ci -p tamarin-term --features lean-unification --lib native_oracle_
+          cargo test --profile ci -p tamarin-term --features lean-unification --test proved_only_backend --test proved_only_match_components -- --test-threads=1
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      - name: Native Lean bridge and differential tests
+        run: cargo test --profile ci -p tamarin-term --features lean-unification --lib -- --test-threads=1
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Protocol proof with native Lean dispatch
+        run: |
+          cargo test --profile ci -p tamarin-theory --features tamarin-term/lean-unification --lib natural_source_match_picks_the_same_binding_map_across_backends
+          cargo test --profile ci -p tamarin-theory --features tamarin-term/lean-unification --lib restriction_guard_nested_ac_keeps_rigid_system_variables_and_time
+          cargo test --profile ci -p tamarin-prover --features lean-unification --lib --test lean_unification --test native_backend
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      - name: Interactive mode on the native backend
+        run: cargo test --profile ci -p tamarin-server --features tamarin-term/lean-unification --test routes_proved_only_backend
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      # The native backend's answers are proved; that it answers at all and
+      # how fast is not. The gate proves the smoke list on both backends of
+      # the binary the step above built, each prover process under a memory
+      # cap and a timeout, and fails on a verdict that differs from Maude's,
+      # on a theory only Maude finishes, and on one that takes proved-only
+      # more than twice Maude's time. scripts/backend_gate/pending.tsv holds
+      # the expected failures; see TESTING.md, "Backend gate".
+      - name: Backend gate self-test
+        run: python3 scripts/test_backend_gate.py
+      - name: Backend gate (proved-only against Maude, smoke list)
+        run: |
+          cargo build --profile ci -p tamarin-prover --features lean-unification --bin tamarin-rs
+          python3 scripts/backend_gate.py --smoke --bin target/ci/tamarin-rs
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      - name: Keep the backend gate's records of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-gate
+          path: scripts/results/backend_gate
+          if-no-files-found: ignore
+
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -17,8 +105,30 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - name: Formatting
         run: cargo fmt --all --check
-      - name: Clippy
+      # The default features build the Lean algebra library, whose build
+      # script runs Lake: install elan and the toolchain the pinned solver
+      # names, as the lean-spec job does.
+      - name: Read the solver revision selected by Cargo
+        run: |
+          manifest=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "tamarin-algebra-sys") | .manifest_path')
+          cp -R "$(dirname "$manifest")/lean" .ci-algebra
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: .ci-algebra
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+          leanchecker: "false"
+      # Clippy and the MSRV check compile the Lean code paths; the proofs of
+      # the library they link are checked by the lean-spec and test jobs.
+      - name: Clippy (default features, with the Lean library)
         run: cargo clippy --workspace --all-targets -- -D warnings
+        env:
+          TAMARIN_ALGEBRA_SKIP_PROOFS: "1"
+      - name: Clippy (Maude-only build)
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       # Read the shared workspace MSRV through Cargo metadata.
       - name: Install MSRV toolchain
         run: |
@@ -29,7 +139,11 @@ jobs:
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
           rustup toolchain install "$msrv" --profile minimal --no-self-update
       - name: MSRV check
-        run: cargo +"$MSRV" check --workspace --all-targets
+        run: |
+          cargo +"$MSRV" check --workspace --all-targets
+          cargo +"$MSRV" check --workspace --all-targets --no-default-features
+        env:
+          TAMARIN_ALGEBRA_SKIP_PROOFS: "1"
 
   test:
     runs-on: ubuntu-latest
@@ -43,6 +157,22 @@ jobs:
           submodules: true
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      # The default features build the Lean algebra library, whose build
+      # script runs Lake: install elan and the toolchain the pinned solver
+      # names, as the lean-spec job does.
+      - name: Read the solver revision selected by Cargo
+        run: |
+          manifest=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "tamarin-algebra-sys") | .manifest_path')
+          cp -R "$(dirname "$manifest")/lean" .ci-algebra
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: .ci-algebra
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+          leanchecker: "false"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -63,6 +193,8 @@ jobs:
       # probes, which do not read MAUDE_PATH. Missing Maude fails tests unless
       # TAM_ALLOW_NO_MAUDE=1 explicitly permits skipping them. The ci profile
       # optimizes tests without the release profile's per-binary fat-LTO cost.
+      # The default features: the suite of the Lean build (test-maude-only
+      # runs that of the Maude-only build).
       - run: export PATH="/opt/maude:$PATH" && cargo test --profile ci --workspace
         env:
           MAUDE_PATH: /opt/maude/maude
@@ -113,6 +245,22 @@ jobs:
       - run: ./setup.sh testing-sources
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      # The default features build the Lean algebra library, whose build
+      # script runs Lake: install elan and the toolchain the pinned solver
+      # names, as the lean-spec job does.
+      - name: Read the solver revision selected by Cargo
+        run: |
+          manifest=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "tamarin-algebra-sys") | .manifest_path')
+          cp -R "$(dirname "$manifest")/lean" .ci-algebra
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: .ci-algebra
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+          leanchecker: "false"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -129,6 +277,8 @@ jobs:
           sudo unzip -q /tmp/maude.zip -d /opt/maude
           sudo chmod +x /opt/maude/maude
           echo /opt/maude >> "$GITHUB_PATH"
+      # The default build, as users get it; every script below runs it on
+      # --algebra-backend=native (RS_ALGEBRA_BACKEND, gate_common.sh).
       - run: cargo build --release
       - name: Parity harness regression tests
         run: scripts/test.sh harness
@@ -139,3 +289,38 @@ jobs:
       # Reference updates require a certifying oracle gate result:
       #   scripts/rs_ref_check.sh generate --certified-by <gate-results>
       - run: scripts/rs_ref_check.sh check
+
+  # The suite of the Maude-only build (--no-default-features): no Lean
+  # toolchain, the Lean-backend tests compile to nothing or check that the
+  # backend is refused, and every run that names no backend is on Maude.
+  test-maude-only:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install lld
+        run: command -v ld.lld >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq lld)
+      - name: Install Graphviz
+        run: command -v dot >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq graphviz)
+      - name: Install Maude 3.5.1
+        run: |
+          curl -sSL -o /tmp/maude.zip https://github.com/maude-lang/Maude/releases/download/Maude3.5.1/Maude-3.5.1-linux-x86_64.zip
+          sudo mkdir -p /opt/maude
+          sudo unzip -q /tmp/maude.zip -d /opt/maude
+          sudo chmod +x /opt/maude/maude
+      - run: export PATH="/opt/maude:$PATH" && cargo test --profile ci --workspace --no-default-features
+        env:
+          MAUDE_PATH: /opt/maude/maude
+      - name: Divergence fixtures (Maude-only binary)
+        run: |
+          export PATH="/opt/maude:$PATH"
+          cargo build --profile ci --no-default-features --bin tamarin-rs
+          RS_PATH="$PWD/target/ci/tamarin-rs" RS_ALGEBRA_BACKEND=maude scripts/divergence_fixtures/check.sh

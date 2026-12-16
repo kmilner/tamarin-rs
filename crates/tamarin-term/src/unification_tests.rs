@@ -283,3 +283,160 @@ fn every_match_lterm_row_has_its_outcome() {
         }
     }
 }
+
+/// The matcher before it borrowed its terms: every subterm is cloned on the
+/// way down. [`solve_match_pairs`] must answer exactly what it answered.
+fn owned_match_raw(
+    bindable: &dyn Fn(&LVar) -> bool,
+    mapping: &mut BTreeMap<LVar, LNTerm>,
+    t: LNTerm,
+    p: LNTerm,
+) -> Result<(), UnifyError> {
+    match p {
+        Term::Lit(Lit::Var(vp)) if !bindable(&vp) => match t {
+            Term::Lit(Lit::Var(vt)) if vt == vp => Ok(()),
+            _ => Err(UnifyError::NoUnifier),
+        },
+        Term::Lit(Lit::Var(vp)) => {
+            if let Some(existing) = mapping.get(&vp) {
+                if existing == &t {
+                    return Ok(());
+                }
+                return Err(UnifyError::NoUnifier);
+            }
+            if !sort_geq_lterm(&crate::lterm::sort_of_name, &vp, &t) {
+                return Err(UnifyError::NoUnifier);
+            }
+            mapping.insert(vp, t);
+            Ok(())
+        }
+        Term::Lit(Lit::Con(cp)) => match t {
+            Term::Lit(Lit::Con(ct)) if ct == cp => Ok(()),
+            _ => Err(UnifyError::NoUnifier),
+        },
+        Term::App(FunSym::NoEq(pf), pargs) => match t {
+            Term::App(FunSym::NoEq(tf), targs) if tf == pf && targs.len() == pargs.len() => {
+                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                    owned_match_raw(bindable, mapping, a, b)?;
+                }
+                Ok(())
+            }
+            _ => Err(UnifyError::NoUnifier),
+        },
+        Term::App(FunSym::List, pargs) => match t {
+            Term::App(FunSym::List, targs) if targs.len() == pargs.len() => {
+                for (a, b) in targs.iter().cloned().zip(pargs.iter().cloned()) {
+                    owned_match_raw(bindable, mapping, a, b)?;
+                }
+                Ok(())
+            }
+            _ => Err(UnifyError::NoUnifier),
+        },
+        Term::App(FunSym::Ac(_), _) => match t {
+            Term::App(FunSym::Ac(_), _) => Err(UnifyError::NeedsAC),
+            _ => Err(UnifyError::NoUnifier),
+        },
+        Term::App(FunSym::C(_), _) => match t {
+            Term::App(FunSym::C(_), _) => Err(UnifyError::NeedsAC),
+            _ => Err(UnifyError::NoUnifier),
+        },
+    }
+}
+
+fn owned_solve_match(
+    bindable: &dyn Fn(&LVar) -> bool,
+    pairs: Vec<(LNTerm, LNTerm)>,
+) -> Option<Option<Vec<(LVar, LNTerm)>>> {
+    let mut mapping = BTreeMap::new();
+    for (t, p) in pairs {
+        match owned_match_raw(bindable, &mut mapping, t, p) {
+            Ok(()) => {}
+            Err(UnifyError::NeedsAC) => return None,
+            Err(UnifyError::NoUnifier) => return Some(None),
+        }
+    }
+    Some(Some(Subst::from_map(mapping).to_list()))
+}
+
+/// On random problems over a small alphabet (variables of several sorts,
+/// some not bindable, constants, free, list and AC symbols), the borrowing
+/// matcher gives the old matcher's outcome and bindings, through both
+/// [`solve_match_lterm`] and [`solve_match_pairs`].
+#[test]
+fn borrowed_matcher_answers_what_the_owned_matcher_did() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    fn term(next: &mut dyn FnMut(u64) -> u64, depth: u32) -> LNTerm {
+        let leaf = depth == 0 || next(3) == 0;
+        if leaf {
+            return match next(6) {
+                0 => msg_var(["x", "y", "z"][next(3) as usize], next(2)),
+                1 => pub_var("p", next(2)),
+                2 => fresh_var("n", next(2)),
+                3 => crate::lterm::pub_term("c"),
+                4 => crate::lterm::fresh_term("d"),
+                _ => msg_var("x", 0),
+            };
+        }
+        match next(4) {
+            0 => pair(term(next, depth - 1), term(next, depth - 1)),
+            1 => pk(term(next, depth - 1)),
+            2 => mult(term(next, depth - 1), term(next, depth - 1)),
+            _ => union(term(next, depth - 1), term(next, depth - 1)),
+        }
+    }
+    let bindables: [&dyn Fn(&LVar) -> bool; 3] =
+        [&|_| true, &|v: &LVar| v.idx == 0, &|v: &LVar| v.name != "y"];
+    let mut outcomes = [0usize; 3];
+    for round in 0..20_000 {
+        let n = 1 + next(3) as usize;
+        let pairs: Vec<(LNTerm, LNTerm)> = (0..n)
+            .map(|_| {
+                let pattern = term(&mut next, 3);
+                // Subjects are often instances of the pattern, so that
+                // matches are frequent.
+                let subject = if next(2) == 0 {
+                    let x = term(&mut next, 2);
+                    crate::subst::apply_vterm(
+                        &Subst::from_list([(LVar::new("x", LSort::Msg, 0), x)]),
+                        pattern.clone(),
+                    )
+                } else {
+                    term(&mut next, 3)
+                };
+                (subject, pattern)
+            })
+            .collect();
+        let bindable = bindables[round % 3];
+        let want = owned_solve_match(bindable, pairs.clone());
+        let as_triple = |got: MatchOutcome<crate::lterm::Name>| match got {
+            MatchOutcome::NeedsAc => None,
+            MatchOutcome::NoMatcher => Some(None),
+            MatchOutcome::Matched(s) => Some(Some(s.to_list())),
+        };
+        let borrowed = as_triple(solve_match_pairs(
+            &crate::lterm::sort_of_name,
+            &bindable,
+            pairs.iter().map(|(t, p)| (t, p)),
+        ));
+        let lterm = as_triple(solve_match_lterm(
+            &crate::lterm::sort_of_name,
+            &bindable,
+            Match::DelayedMatches(pairs.clone()),
+        ));
+        assert_eq!(borrowed, want, "{pairs:?}");
+        assert_eq!(lterm, want, "{pairs:?}");
+        outcomes[match &want {
+            None => 0,
+            Some(None) => 1,
+            Some(Some(_)) => 2,
+        }] += 1;
+    }
+    // Every outcome occurs often enough to be exercised.
+    assert!(outcomes.iter().all(|&n| n > 500), "{outcomes:?}");
+}

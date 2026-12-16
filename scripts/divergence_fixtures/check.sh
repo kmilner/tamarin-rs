@@ -2,7 +2,9 @@
 # Assert the port's behaviour on the corners no corpus theory reaches.
 #
 # Usage: scripts/divergence_fixtures/check.sh
-# Environment: RS_PATH (port binary), FILE_TIMEOUT (per run, default 300s).
+# Environment: RS_PATH (port binary), FILE_TIMEOUT (per run, default 300s),
+# RS_ALGEBRA_BACKEND (the port's --algebra-backend, default native; maude for a
+# binary built with --no-default-features).
 #
 # Each fixture is a theory whose interesting output survives in one or more gate
 # slices (fixtures.tsv says which).  A `match` row must reproduce the pinned
@@ -67,7 +69,7 @@ check_slice() {
             rm -f "$got"
             report "$name" "$sl" FAIL "no recorded port bytes — run capture.sh --record-rs"; fail=1; return 0
         fi
-        if cmp -s "$hs" "$ref"; then
+        if cmp -s <(blank_maude_version < "$hs") <(blank_maude_version < "$ref"); then
             rm -f "$got"
             report "$name" "$sl" FAIL "the documented divergence is GONE (oracle and port bytes now agree)"
             echo "    upstream may have fixed it: retire this fixture and update the upstream-bug write-up" >&2
@@ -78,11 +80,14 @@ check_slice() {
         fi
     fi
 
-    if cmp -s "$ref" "$got"; then
+    # The port's slice is cut from strip_env's output, which blanks the
+    # header's "Maude version" line; blank it in the capture too, which may
+    # predate that rule.
+    if cmp -s <(blank_maude_version < "$ref") "$got"; then
         report "$name" "$sl" OK "$mode"
     else
         report "$name" "$sl" FAIL "differs from $(basename "$ref")"
-        diff "$ref" "$got" | head -40 >&2
+        diff <(blank_maude_version < "$ref") "$got" | head -40 >&2
         fail=1
     fi
     rm -f "$got"
@@ -91,7 +96,10 @@ check_slice() {
 check_one() {
     local name="$1" slices="$2" mode="$3" flags="$4" input="$5" out sl
     out="$(mktemp -d)"
-    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out"; then
+    # The port names its backend (RS_ALGEBRA_BACKEND, native unless set). The
+    # oracle ran the captures on Maude; the one line of the header in which
+    # native differs is blanked on both sides (check_slice).
+    if ! run_row "$RS_PATH" "$input" "$slices" "$flags" "$out" --algebra-backend="$RS_ALGEBRA_BACKEND"; then
         for sl in $(slices_of "$slices"); do
             report "$name" "$sl" FAIL "unexpected exit status $(cat "$out/rc")"
         done

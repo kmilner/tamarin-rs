@@ -136,8 +136,8 @@ fn chain_goal_counted() {
 fn start_maude(
     path: &str,
     sig: tamarin_term::maude_sig::MaudeSig,
-) -> tamarin_term::maude_proc::MaudeHandle {
-    tamarin_term::maude_proc::MaudeHandle::start(path, sig).unwrap_or_else(|e| {
+) -> tamarin_term::algebra_session::AlgebraSession {
+    tamarin_term::algebra_session::AlgebraSession::start(path, sig).unwrap_or_else(|e| {
         panic!(
             "maude at {path} failed to start: {e:?} — every maude-backed \
              test here would otherwise skip silently"
@@ -384,7 +384,7 @@ fn system_with_a_variable_per_field(t: LNTerm) -> System {
         es.subst = Subst::from_list(vec![(mvar(100), mterm(101))]);
         es.conj = vec![EqDisj {
             split_id: SplitId(0),
-            substs: vec![SubstVFresh::from_list(vec![(mvar(110), mterm(111))])],
+            substs: vec![SubstVFresh::from_list(vec![(mvar(110), mterm(111))])].into(),
         }];
     }
     s.content_mut().formulas = vec![Arc::new(last_formula(120))];
@@ -557,6 +557,35 @@ fn some_inst_system_keeps_the_seeded_vars_and_draws_in_hs_field_order() {
     );
 }
 
+/// Instantiating a refined case from its listed free variables gives the
+/// system and the fresh supply that `some_inst_system` gives, whichever
+/// variables are kept and wherever the supply starts, also for a system
+/// whose variables repeat across fields.
+#[test]
+fn some_inst_listed_equals_some_inst_system() {
+    use tamarin_term::builtin::pair;
+    let mut repeated = system_with_a_variable_per_field(pair(mterm(11), mterm(40)));
+    Arc::make_mut(&mut repeated.content_mut().nodes).push((nvar(31), rule_holding(mterm(40))));
+    for sys in [
+        system_with_a_variable_per_field(mterm(11)),
+        repeated,
+        System::empty(),
+    ] {
+        let refined = RefinedCase::new((vec!["case".to_string()], sys.clone()));
+        for keep in [vec![], vec![nvar(10), mvar(11)], vec![mvar(40), nvar(31)]] {
+            for seed in [0, 7, 500] {
+                let mut want_fresh = FastFreshState::seeded(seed);
+                let want = some_inst_system(sys.clone(), &keep, &mut want_fresh);
+                let mut got_fresh = FastFreshState::seeded(seed);
+                let got = some_inst_listed(sys.clone(), &refined.frees, &keep, &mut got_fresh);
+                assert_eq!(got, want);
+                assert_eq!(frees_list(&got), frees_list(&want));
+                assert_eq!(got_fresh.next_index(), want_fresh.next_index());
+            }
+        }
+    }
+}
+
 // =========================================================================
 // compute_rename_map
 // =========================================================================
@@ -632,8 +661,76 @@ fn source_probe_rejects_incompatible_action_heads_early() {
     let mult = action(AcSym::Mult);
     let xor = action(AcSym::Xor);
 
-    assert!(source_goal_may_match(&mult, &mult));
-    assert!(!source_goal_may_match(&mult, &xor));
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::dh_maude_sig());
+    assert!(source_goal_may_match(&maude, &mult, &mult));
+    assert!(!source_goal_may_match(&maude, &mult, &xor));
+}
+
+#[test]
+fn natural_source_match_picks_the_same_binding_map_across_backends() {
+    use tamarin_term::algebra_backend::AlgebraBackend;
+    use tamarin_term::algebra_session::AlgebraSession;
+    use tamarin_term::builtin::nat_plus;
+    use tamarin_term::function_symbols::nat_one_sym;
+    use tamarin_term::maude_sig::nat_maude_sig;
+    use tamarin_term::term::f_app_no_eq;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let context = |backend| {
+        let handle = AlgebraSession::start_with_backend(&path, nat_maude_sig(), backend).unwrap();
+        crate::constraint::solver::context::ProofContext::new(handle, Vec::new())
+    };
+    let mut backends = vec![AlgebraBackend::Maude];
+    if AlgebraBackend::ProvedOnly.validate().is_ok() {
+        backends.push(AlgebraBackend::ProvedOnly);
+    }
+    let contexts: Vec<_> = backends.into_iter().map(|b| (b, context(b))).collect();
+    let oracle = &contexts[0].1;
+    // The natural-number source installed by precompute_full_sources has
+    // two Nat pattern variables and a separate Node variable.
+    let v = |i| Term::Lit(Lit::Var(LVar::new("t", LSort::Nat, i)));
+    let source = Source::eager(
+        Goal::Action(nvar(0), crate::fact::ku_fact(nat_plus(v(1), v(2)))),
+        Vec::new(),
+    );
+    let one = f_app_no_eq(nat_one_sym(), vec![]);
+    let two = nat_plus(one.clone(), one.clone());
+    for (subject, unique) in [(two.clone(), true), (nat_plus(one, two), false)] {
+        let live = Goal::Action(nvar(7), crate::fact::ku_fact(subject.clone()));
+        let selected = prepare_source_match(oracle, &source, &live)
+            .unwrap()
+            .unwrap();
+        let node = selected.renamed_abstract_node;
+        let answers = oracle
+            .algebra
+            .match_eqs(&[
+                tamarin_term::rewriting::Equal {
+                    lhs: subject,
+                    rhs: nat_plus(v(node.idx + 1), v(node.idx + 2)),
+                },
+                tamarin_term::rewriting::Equal {
+                    lhs: Term::Lit(Lit::Var(nvar(7))),
+                    rhs: Term::Lit(Lit::Var(node)),
+                },
+            ])
+            .unwrap();
+        assert_eq!(answers.len(), if unique { 1 } else { 2 });
+        for (backend, ctx) in &contexts {
+            let selected = prepare_source_match(ctx, &source, &live).unwrap().unwrap();
+            assert!(selected
+                .match_pairs
+                .contains(&(node, Term::Lit(Lit::Var(nvar(7))))));
+            assert_eq!(selected.match_pairs.len(), 3);
+            assert_eq!(Some(&selected.match_pairs), answers.iter().min());
+            if *backend != AlgebraBackend::Maude {
+                assert_eq!(ctx.algebra.stats().match_count, 0);
+            }
+        }
+    }
 }
 
 #[test]
@@ -644,7 +741,12 @@ fn source_probe_reports_ac_match_transport_failure() {
     let Some(path) = require_maude_path() else {
         return;
     };
-    let maude = start_maude(&path, tamarin_term::maude_sig::dh_maude_sig());
+    let maude = tamarin_term::algebra_session::AlgebraSession::start_with_backend(
+        &path,
+        tamarin_term::maude_sig::dh_maude_sig(),
+        tamarin_term::algebra_backend::AlgebraBackend::Maude,
+    )
+    .unwrap();
     let ctx = crate::constraint::solver::context::ProofContext::new(maude, Vec::new());
     let product = |a, b| f_app_ac(AcSym::Mult, vec![mterm(a), mterm(b)]);
     let source = Source::eager(
@@ -653,7 +755,7 @@ fn source_probe_reports_ac_match_transport_failure() {
     );
     let live = Goal::Action(nvar(3), crate::fact::ku_fact(product(4, 5)));
 
-    ctx.maude.kill_subprocess();
+    ctx.algebra.kill_subprocess();
     assert!(matches!(
         prepare_source_match(&ctx, &source, &live),
         Err(crate::prove::ProveError::Maude(message))
@@ -669,7 +771,11 @@ fn source_probe_preserves_haskell_fresh_pattern_semantics() {
     );
     let live = Goal::Action(nvar(2), crate::fact::ku_fact(mterm(3)));
 
-    assert!(source_goal_may_match(&source, &live));
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    assert!(source_goal_may_match(&maude, &source, &live));
 }
 
 #[test]
@@ -692,7 +798,7 @@ fn source_application_uses_complete_conjoin_state() {
         SortedPairSet::rebuild_from(vec![(mterm(23), mterm(24))]);
     case.eq_store_mut().conj.push(EqDisj {
         split_id: SplitId(0),
-        substs: vec![SubstVFresh::from_list(vec![(mvar(25), mterm(26))])],
+        substs: vec![SubstVFresh::from_list(vec![(mvar(25), mterm(26))])].into(),
     });
     let expected_substs = case.eq_store().conj[0].substs.clone();
     let output =
@@ -717,6 +823,119 @@ fn source_application_uses_complete_conjoin_state() {
         .goals
         .iter()
         .any(|(goal, _)| matches!(goal, Goal::Split(id) if id == &disjunction.split_id)));
+}
+
+/// The memo of refined source cases returns what refining the cases afresh
+/// returns, for every prepared match, on a miss and on a hit alike, and keeps
+/// the results of different matches apart.
+#[test]
+fn refined_source_cases_memo_equals_a_fresh_refinement() {
+    use tamarin_term::builtin::pair;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    let ctx = crate::constraint::solver::context::ProofContext::new(maude, Vec::new());
+    let mut two_nodes = System::empty();
+    two_nodes.content_mut().nodes = Arc::new(vec![
+        (nvar(0), rule_holding(mterm(1))),
+        (nvar(2), rule_holding(pair(mterm(1), mterm(3)))),
+    ]);
+    two_nodes.content_mut().less_atoms = vec![LessAtom::new(nvar(2), nvar(0), Reason::Fresh)];
+    let mut every_field = system_with_a_variable_per_field(pair(mterm(1), mterm(4)));
+    Arc::make_mut(&mut every_field.content_mut().nodes).push((nvar(0), rule_holding(mterm(1))));
+    let source = Source::eager(
+        Goal::Action(nvar(0), crate::fact::ku_fact(mterm(1))),
+        vec![
+            (vec!["two".to_string()], two_nodes),
+            (vec!["every".to_string()], every_field),
+        ],
+    );
+    let lives: Vec<Goal> = [
+        (7, 8, 9),
+        (7, 8, 8),
+        (300, 2, 1),
+        (7, 8, 9),
+        (5, 1, 0),
+        (300, 2, 1),
+    ]
+    .into_iter()
+    .map(|(node, a, b)| Goal::Action(nvar(node), crate::fact::ku_fact(pair(mterm(a), mterm(b)))))
+    .collect();
+    for live in &lives {
+        let prepared = prepare_source_match(&ctx, &source, live)
+            .unwrap()
+            .expect("the variable pattern matches every pair");
+        let fresh = refine_source_cases(&ctx, source.cases_or_empty(), &prepared).unwrap();
+        assert!(!fresh.is_empty());
+        for _ in 0..2 {
+            assert_eq!(
+                refined_source_cases(&ctx, &source, &prepared).unwrap(),
+                fresh
+            );
+        }
+    }
+    let memo = source
+        .cases
+        .get()
+        .unwrap()
+        .refined
+        .lock()
+        .unwrap()
+        .entries
+        .len();
+    assert_eq!(memo, 4, "one entry per distinct prepared match");
+}
+
+/// Past its limit the memo evicts the least recently used match, and an
+/// evicted match is refined afresh to the same cases.
+#[test]
+fn refined_source_cases_memo_evicts_the_least_recently_used_match() {
+    use tamarin_term::builtin::pair;
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let maude = start_maude(&path, tamarin_term::maude_sig::pair_maude_sig());
+    let ctx = crate::constraint::solver::context::ProofContext::new(maude, Vec::new());
+    let mut case = System::empty();
+    case.content_mut().nodes = Arc::new(vec![(nvar(0), rule_holding(mterm(1)))]);
+    let source = Source::eager(
+        Goal::Action(nvar(0), crate::fact::ku_fact(mterm(1))),
+        vec![(vec!["only".to_string()], case)],
+    );
+    let prepared = |i: u64| {
+        let live = Goal::Action(
+            nvar(7),
+            crate::fact::ku_fact(pair(mterm(100 + i), mterm(200 + i))),
+        );
+        prepare_source_match(&ctx, &source, &live).unwrap().unwrap()
+    };
+    let keys: Vec<_> = (0..REFINED_MEMO_LIMIT as u64 + 1).map(prepared).collect();
+    let fresh: Vec<_> = keys
+        .iter()
+        .map(|key| refine_source_cases(&ctx, source.cases_or_empty(), key).unwrap())
+        .collect();
+    let memo = || source.cases.get().unwrap().refined.lock().unwrap();
+    for (key, expected) in keys.iter().zip(&fresh).take(REFINED_MEMO_LIMIT) {
+        assert_eq!(&refined_source_cases(&ctx, &source, key).unwrap(), expected);
+    }
+    // Using the first match again makes the second the least recently used.
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[0]).unwrap(),
+        fresh[0]
+    );
+    let last = REFINED_MEMO_LIMIT;
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[last]).unwrap(),
+        fresh[last]
+    );
+    assert_eq!(memo().entries.len(), REFINED_MEMO_LIMIT);
+    assert!(memo().entries.contains_key(&keys[0]));
+    assert!(!memo().entries.contains_key(&keys[1]));
+    assert_eq!(
+        refined_source_cases(&ctx, &source, &keys[1]).unwrap(),
+        fresh[1]
+    );
 }
 
 #[test]
