@@ -88,8 +88,16 @@ def main() -> int:
         # Treating every existing executable quoted path as an oracle is a safe
         # over-approximation and avoids duplicating the parser grammar here.
         for spelling in QUOTED.findall(text):
-            candidate = (source_dir / spelling).resolve()
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+            # Most quoted strings are not paths. One that cannot be examined
+            # as a path is no oracle: a formula quoted on one line can exceed
+            # the length of a file name, and Path.is_file then raises
+            # ENAMETOOLONG on Python 3.12 instead of answering no.
+            try:
+                candidate = (source_dir / spelling).resolve()
+                executable = candidate.is_file() and os.access(candidate, os.X_OK)
+            except (OSError, ValueError):
+                continue
+            if executable:
                 rel = os.path.normpath(os.path.join(alias_dir, spelling))
                 add_oracle(candidate, rel)
 

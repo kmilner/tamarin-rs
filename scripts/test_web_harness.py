@@ -1391,6 +1391,28 @@ test "$k5" != "$k6"
 '''
         )
 
+    def test_conservative_manifest_accepts_quoted_text_that_is_no_path(self):
+        run_shell(
+            r"""
+set -e
+. scripts/gate_common.sh
+t=$HARNESS_TMP
+# A formula quoted on one line can be longer than a file name may be. Asking
+# whether it names a file then fails with ENAMETOOLONG, which Python 3.12
+# raises instead of answering no.
+formula=$(printf 'x%.0s' $(seq 300))
+printf 'lemma l:\n  "%s"\nheuristic: o "ranking.py"\n' "$formula" > "$t/root.spthy"
+printf '#!/bin/sh\nfirst\n' > "$t/ranking.py"
+chmod +x "$t/ranking.py"
+parser_input_manifest() { printf 'S\t%s\troot.spthy\n' "$1"; }
+k1=$(input_content_key "$t/root.spthy")
+# A quoted path to an executable beside the theory is still keyed.
+printf '#!/bin/sh\nsecond\n' > "$t/ranking.py"
+k2=$(input_content_key "$t/root.spthy")
+test "$k1" != "$k2"
+"""
+        )
+
     def test_manifest_fallback_uses_exit_status_not_diagnostic_text(self):
         run_shell(
             r'''
