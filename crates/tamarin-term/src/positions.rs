@@ -10,7 +10,7 @@
 
 use crate::function_symbols::FunSym;
 use crate::term::{f_app, is_ac, is_pair, Term};
-use crate::vterm::VTerm;
+use crate::vterm::{Lit, VTerm};
 
 /// A position in a term — list of integers.
 pub type Position = Vec<i64>;
@@ -125,15 +125,27 @@ pub fn deepest_prot_subterm<C: Ord + Clone, V: Ord + Clone>(
 /// `positions t`: every position in `t` (including the empty position at
 /// the root). AC nesting follows the right-leaning binary interpretation.
 pub fn positions<C, V>(t: &VTerm<C, V>) -> Vec<Position> {
-    collect_positions(t)
+    collect_positions(t, true)
+}
+
+/// `positionsNonVar` includes constants and applications, preserving their
+/// original indices even when a sibling is a variable.
+pub fn positions_non_var<C, V>(t: &VTerm<C, V>) -> Vec<Position> {
+    collect_positions(t, false)
 }
 
 /// Pre-order walk emitting one position per node. AC nodes index their
 /// children through the right-leaning binary encoding ([`ac_position`]),
 /// every other node by argument index.
-fn collect_positions<C, V>(t: &VTerm<C, V>) -> Vec<Position> {
-    fn go<C, V>(t: &VTerm<C, V>, out: &mut Vec<Position>, prefix: &mut Vec<i64>) {
+fn collect_positions<C, V>(t: &VTerm<C, V>, include_vars: bool) -> Vec<Position> {
+    fn go<C, V>(
+        t: &VTerm<C, V>,
+        out: &mut Vec<Position>,
+        prefix: &mut Vec<i64>,
+        include_vars: bool,
+    ) {
         match t {
+            Term::Lit(Lit::Var(_)) if !include_vars => {}
             Term::Lit(_) => out.push(prefix.clone()),
             Term::App(sym, args) => {
                 out.push(prefix.clone());
@@ -146,7 +158,7 @@ fn collect_positions<C, V>(t: &VTerm<C, V>) -> Vec<Position> {
                     } else {
                         prefix.push(i as i64);
                     }
-                    go(a, out, prefix);
+                    go(a, out, prefix, include_vars);
                     prefix.truncate(saved);
                 }
             }
@@ -154,7 +166,7 @@ fn collect_positions<C, V>(t: &VTerm<C, V>) -> Vec<Position> {
     }
     let mut out = Vec::new();
     let mut prefix = Vec::new();
-    go(t, &mut out, &mut prefix);
+    go(t, &mut out, &mut prefix, include_vars);
     out
 }
 
@@ -240,9 +252,8 @@ mod tests {
     /// arguments therefore sits at `1^k ++ [0]`.  The last one sits at `1^k`.
     /// No argument sits at `[k]`.  [`positions`] and [`at_pos`]
     /// have to agree on this encoding, because a term's own
-    /// position list is what indexes into that term.  `constant_positions`
-    /// feeds these positions straight into `StRhs`, and `print_position`
-    /// turns them into `AUTO_*` fact names.
+    /// position list is what indexes into that term. Ground subterm rules
+    /// retain the same paths when variable leaves are omitted.
     #[test]
     fn ac_positions_use_right_leaning_binary_encoding() {
         use crate::function_symbols::AcSym;
@@ -255,6 +266,19 @@ mod tests {
             positions(&t),
             vec![vec![], vec![0], vec![1, 0], vec![1, 1]],
             "the three AC arguments live at [0], [1,0], [1,1] — NOT [0], [1], [2]"
+        );
+        assert_eq!(positions_non_var(&t), vec![Vec::<i64>::new()]);
+        let mixed = f_app_ac(
+            AcSym::Mult,
+            vec![
+                a.clone(),
+                pair(b.clone(), b.clone()),
+                pair(c.clone(), c.clone()),
+            ],
+        );
+        assert_eq!(
+            positions_non_var(&mixed),
+            vec![vec![], vec![1, 0], vec![1, 1]]
         );
         // `at_pos` reads the same encoding back.  It also reads the
         // intermediate tail multiset at [1].  That multiset is not an argument
