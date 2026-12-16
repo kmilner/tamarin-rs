@@ -6,7 +6,7 @@
 // and its quantifier arms draw their binders with
 // `openFormulaPrefix` (Guarded.hs) with no `scopeFreshness` around
 // them — so a single supply is threaded across the entire formula.
-// `noUnguardedVars` (Guarded.hs) then `show`s the survivors under
+// `unguardedVars` (Guarded.hs) then `show`s the survivors under
 // those freshened names.  The pretty printer has its own supply:
 // `prettyLNFormula` (Theory/Model/Formula.hs) seeds `avoidPrecise`
 // afresh, and `prettyLFormula` opens every prefix under `scopeFreshness`
@@ -27,7 +27,7 @@
 //
 // A supply reset per quantifier, or one counting only ENCLOSING binders,
 // collapses those answers onto one.  The quoted SUBFORMULA is a spelling
-// again: `noUnguardedVars` quotes it as `ppFormula f0` (Guarded.hs) and
+// again: `unguardedVars` quotes it as `ppFormula f0` (Guarded.hs) and
 // `ppFormula` (Guarded.hs) is `nest 2 . doubleQuotes . prettyLNFormula`,
 // whose `avoidPrecise` sees that subformula alone — so it reads `"∀ x z. …"`
 // beside a variable list that says 'x.1'.  `ppError` (Guarded.hs) prints
