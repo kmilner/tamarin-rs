@@ -96,6 +96,24 @@ impl Fixture {
         )
     }
 
+    /// Run the check that makes the parity gates refuse a stale binary.
+    fn assert_gates_accept_binary(&self) {
+        let gate = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gate_common.sh");
+        let executable = self.root.join("target/debug/metadata-fixture");
+        command(
+            &self.root,
+            "bash",
+            &[
+                "-c",
+                "unset ALLOW_STALE_BIN; source \"$1\"; rs_stale_check \"$2\" \"$3\"",
+                "check",
+                gate.to_str().unwrap(),
+                executable.to_str().unwrap(),
+                self.root.to_str().unwrap(),
+            ],
+        );
+    }
+
     fn assert_cached(&self) {
         let executable = self.root.join("target/debug/metadata-fixture");
         let before = std::fs::metadata(&executable).unwrap().modified().unwrap();
@@ -165,21 +183,37 @@ fn dangling_tracked_symlink_does_not_invalidate_a_fresh_build() {
     std::os::unix::fs::symlink("missing-cabal-sandbox", f.root.join(".cabal-sandbox")).unwrap();
     Fixture::init_git(&f.root);
     assert_eq!(f.version(), &f.git(&["rev-parse", "HEAD"])[..7]);
-    let gate = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gate_common.sh");
-    let executable = f.root.join("target/debug/metadata-fixture");
-    command(
-        &f.root,
-        "bash",
-        &[
-            "-c",
-            "unset ALLOW_STALE_BIN; source \"$1\"; rs_stale_check \"$2\" \"$3\"",
-            "check",
-            gate.to_str().unwrap(),
-            executable.to_str().unwrap(),
-            f.root.to_str().unwrap(),
-        ],
-    );
+    f.assert_gates_accept_binary();
     f.assert_cached();
+}
+
+#[test]
+fn nested_worktree_is_not_a_build_input() {
+    let f = Fixture::new("nested_worktree");
+    Fixture::init_git(&f.root);
+    f.git(&["worktree", "add", "--detach", "nested"]);
+    // Untracked content still counts as dirty, as in the Haskell build.
+    let hash = f.git(&["rev-parse", "HEAD"])[..7].to_string();
+    assert_eq!(f.version(), format!("{hash}-dirty"));
+    std::fs::write(f.root.join("nested/sibling.rs"), "// another branch\n").unwrap();
+    f.assert_gates_accept_binary();
+    f.assert_cached();
+    f.git(&["worktree", "remove", "--force", "nested"]);
+    f.assert_gates_accept_binary();
+}
+
+#[test]
+fn tracked_submodule_is_a_build_input() {
+    let f = Fixture::new("submodule");
+    let submodule = f.root.join("upstream");
+    std::fs::create_dir(&submodule).unwrap();
+    std::fs::write(submodule.join("source.hs"), "-- upstream\n").unwrap();
+    Fixture::init_git(&submodule);
+    Fixture::init_git(&f.root);
+    let hash = f.git(&["rev-parse", "HEAD"])[..7].to_string();
+    assert_eq!(f.version(), hash);
+    std::fs::write(submodule.join("source.hs"), "-- local edit\n").unwrap();
+    assert_eq!(f.version(), format!("{hash}-dirty"));
 }
 
 #[test]

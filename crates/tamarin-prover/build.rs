@@ -53,6 +53,12 @@ fn watch_git_inputs(root: &Path) {
         ],
     ) {
         for file in files.split('\0').filter(|file| !file.is_empty()) {
+            // Git lists an untracked repository, such as a linked worktree kept
+            // inside this checkout, with a trailing slash. It belongs to other
+            // work and is not an input; only tracked submodules are.
+            if file.ends_with('/') {
+                continue;
+            }
             let path = root.join(file);
             // Upstream tracks dangling .cabal-sandbox symlinks. They are not
             // source inputs; watching them makes fresh builds appear stale.
