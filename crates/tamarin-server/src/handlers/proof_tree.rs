@@ -980,9 +980,22 @@ fn write_applicable_methods(
                 sub: proof_path.to_vec(),
             },
         );
+        let target = match m {
+            ProofMethod::SolveGoal(goal) => {
+                tamarin_theory::constraint::system::json::goal_graph_target(sys, goal)
+            }
+            _ => None,
+        };
+        let mut attrs = vec![
+            ("class", "internal-link proof-method"),
+            ("href", href.as_str()),
+        ];
+        if let Some(id) = target.as_deref() {
+            attrs.push(("data-goal", id));
+        }
         let link = hpj::with_tag(
             "a",
-            &[("class", "internal-link proof-method"), ("href", &href)],
+            &attrs,
             tamarin_theory::pretty_theory::pretty_proof_method_doc(m),
         );
         let item = if expl.is_empty() {

@@ -35,7 +35,7 @@ use tamarin_term::lterm::{LNTerm, LVar, Name};
 use tamarin_term::term::{show_term, Term};
 use tamarin_term::vterm::Lit;
 
-use crate::constraint::constraints::{NodeId, Reason};
+use crate::constraint::constraints::{Goal, NodeId, Reason};
 use crate::fact::{
     fact_tag_multiplicity, is_proto_fact, show_fact_tag, show_fact_tag_derived, LNFact,
     Multiplicity,
@@ -297,34 +297,48 @@ fn json_fact(id: String, f: &LNFact) -> Value {
     ])
 }
 
-/// Port of `factToJSONGraphNodeFact` (JSON.hs): premise/conclusion
-/// facts are identified by `<node>:<prefix><index>`, 0-based.
-fn json_indexed_fact(prefix: &str, n: &NodeId, idx: usize, f: &LNFact) -> Value {
-    json_fact(format!("{}:{}{}", n, prefix, idx), f)
+fn port_id(node: &NodeId, kind: char, index: usize) -> String {
+    format!("{node}:{kind}{index}")
 }
 
-/// `jgnActs` (JSON.hs and JSON.hs): every action fact carries the
-/// constant id "action"; only premise/conclusion facts get a record port.
-fn json_action_facts(facts: &[LNFact]) -> Value {
-    Value::Array(
-        facts
-            .iter()
-            .map(|f| json_fact("action".to_string(), f))
-            .collect(),
-    )
+fn action_fact_id(sys: &System, node: &NodeId, fact: &LNFact) -> String {
+    let (_, status) = sys
+        .goals
+        .iter()
+        .find(|(goal, _)| matches!(goal, Goal::Action(n, f) if n == node && f == fact))
+        .expect("unsolved action belongs to the graph's system");
+    format!("{node}:a{}", status.nr)
 }
 
-/// Port of `nodeToJSONGraphNodeMetadata` (JSON.hs).
+/// JSON fact highlighted by a solve-goal link in the proof method list.
+pub fn goal_graph_target(sys: &System, goal: &Goal) -> Option<String> {
+    match goal {
+        Goal::Premise((node, index), _) | Goal::Chain(_, (node, index)) => {
+            Some(port_id(node, 'p', index.0))
+        }
+        Goal::Action(node, fact) => Some(action_fact_id(sys, node, fact)),
+        _ => None,
+    }
+}
+
 fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
     object([
-        ("jgnActs", json_action_facts(&ru.actions)),
+        (
+            "jgnActs",
+            Value::Array(
+                ru.actions
+                    .iter()
+                    .map(|f| json_fact("action".into(), f))
+                    .collect(),
+            ),
+        ),
         (
             "jgnConcs",
             Value::Array(
                 ru.conclusions
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| json_indexed_fact("c", n, i, f))
+                    .map(|(i, f)| json_fact(port_id(n, 'c', i), f))
                     .collect(),
             ),
         ),
@@ -334,7 +348,7 @@ fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
                 ru.premises
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| json_indexed_fact("p", n, i, f))
+                    .map(|(i, f)| json_fact(port_id(n, 'p', i), f))
                     .collect(),
             ),
         ),
@@ -388,7 +402,17 @@ fn json_node(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                 (
                     "jgnMetadata",
                     object([
-                        ("jgnActs", json_action_facts(facts)),
+                        (
+                            "jgnActs",
+                            Value::Array(
+                                facts
+                                    .iter()
+                                    .map(|f| {
+                                        json_fact(action_fact_id(graph.system, &node.id, f), f)
+                                    })
+                                    .collect(),
+                            ),
+                        ),
                         ("jgnConcs", Value::Array(Vec::new())),
                         ("jgnPrems", Value::Array(Vec::new())),
                     ]),
@@ -438,23 +462,14 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
         GEdge::System(src, tgt) | GEdge::UnsolvedChain(src, tgt) => object([
             ("jgeColor", color),
             ("jgeRelation", relation),
-            (
-                "jgeSource",
-                Value::String(format!("{}:c{}", src.0, src.1 .0)),
-            ),
-            (
-                "jgeTarget",
-                Value::String(format!("{}:p{}", tgt.0, tgt.1 .0)),
-            ),
+            ("jgeSource", Value::String(port_id(&src.0, 'c', src.1 .0))),
+            ("jgeTarget", Value::String(port_id(&tgt.0, 'p', tgt.1 .0))),
         ]),
         GEdge::Collapsed(src, _, target) => object([
             ("jgeCollapsed", Value::Bool(true)),
             ("jgeColor", color),
             ("jgeRelation", relation),
-            (
-                "jgeSource",
-                Value::String(format!("{}:c{}", src.0, src.1 .0)),
-            ),
+            ("jgeSource", Value::String(port_id(&src.0, 'c', src.1 .0))),
             ("jgeTarget", Value::String(target.to_string())),
         ]),
         GEdge::Less(la) => object([
@@ -886,12 +901,42 @@ mod tests {
         assert_eq!(out, include_str!("../../../tests/assets/hsjson_root.json"));
     }
 
+    #[test]
+    fn simultaneous_actions_link_to_distinct_graph_facts() {
+        let mut sys = System::default();
+        let node = LVar::new("i", LSort::Node, 0);
+        for name in ["B", "A"] {
+            sys.add_goal(Goal::Action(
+                node,
+                crate::fact::proto_fact(Multiplicity::Linear, name, vec![]),
+            ));
+        }
+        let json = sequents_to_json_pretty(&GraphOptions::default(), &[("test".into(), &sys)]);
+        let document: Value = serde_json::from_str(&json).unwrap();
+        let acts = document["graphs"][0]["jgNodes"][0]["jgnMetadata"]["jgnActs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(acts.len(), 2);
+        for (goal, status) in sys.goals.iter() {
+            let Goal::Action(_, fact) = goal else {
+                panic!()
+            };
+            let id = format!("#i:a{}", status.nr);
+            assert_eq!(goal_graph_target(&sys, goal).as_ref(), Some(&id));
+            let name = show_fact_tag(&fact.tag);
+            assert!(
+                acts.iter()
+                    .any(|act| act["jgnFactId"] == id && act["jgnFactName"] == name),
+                "{acts:?}"
+            );
+        }
+    }
+
     // A single unsolved action atom reproduces the `simplify.json` fixture:
     // node id / label / metadata layout, `jgnFactTag` "ProtoFact", and the
     // `prettyLNFact` spacing in `jgnFactShow`.
     #[test]
     fn unsolved_action_atom_matches_simplify_fixture() {
-        use crate::constraint::constraints::Goal;
         use crate::constraint::system::GoalStatus;
         let mut sys = System::default();
         let nid = LVar::new("i", LSort::Node, 0);

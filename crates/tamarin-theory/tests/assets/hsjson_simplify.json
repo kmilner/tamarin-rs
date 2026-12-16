@@ -13,7 +13,7 @@
                     "jgnMetadata": {
                         "jgnActs": [
                             {
-                                "jgnFactId": "action",
+                                "jgnFactId": "#i:a0",
                                 "jgnFactMult": "",
                                 "jgnFactName": "Commit",
                                 "jgnFactShow": "Commit( actor, peer, params )",

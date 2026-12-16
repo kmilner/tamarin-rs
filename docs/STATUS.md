@@ -88,9 +88,10 @@ differences even if the proofs cross-verify. See the [replay results](PERFORMANC
   `--quit-on-warning`, `--saturation`, `--open-chains`, `--no-ndc`,
   `--partial-evaluation=summary|verbose` (abstract-interpretation
   fixpoint, refined-rule re-emission, stderr step trace),
-  `--output-json`/`--output-dot` (solved-trace export; JSON is
-  byte-exact aeson-pretty, DOT is byte-exact whole-document — the
-  `showDot` serializer the interactive graph routes also serve),
+  `--output-json`/`--output-dot` for solved traces and
+  `--graph-simplification=0|1|2|3` (default 2). Level 0 shows the full
+  graph and level 3 collapses internal adversary steps. The interactive
+  graph links clickable goals to their proof methods. Other options include
   `-m/--output-module` for
   `spthy`/`spthytyped`/`msr` (checked theory export), the `--with-maude`
   path, and the `--with-dot`/`--with-json` renderers interactive mode
