@@ -134,11 +134,10 @@ pub(crate) enum Susp {
         sl: isize,
         p: Doc,
     },
-    /// HS `nicest1 w r sl p q`.
-    Nicest1 {
-        w: isize,
-        r: isize,
-        sl: isize,
+    /// Resume `nicest1` at `fits n cursor`, choosing between p and q.
+    Fits {
+        n: isize,
+        cursor: Doc,
         p: Doc,
         q: Doc,
     },
@@ -182,7 +181,7 @@ fn first(ds: &DocList) -> Doc {
 impl Susp {
     /// The document this HS function pattern-matches on.  For the list
     /// functions it is the list's first item, so `None` also means `[]`.
-    /// `SepX`, `Fill` and `Nicest1` match on nothing.
+    /// `SepX` and `Fill` match on nothing.
     pub(crate) fn scrutinee(&self) -> Option<&Doc> {
         match self {
             Susp::BesideSmart {
@@ -209,7 +208,8 @@ impl Susp {
             Susp::NilAboveNest { q, .. } => Some(q),
             Susp::Horiz { ds, .. } | Susp::Vert { ds } => ds.head(),
             Susp::FillNBSkip { ys, .. } => ys.head(),
-            Susp::SepX { .. } | Susp::Fill { .. } | Susp::Nicest1 { .. } => None,
+            Susp::Fits { cursor, .. } => Some(cursor),
+            Susp::SepX { .. } | Susp::Fill { .. } => None,
         }
     }
 
@@ -484,7 +484,7 @@ impl Susp {
 
             Susp::Get { w, r, .. } => layout::get(w, r, head(h)),
             Susp::Get1 { w, r, sl, .. } => layout::get1(w, r, sl, head(h)),
-            Susp::Nicest1 { w, r, sl, p, q } => layout::nicest1(w, r, sl, p, q),
+            Susp::Fits { n, p, q, .. } => layout::fits(n, p, q, head(h)),
         }
     }
 
@@ -496,8 +496,12 @@ impl Susp {
             | Susp::Beside { p, q, .. }
             | Susp::Above { p, q, .. }
             | Susp::AboveNest { p, q, .. }
-            | Susp::MkUnion { p, q }
-            | Susp::Nicest1 { p, q, .. } => {
+            | Susp::MkUnion { p, q } => {
+                release(work, p);
+                release(work, q);
+            }
+            Susp::Fits { cursor, p, q, .. } => {
+                release(work, cursor);
                 release(work, p);
                 release(work, q);
             }

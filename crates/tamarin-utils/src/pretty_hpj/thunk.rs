@@ -27,8 +27,7 @@
 //! The contract the reduction code keeps:
 //!
 //! * Construction never forces.
-//! * Only `Susp::scrutinee` (HughesPJ's pattern matches), `fits`, `lay` and
-//!   `Doc::is_empty` call [`whnf`].
+//! * Only `lay`, `one_line` and `Doc::is_empty` call [`whnf`].
 //! * Evaluating a suspension is pure, so the moment of evaluation never
 //!   changes the output.
 
@@ -98,14 +97,13 @@ thread_local! {
     /// allocate one each.
     static EMPTY: Doc = Doc::value(Head::Empty);
     /// The evaluator's frame stack, reused across calls.  [`whnf`] takes it
-    /// out and puts it back; a nested call from `fits` finds it taken and
-    /// starts its own.
+    /// out and puts it back.
     static FRAMES: Cell<Vec<Frame>> = const { Cell::new(Vec::new()) };
 }
 
 #[cfg(debug_assertions)]
 thread_local! {
-    /// How many [`whnf`] calls are running on this thread (`fits` nests them).
+    /// How many [`whnf`] calls are running on this thread.
     static EVAL_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 

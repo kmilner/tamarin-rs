@@ -369,6 +369,25 @@ fn rendering_a_large_document_runs_on_a_small_stack() {
 }
 
 #[test]
+fn fits_uses_the_frame_stack_for_long_lines() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            const N: usize = 512;
+            let flat = fun("LIST", vec![Doc::text("x"); N]);
+            assert_eq!(
+                flat.render_with(FLAT_WIDTH, FLAT_WIDTH),
+                format!("LIST({})", vec!["x"; N].join(", "))
+            );
+            let markup = fcat(vec![Doc::text_w("<b>", 0); N]);
+            assert_eq!(markup.render_with(LINE_LENGTH, RIBBON), "<b>".repeat(N));
+        })
+        .expect("spawn the small-stack thread")
+        .join()
+        .expect("layout choices fit a 256 KiB stack");
+}
+
+#[test]
 fn html_mode_is_one_engine_flag() {
     // One flag drives the whole engine: `html_mode()` reports what
     // `HtmlDocGuard` set, and `Doc::text` escapes and measures against the

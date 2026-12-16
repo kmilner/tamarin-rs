@@ -52,13 +52,11 @@ pub(super) fn get(w: isize, r: isize, h: Head) -> Step {
         // get w (Nest k p)          = nest_ k (get (w - k) p)
         Head::Nest(k, p) => Step::Whnf(Head::Nest(k, lazy(Susp::Get { w: w - k, r, p }))),
         // get w (p `Union` q)       = nicest w r (get w p) (get w q)
-        Head::Union(p, q) => Step::Call(Susp::Nicest1 {
-            w,
-            r,
-            sl: 0,
-            p: lazy(Susp::Get { w, r, p }),
-            q: lazy(Susp::Get { w, r, p: q }),
-        }),
+        Head::Union(p, q) => nicest1(
+            w.min(r),
+            lazy(Susp::Get { w, r, p }),
+            lazy(Susp::Get { w, r, p: q }),
+        ),
         // get _ (Above {}) / (Beside {}) = error
         Head::Above(..) | Head::Beside(..) => panic!("pretty_hpj: best on an unreduced document"),
     }
@@ -81,13 +79,11 @@ pub(super) fn get1(w: isize, r: isize, sl: isize, h: Head) -> Step {
         // get1 w sl (Nest _ p)          = get1 w sl p
         Head::Nest(_, p) => Step::Call(Susp::Get1 { w, r, sl, p }),
         // get1 w sl (p `Union` q)       = nicest1 w r sl (get1 w sl p) (get1 w sl q)
-        Head::Union(p, q) => Step::Call(Susp::Nicest1 {
-            w,
-            r,
-            sl,
-            p: lazy(Susp::Get1 { w, r, sl, p }),
-            q: lazy(Susp::Get1 { w, r, sl, p: q }),
-        }),
+        Head::Union(p, q) => nicest1(
+            w.min(r) - sl,
+            lazy(Susp::Get1 { w, r, sl, p }),
+            lazy(Susp::Get1 { w, r, sl, p: q }),
+        ),
         // get1 _ _ (Above {}) / (Beside {}) = error
         Head::Above(..) | Head::Beside(..) => panic!("pretty_hpj: best on an unreduced document"),
     }
@@ -95,50 +91,47 @@ pub(super) fn get1(w: isize, r: isize, sl: isize, h: Head) -> Step {
 
 /// HS `nicest1 w r sl p q | fits ((w `min` r) - sl) p = p | otherwise = q`.
 ///
-/// This is the one suspension that evaluates other documents itself: `fits`
-/// calls `whnf` from inside the running evaluation.  The nesting is bounded
-/// by the layout choices decided at one position of a single line.  The
-/// remaining width bounds those, since every nested group starts after at
-/// least one character (zero-width markup aside).
-pub(super) fn nicest1(w: isize, r: isize, sl: isize, p: Doc, q: Doc) -> Step {
-    if fits(w.min(r) - sl, p.clone()) {
-        Step::Tail(p)
-    } else {
+/// Keep both alternatives while the evaluator inspects the first line of p.
+/// Check the budget before forcing even the first constructor.
+fn nicest1(n: isize, p: Doc, q: Doc) -> Step {
+    if n < 0 {
         Step::Tail(q)
+    } else {
+        Step::Call(Susp::Fits {
+            n,
+            cursor: p.clone(),
+            p,
+            q,
+        })
     }
 }
 
-/// HS `fits n p`: whether the first line of `p` fits in `n` columns.  It
-/// evaluates `p` only up to its first line break, or until `n` is exhausted.
-fn fits(mut n: isize, mut d: Doc) -> bool {
+/// Scan evaluated text directly. When a tail needs evaluation, resume through
+/// the frame stack so nested layout choices never recurse through `whnf`.
+pub(super) fn fits(mut n: isize, p: Doc, q: Doc, mut h: Head) -> Step {
     loop {
-        // fits n _ | n < 0 = False
-        if n < 0 {
-            return false;
-        }
-        d = match whnf(&d) {
-            // fits _ NoDoc            = False
-            Head::NoDoc => return false,
-            // fits _ Empty            = True
-            // fits _ (NilAbove _)     = True
-            Head::Empty | Head::NilAbove(_) => return true,
-            // fits n (TextBeside s p) = fits (n - annotSize s) p
-            Head::TextBeside(s, p) => {
+        let cursor = match h {
+            Head::NoDoc => return Step::Tail(q),
+            Head::Empty | Head::NilAbove(_) => return Step::Tail(p),
+            Head::TextBeside(s, tail) => {
                 n -= s.w as isize;
-                p
+                if n < 0 {
+                    return Step::Tail(q);
+                }
+                tail
             }
-            // HS raises an error on Nest/Union here.  `best` never hands
-            // either to `fits` (invariant 4 of HughesPJ.hs: a Union's
-            // alternatives start with text or a line break).  Release builds
-            // keep going as the earlier port did; checked builds stop.
-            Head::Nest(_, p) | Head::Union(p, _) => {
+            Head::Nest(_, tail) | Head::Union(tail, _) => {
                 debug_assert!(false, "pretty_hpj: fits reached a Nest or Union");
-                p
+                tail
             }
             Head::Above(..) | Head::Beside(..) => {
                 panic!("pretty_hpj: fits on an unreduced document")
             }
         };
+        let Some(next) = cursor.peek() else {
+            return Step::Call(Susp::Fits { n, cursor, p, q });
+        };
+        h = next;
     }
 }
 
