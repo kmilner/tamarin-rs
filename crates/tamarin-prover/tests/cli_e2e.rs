@@ -392,3 +392,19 @@ fn input_manifest_distinguishes_syntax_rejection_from_missing_inputs() {
     assert!(stdout.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn invalid_graph_level_exits_with_the_upstream_diagnostic() {
+    for level in ["4", "\u{85}2", "2\u{2028}", "(\u{2029}2)"] {
+        let (code, out, err) = run_binary(
+            &[&format!("--graph-simplification={level}"), "x.spthy"],
+            &[],
+        );
+        assert_eq!(code, 1);
+        assert!(out.is_empty(), "{out}");
+        assert_eq!(
+            err,
+            format!("invalid --graph-simplification value '{level}', expected 0, 1, 2 or 3\n")
+        );
+    }
+}

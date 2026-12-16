@@ -184,6 +184,7 @@ pub struct Args {
     pub output_module: Option<String>,
     pub trace_json: Option<String>,
     pub trace_dot: Option<String>,
+    pub graph_simplification: Option<String>,
 
     // Tool paths.
     pub maude_path: Option<String>,
@@ -408,6 +409,10 @@ struct BatchOpts {
     /// Write DOT graphs of every solved constraint system to FILE
     #[arg(long = "output-dot", alias = "od", value_name = "FILE")]
     trace_dot: Option<String>,
+
+    /// Graph simplification level for DOT and JSON output (0-3, default 2)
+    #[arg(long, value_name = "LEVEL", allow_hyphen_values = true)]
+    graph_simplification: Option<String>,
 }
 
 /// `interactive`-only web flags.
@@ -673,6 +678,10 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
             (cli.batch.output_dir.is_some(), "-O/--Output"),
             (cli.batch.output_module.is_some(), "-m/--output-module"),
             (cli.batch.trace_json.is_some(), "--output-json"),
+            (
+                cli.batch.graph_simplification.is_some(),
+                "--graph-simplification",
+            ),
             (cli.batch.trace_dot.is_some(), "--output-dot"),
         ]
         .iter()
@@ -722,6 +731,7 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
         output_module: cli.batch.output_module,
         trace_json: cli.batch.trace_json,
         trace_dot: cli.batch.trace_dot,
+        graph_simplification: cli.batch.graph_simplification,
         maude_path: cli.tools.maude_path,
         dot_path: cli.tools.dot_path,
         json_path: cli.tools.json_path,

@@ -19,17 +19,20 @@ pub struct GraphOptions {
     pub clustering_similar_names: bool,
     pub abbreviate: bool,
     pub compress: bool,
+    /// Render intruder and fresh rules as simple nodes in DOT.
+    pub compact: bool,
 }
 
 impl Default for GraphOptions {
     fn default() -> Self {
         // Mirror of `defaultGraphOptions` (Graph.hs).
         GraphOptions {
-            simplification_level: SimplificationLevel::SL2,
+            simplification_level: SimplificationLevel::default(),
             show_auto_source: false,
             clustering_similar_names: false,
             abbreviate: true,
             compress: true,
+            compact: true,
         }
     }
 }

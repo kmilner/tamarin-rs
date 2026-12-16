@@ -95,6 +95,10 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::from(1)
         }
+        Err(tamarin_prover::run::RunError::Die(message)) => {
+            eprintln!("{message}");
+            ExitCode::from(1)
+        }
         Err(tamarin_prover::run::RunError::GhcException(message)) => {
             eprintln!("tamarin-prover: {message}");
             ExitCode::from(1)

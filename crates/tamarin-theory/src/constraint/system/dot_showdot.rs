@@ -383,7 +383,7 @@ fn mk_node(
             .map(|(i, fa)| (RowKey::Conc(i), fact_doc_of(fa)))
             .collect(),
     );
-    if is_intruder_or_fresh(ru) {
+    if env.opts.compact && is_intruder_or_fresh(ru) {
         // `CompactBoringNodes`: one ellipse, and EVERY prem/act/conc key maps
         // to its bare id (no ports).
         let lbl = if env.has_outgoing.contains(v) {
