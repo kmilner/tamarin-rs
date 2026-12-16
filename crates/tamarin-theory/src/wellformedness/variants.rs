@@ -30,7 +30,7 @@ pub fn fatal_wf_errors(report: &[WfError]) -> WfReport {
                 e.topic.as_str(),
                 "Variants"
                     | "Unsupported actions added to variants"
-                    | "Unsupported multiplication outside exponents"
+                    | super::mult::UNSUPPORTED_MULTIPLICATION_TOPIC
             )
         })
         .cloned()

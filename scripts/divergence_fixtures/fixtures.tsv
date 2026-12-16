@@ -36,7 +36,7 @@ sapic_lowering	wf,theory	match	--derivcheck-timeout=0
 sapic_user_ac	wf,theory	match	--derivcheck-timeout=0
 sapic_nullary_cond	wf,theory	match	--derivcheck-timeout=0
 sapic_formula_terms	wf,theory	match	--derivcheck-timeout=0
-formula_terms_offenders	wf,theory	match	--derivcheck-timeout=0
+formula_terms_offenders	wf,theory	match	--output-module=msr --derivcheck-timeout=0
 wf_topic_interleave	wf	match	--derivcheck-timeout=0
 guarded_name_collision	wf,theory	match	--derivcheck-timeout=0
 guarded_freshened_names	wf,theory	match	--derivcheck-timeout=0
@@ -91,8 +91,8 @@ saturation_kd_loop_breaker	theory	match	--prove --derivcheck-timeout=0
 formal_comment_end	theory	match	--derivcheck-timeout=0
 wf_report_layout	wf	match	--derivcheck-timeout=0
 wf_formula_arms	wf	match	--derivcheck-timeout=0
-wf_formula_terms_shapes	wf	match	--derivcheck-timeout=0
-wf_formula_terms_user_em	wf	match	--derivcheck-timeout=0
+wf_formula_terms_shapes	wf	match	--output-module=msr --derivcheck-timeout=0
+wf_formula_terms_user_em	wf	match	--output-module=msr --derivcheck-timeout=0
 wf_fact_reports	wf	match	--derivcheck-timeout=0 -m=msr
 wf_nat_sorts	wf	match	--derivcheck-timeout=0 -m=msr
 wf_unbound_names	wf	match	--derivcheck-timeout=0

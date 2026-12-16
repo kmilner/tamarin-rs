@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tamarin_utils::fresh::FastFreshState;
 
 use crate::bind::Bindings;
+use crate::function_symbols::FunSym;
 use crate::lterm::{HasFrees, LVar, Name};
 use crate::term::{Term, TermSize};
 use crate::vterm::{Lit, VTerm};
@@ -509,9 +510,9 @@ where
 ///
 /// `s1 `compose` s2` takes the images of `s2` under `s1`, which renames
 /// every variable of every image, by one map of indices that keeps their
-/// order (and the name and sort). So the stored order of AC and C
-/// arguments, which `f_app` would restore, is unchanged: an image of the
-/// composition is the image of `s2` with its variables renamed in place.
+/// order (and the name and sort). SAPIC can preserve source order for XOR
+/// operands, so a changed AC or C node still needs the smart constructor
+/// used by general substitution.
 pub struct EmptyComposition<C> {
     s2: crate::subst::Subst<C, LVar>,
     /// The range variables outside the domain of `s2`, in order.
@@ -648,6 +649,7 @@ impl<C: Ord + Clone> EmptyComposition<C> {
         match (u, t) {
             (Term::Lit(Lit::Var(w)), Term::Lit(Lit::Var(x))) => self.rename(*w) == *x,
             (Term::Lit(Lit::Con(a)), Term::Lit(Lit::Con(b))) => a == b,
+            (Term::App(FunSym::Ac(_) | FunSym::C(_), _), _) => self.rename_image(u) == *t,
             (Term::App(f, us), Term::App(g, ts)) => {
                 f == g
                     && us.len() == ts.len()
@@ -657,15 +659,17 @@ impl<C: Ord + Clone> EmptyComposition<C> {
         }
     }
 
+    fn rename_image(&self, t: &VTerm<C, LVar>) -> VTerm<C, LVar> {
+        t.clone().map_free(&mut |w| self.rename(w))
+    }
+
     /// The bindings, with the images built.
     pub fn to_list(&self) -> Vec<(LVar, VTerm<C, LVar>)> {
         let out: Vec<_> = self
             .entries()
             .map(|(v, image)| {
                 let t = match image {
-                    ComposedImage::Renamed(t) => {
-                        t.clone().map_free_monotone(&mut |w| self.rename(w))
-                    }
+                    ComposedImage::Renamed(t) => self.rename_image(t),
                     ComposedImage::Var(w) => Term::Lit(Lit::Var(w)),
                 };
                 (v, t)
@@ -1102,6 +1106,23 @@ mod tests {
         let actual = compose_vfresh(&original, &s2);
         assert_eq!(actual.image_of(&k), Some(&pair(lv("w", 3), lv("w", 4))));
         assert_eq!(actual.image_of(&lv("z", 2)), Some(&var_term(lv("w", 5))));
+    }
+
+    #[test]
+    fn empty_composition_reorders_source_order_xor_after_renaming() {
+        use crate::function_symbols::AcSym;
+        use crate::subst::Subst;
+        use crate::term::unsafe_f_app;
+
+        let xor: VTerm<C, LVar> = unsafe_f_app(
+            FunSym::Ac(AcSym::Xor),
+            vec![var_term(lv("x", 2)), var_term(lv("x", 1))],
+        );
+        let base = Subst::from_list([(lv("y", 0), xor)]);
+        let expected = compose_vfresh_general(&SubstVFresh::empty(), &base).to_list();
+        let composition = EmptyComposition::new(base);
+        assert_eq!(composition.to_list(), expected);
+        assert!(composition.is_list(&expected));
     }
 
     #[test]

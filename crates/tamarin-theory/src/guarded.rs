@@ -23,7 +23,7 @@ use crate::atom::{fold_atom, map_atom, Atom, ProtoAtom};
 use crate::fact::Fact;
 use crate::formula::{lift_free, BLNTerm, Quantifier};
 use crate::tools::equation_store::LNSubst;
-use tamarin_term::lterm::{frees, BVar, HasFrees, LNTerm, LSort, LVar};
+use tamarin_term::lterm::{BVar, HasFrees, LNTerm, LSort, LVar};
 use tamarin_term::term::{f_app, map_lits, Term};
 use tamarin_term::vterm::{var_term, Lit};
 use tamarin_utils::cow::{cow_map_arc, cow_map_vec, cow_pair};
@@ -329,7 +329,7 @@ pub struct GuardError {
     /// through [`crate::pretty_formula::lnformula_doc`].  `None` for a
     /// failure outside a quantifier.
     pub subject_formula: Option<crate::formula::LNFormula>,
-    /// The quoted variable names of HS `noUnguardedVars` (Guarded.hs),
+    /// The quoted variable names of HS `unguardedVars` (Guarded.hs),
     /// which builds its message with `fsep` over one `Doc` per name.  Empty
     /// for every other failure, whose message is a single `text`.
     pub unguarded_vars: Vec<String>,
@@ -681,79 +681,45 @@ pub fn close_guarded(
     }
 }
 
-/// Compute which of `xs` are NOT bound by any of `atoms`, as POSITIONS in
-/// `xs`. Mirrors Haskell's `remainingUnguarded` (Guarded.hs), whose
-/// `ug0 \\ frees ...` likewise preserves the prefix order of the survivors.
-/// Positions rather than variables so the caller can name each survivor from
-/// the parallel freshened prefix (see [`unguarded_error`]).
-///
-/// The working set is a `[LVar]` and `\\`/`intersect` use `Eq LVar`
-/// (LTerm.hs) — name, sort and index together.  So under
-/// `All x. ... ==> All x.1 z. <x.1,z> = x`, the guard covers the binders `x.1`
-/// and `z` even though its right-hand side mentions the *outer* `x`, which is
-/// a different variable.
-///
-/// HS sorts the atoms with `sortGAtoms` (Guarded.hs), a stable
-/// partition placing actions before equalities.
-fn remaining_unguarded(xs: &[LVar], atoms: &[Atom<LNTerm>]) -> Vec<usize> {
-    let mut sorted_atoms: Vec<&Atom<LNTerm>> = atoms.iter().collect();
-    sorted_atoms.sort_by_key(|a| if a.is_action() { 0 } else { 1 });
-    let mut unguarded: BTreeSet<LVar> = xs.iter().copied().collect();
-    for atom in &sorted_atoms {
-        match atom {
-            // HS `frees (a, fa)` over `GAction a fa`: every variable of the
-            // timepoint and of the fact.
-            ProtoAtom::Action(t, fact) => {
-                for v in frees(t) {
-                    unguarded.remove(&v);
-                }
-                for v in frees(fact) {
-                    unguarded.remove(&v);
-                }
-            }
-            ProtoAtom::EqE(s, t) => {
-                let sv = frees(s);
-                let tv = frees(t);
-                let s_covered = sv.iter().all(|k| !unguarded.contains(k));
-                let t_covered = tv.iter().all(|k| !unguarded.contains(k));
-                if s_covered {
-                    for k in tv {
-                        unguarded.remove(&k);
-                    }
-                } else if t_covered {
-                    for k in sv {
-                        unguarded.remove(&k);
-                    }
-                }
-            }
-            _ => {}
+/// Select the first matchable guard until all quantified variables are bound.
+/// Each equality needs one side bound. The remaining guards keep their order.
+fn order_guards(xs: &[LVar], atoms: &mut [Atom<LNTerm>]) -> Result<(), GuardError> {
+    let mut unbound: BTreeSet<_> = xs.iter().copied().collect();
+    for start in 0..atoms.len() {
+        if unbound.is_empty() {
+            return Ok(());
         }
+        let ready = |atom: &Atom<LNTerm>| match atom {
+            ProtoAtom::Action(..) => true,
+            ProtoAtom::EqE(s, t) => [s, t].into_iter().any(|term| {
+                let mut bound = true;
+                term.for_each_free(&mut |v| bound &= !unbound.contains(v));
+                bound
+            }),
+            _ => false,
+        };
+        let Some(i) = atoms[start..].iter().position(ready) else {
+            break;
+        };
+        atoms[start..=start + i].rotate_right(1);
+        atoms[start].for_each_free(&mut |v| {
+            unbound.remove(v);
+        });
     }
-    xs.iter()
-        .enumerate()
-        .filter(|(_, v)| unguarded.contains(v))
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// Render HS `noUnguardedVars` (Guarded.hs) for the survivors at
-/// `positions` of the quantifier prefix.  The names come from `freshened` —
-/// the prefix as `openFormulaPrefix` renamed it — so a binder shadowing an
-/// already-opened one is reported as `x.1`, not `x`.
-fn unguarded_error(positions: &[usize], freshened: &[LVar]) -> GuardError {
-    // HS: `map (quotes . text . show) unguarded` (Guarded.hs)
-    // over `[LVar]`, whose `show` is the EXPLICIT `instance Show LVar`
-    // (LTerm.hs) that `Display for LVar` ports.
-    let names: Vec<String> = positions
+    if unbound.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<_> = xs
         .iter()
-        .map(|&i| format!("'{}'", freshened[i]))
+        .filter(|v| unbound.contains(v))
+        .map(|v| format!("'{v}'"))
         .collect();
     let mut e = err(format!(
         "unguarded variable(s) {} in the subformula",
         names.join(", ")
     ));
     e.unguarded_vars = names;
-    e
+    Err(e)
 }
 
 // =============================================================================
@@ -983,11 +949,8 @@ fn convert_ex(
     out_qua: Quantifier,
     fresh: &mut tamarin_utils::fresh::PreciseFreshState,
 ) -> Result<Guarded, GuardError> {
-    let (atoms, others) = split_conj_actions_eqs(body);
-    let unguarded = remaining_unguarded(xs, &atoms);
-    if !unguarded.is_empty() {
-        return Err(unguarded_error(&unguarded, xs));
-    }
+    let (mut atoms, others) = split_conj_actions_eqs(body);
+    order_guards(xs, &mut atoms)?;
     let mut converted = Vec::with_capacity(others.len());
     for f in others {
         converted.push(convert(polarity, f, fresh)?);
@@ -1013,11 +976,8 @@ fn convert_all(
     let ProtoFormula::Conn(Connective::Imp, ante, succ) = body else {
         return Err(err("universal quantifier without toplevel implication"));
     };
-    let (atoms, ante_others) = split_conj_actions_eqs(ante);
-    let unguarded = remaining_unguarded(xs, &atoms);
-    if !unguarded.is_empty() {
-        return Err(unguarded_error(&unguarded, xs));
-    }
+    let (mut atoms, ante_others) = split_conj_actions_eqs(ante);
+    order_guards(xs, &mut atoms)?;
     let mut sub = Vec::with_capacity(ante_others.len() + 1);
     for f in ante_others {
         sub.push(convert(!polarity, f, fresh)?);
@@ -1031,7 +991,7 @@ fn convert_all(
 /// action and equality atoms that can guard a binder and the sub-formulas
 /// that cannot.  Each guarding atom is read over plain variables
 /// ([`bvar_to_lvar`], HS `Left $ bvarToLVar a`, Guarded.hs), which is
-/// what [`remaining_unguarded`] and [`close_guarded`] take.
+/// what [`order_guards`] and [`close_guarded`] take.
 fn split_conj_actions_eqs(
     f: &crate::formula::LNFormula,
 ) -> (Vec<Atom<LNTerm>>, Vec<&crate::formula::LNFormula>) {

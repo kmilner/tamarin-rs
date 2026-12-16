@@ -317,6 +317,7 @@ pub(crate) struct Translation {
     /// `info.restrictions` (HS `_preRestriction`, sapic/src/Sapic/Facts.hs).
     pub rules: Vec<ProtoRuleE>,
     pub restrictions: Vec<Restriction>,
+    pub internal_facts: std::collections::BTreeSet<String>,
 }
 
 /// Translation options threaded from the theory (HS `_thyOptions`).  Defaults
@@ -414,6 +415,24 @@ pub(crate) fn translate(
     // concatenates when it absorbs a rule.
     let mut all = init_rules;
     all.extend(proto_rules);
+    let mut internal_facts: std::collections::BTreeSet<_> = all
+        .iter()
+        .flat_map(|r| r.prems.iter().chain(&r.concs))
+        .filter(|f| {
+            !matches!(
+                f,
+                crate::facts::TransFact::Fr(_)
+                    | crate::facts::TransFact::In(_)
+                    | crate::facts::TransFact::Out(_)
+                    | crate::facts::TransFact::TamarinFact(_)
+            )
+        })
+        .map(|f| tamarin_theory::fact::fact_tag_name(&crate::facts::fact_to_fact(f).tag).to_owned())
+        .collect();
+    if opts.state_channel_opt {
+        // Forced injectivity reserves these even if this process does not use them.
+        internal_facts.extend(["L_PureState".to_owned(), "L_CellLocked".to_owned()]);
+    }
     let rules: Vec<ProtoRuleE> = all.into_iter().map(to_rule).collect();
     let rules = if opts.trans_progress {
         crate::compression::path_compression(opts.compress_events, rules)
@@ -483,6 +502,7 @@ pub(crate) fn translate(
     Ok(Translation {
         rules,
         restrictions,
+        internal_facts,
     })
 }
 

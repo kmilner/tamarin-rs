@@ -16,6 +16,23 @@ fn g(s: &str) -> Result<Guarded, GuardError> {
     formula_to_guarded_parsed(&f, &sig)
 }
 
+#[test]
+fn equality_guards_follow_their_binding_dependencies() {
+    for (input, ordered) in [
+        (
+            "All x y z #i. x = y & y = z & A(z)@i ==> F",
+            "All x y z #i. A(z)@i & y = z & x = y ==> F",
+        ),
+        (
+            "Ex x y z. x = y & y = z & z = 'a'",
+            "Ex x y z. z = 'a' & y = z & x = y",
+        ),
+    ] {
+        assert_eq!(g(input).unwrap(), g(ordered).unwrap());
+    }
+    assert!(g("Ex x y. x = y & y = x").is_err());
+}
+
 /// A free variable leaf of a guarded formula's term.
 fn bfree(name: &str, idx: u64, sort: LSort) -> BLNTerm {
     var_term(BVar::Free(LVar::new(name, sort, idx)))
@@ -139,6 +156,8 @@ fn guarded_conversion_table() {
     use Conv::*;
     let mut rows = vec![
         prints("T", "⊤"),
+        // Each step picks the first ready guard, even when an action is ready.
+        prints("Ex x y #i. x = y & y = 'a' & A(x) @ #i", "∃ x y #i. (y = 'a') ∧ (x = y) ∧ (A( x ) @ #i)"),
         prints("F", "⊥"),
         // The antecedent's action atom guards the universal's binders, and
         // the consequent becomes its body.

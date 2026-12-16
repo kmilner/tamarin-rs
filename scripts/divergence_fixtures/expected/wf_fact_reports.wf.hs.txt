@@ -158,7 +158,19 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `Show1' has products outside exponents:
+    ∀ a b #i. (A( (a*b), 'p' ) @ #i) ⇒ (⊥)
   
+  Lemma `Show2' has products outside exponents:
+    ∀ a b c #i. (A( (a*b*c), 'p' ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `Show5' uses terms of the wrong form: `Mult(Bound 1,Free x)'
   
   The only allowed terms are public constants and bound node and
@@ -166,7 +178,19 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `Show5' has products outside exponents:
+    ∀ a #i. (A( (a*x), 'p' ) @ #i) ⇒ (⊥)
   
+  Lemma `Show6' has products outside exponents:
+    ∀ a #i. (A( ('c'*a), 'p' ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `Show7' uses terms of the wrong form:
     `Mult(~'f','c',Bound 1)'
   
@@ -175,7 +199,22 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `Show7' has products outside exponents:
+    ∀ a #i. (A( (~'f'*'c'*a), 'p' ) @ #i) ⇒ (⊥)
   
+  Lemma `Show8' has products outside exponents:
+    ∀ a #i. (A( (a*one), 'p' ) @ #i) ⇒ (⊥)
+  
+  Lemma `Show9' has products outside exponents:
+    ∀ a b #i. (A( (b*zz(a)), 'p' ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `Show10' uses terms of the wrong form:
     `Union(Mult(Bound 1,Bound 2),Xor(Bound 1,Bound 2))'
   
@@ -184,7 +223,16 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
-  
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `Show10' has products outside exponents:
+    ∀ a b #i. (A( ((a*b)++(a⊕b)), 'p' ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `Show11' uses terms of the wrong form: `em(Bound 1,Bound 2)'
   
   The only allowed terms are public constants and bound node and
@@ -201,7 +249,16 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
-  
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `Show13' has products outside exponents:
+    ∀ a b #i. (A( (a*<b, a>), 'p' ) @ #i) ⇒ (⊥)
+
+Formula terms
+=============
+
   Lemma `Show14' uses terms of the wrong form:
     `Mult(Bound 2,exp(Bound 2,Bound 1))'
   
@@ -214,6 +271,9 @@ Formula terms
 Unsupported multiplication outside exponents
 ============================================
 
+  Lemma `Show14' has products outside exponents:
+    ∀ a b #i. (A( (a*a^b), 'p' ) @ #i) ⇒ (⊥)
+  
   Rule AC8 has products outside exponents: (x*y)
   
   Rule Fr1 has products outside exponents: (a*b*c)

@@ -311,7 +311,8 @@ Use `RS_PATH` to select another binary and `CHROMIUM_PATH` to use an existing
 Chromium installation. Maude and Graphviz must be on `PATH`. The test copies
 only the binary to a temporary installation, launches from an
 unrelated theory directory, and checks page loading, an autoproved graph in
-an iframe and standalone window, and server-rendered SVG. It also checks that
+an iframe and standalone window, proof method selection by clicking a graph
+goal, and server-rendered SVG. It also checks that
 a local `data/` directory cannot shadow the embedded GUI, and fails on browser
 errors.
 

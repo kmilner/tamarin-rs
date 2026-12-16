@@ -738,10 +738,10 @@ index 17f582e1..8bf95e14 100644
    RHS :  tag_start (all-traces): verified (30 steps)
    LHS :  tag_start (all-traces): verified (30 steps)
 diff --git a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-index 84d7ec6c..01f6aa4e 100644
+index 1037deb4..51bf1499 100644
 --- a/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
 +++ b/case-studies-regression/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-@@ -3526,14 +3526,25 @@ next
+@@ -3633,14 +3633,25 @@ next
    qed
  qed
  
@@ -763,18 +763,18 @@ index 84d7ec6c..01f6aa4e 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: d2ccaf31b4ff8aecbb7de84895b9825b299c1b13 (with uncommited changes), branch: msr-proof-correctness
--Compiled at: 2026-10-07 20:46:17.79718658 UTC
+-Git revision: 0363d5d0b6112e845db308fb437c7140a758430b (with uncommited changes), branch: fix-deconstruction-rules-constant-rhs
+-Compiled at: 2026-11-17 16:31:42.248184 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -3545,7 +3556,10 @@ summary of summaries:
+@@ -3652,7 +3663,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
  
    output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
--  processing time: 6.82s
+-  processing time: 1.66s
 +  processing time: 6.18s
 +  
 +  WARNING: 1 wellformedness check failed!
@@ -1657,10 +1657,10 @@ index d3162a78..8bf95e14 100644
    RHS :  tag_start (all-traces): verified (30 steps)
    LHS :  tag_start (all-traces): verified (30 steps)
 diff --git a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-index ac975363..01f6aa4e 100644
+index 7dd650ef..51bf1499 100644
 --- a/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
 +++ b/case-studies-regression/fast-tests/csf26-ac/fast/diff/alethea_selectionphase_anonymity_analyzed-diff.spthy
-@@ -3526,14 +3526,25 @@ next
+@@ -3633,14 +3633,25 @@ next
    qed
  qed
  
@@ -1682,18 +1682,18 @@ index ac975363..01f6aa4e 100644
  Generated from:
  Tamarin version 1.13.0
  Maude version 3.5.1
--Git revision: d2ccaf31b4ff8aecbb7de84895b9825b299c1b13 (with uncommited changes), branch: msr-proof-correctness
--Compiled at: 2026-10-07 20:46:17.79718658 UTC
+-Git revision: e47a3d9e66375e4f1411173ccadd3df1df124247 (with uncommited changes), branch: fix-deconstruction-rules-constant-rhs
+-Compiled at: 2026-11-18 10:40:02.45602 UTC
 +Git revision: 07cd93a96ec838a30baf8ebd7521c6d7651d8698 (with uncommited changes), branch: check-coherence
 +Compiled at: 2026-11-25 11:27:59.462174074 UTC
  */
  
  end
-@@ -3545,7 +3556,10 @@ summary of summaries:
+@@ -3652,7 +3663,10 @@ summary of summaries:
  analyzed: examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy
  
    output:          examples/csf26-ac/fast/diff/alethea_selectionphase_anonymity.spthy.tmp
--  processing time: 7.19s
+-  processing time: 1.73s
 +  processing time: 6.18s
 +  
 +  WARNING: 1 wellformedness check failed!

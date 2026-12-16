@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use tamarin_term::algebra_session::AlgebraSession;
 use tamarin_theory::constraint::solver::search::{ProofNode, ProofStatus};
+use tamarin_theory::constraint::system::graph::{GraphOptions, SimplificationLevel};
 use tamarin_theory::constraint::system::System;
 use tamarin_theory::module::ModuleType;
 
@@ -35,6 +36,8 @@ use crate::cli::{Args, Subcommand};
 pub enum RunError {
     /// An ordinary CLI/runtime error, rendered with the port's `error:` prefix.
     Regular(String),
+    /// A diagnostic printed verbatim by System.Exit.die.
+    Die(String),
     /// An exception which escapes to Haskell's top-level runtime handler.
     GhcException(String),
     /// A fatal wellformedness report, printed on stdout by Batch.handleError.
@@ -50,7 +53,9 @@ pub enum RunError {
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Regular(message) | Self::GhcException(message) => f.write_str(message),
+            Self::Regular(message) | Self::Die(message) | Self::GhcException(message) => {
+                f.write_str(message)
+            }
             Self::UnsupportedInput { in_file, report } => write!(
                 f,
                 "unsupported rule semantics in {in_file}:\n{}",
@@ -882,31 +887,20 @@ fn create_dir_once(dir: &std::path::Path) -> std::io::Result<()> {
     })
 }
 
-/// HS `traceLabelOptions` (Batch.hs): the fixed middle segment of an
-/// `outputTraces` label.  Batch always feeds it `defaultGraphOptions`
-/// (Graph.hs) and `defaultDotOptions` (Theory/Constraint/System/Dot.hs) — Batch.hs
-/// hard-codes both, so no CLI flag (`--no-compress` included) can move it.
-/// Every input is a compile-time constant, so the segment is derived once and
-/// reused by every label the run emits.
-fn trace_label_options() -> &'static str {
-    static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LABEL.get_or_init(|| {
-        let o = tamarin_theory::constraint::system::graph::GraphOptions::default();
-        // `show graphOptions._goSimplificationLevel` — the derived `Show`, i.e.
-        // the bare constructor name `SL0`..`SL3`.
-        let s1 = format!("{:?}", o.simplification_level);
-        let s2 = if o.show_auto_source { "AS1" } else { "AS0" };
-        let s3 = if o.clustering_similar_names {
-            "CL1"
-        } else {
-            "CL0"
-        };
-        let s4 = if o.abbreviate { "A1" } else { "A0" };
-        let s5 = if o.compress { "C1" } else { "C0" };
-        // `_doNodeStyle`: RS has no `DotOptions` type — `constraint::system::dot` renders
-        // `CompactBoringNodes` unconditionally, which is `defaultDotOptions`.
-        let s6 = "NB";
-        format!("{}-{}-{}-{}-{}-{}", s1, s2, s3, s4, s5, s6)
+fn trace_options(args: &Args) -> Result<GraphOptions, RunError> {
+    let simplification_level: SimplificationLevel = args
+        .graph_simplification
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(RunError::Die)?
+        .unwrap_or_default();
+    let simplify = simplification_level != SimplificationLevel::SL0;
+    Ok(GraphOptions {
+        simplification_level,
+        compress: simplify,
+        compact: simplify,
+        ..GraphOptions::default()
     })
 }
 
@@ -917,11 +911,21 @@ fn trace_label_options() -> &'static str {
 /// (Batch.hs is `++ lemma._lName ++ intercalate "-" proofPath`).
 /// HS's single-case methods use the empty case name, so the path's first
 /// element is usually `""` and a real label reads `…_<lemma>-<case1>-<case2>`.
-fn trace_output_label(theory_name: &str, lemma_name: &str, path: &[String]) -> String {
+fn trace_output_label(
+    options: GraphOptions,
+    theory_name: &str,
+    lemma_name: &str,
+    path: &[String],
+) -> String {
     format!(
-        "trace_{}_{}_{}{}",
+        "trace_{}_{:?}-AS{}-CL{}-A{}-C{}-{}_{}{}",
         theory_name,
-        trace_label_options(),
+        options.simplification_level,
+        u8::from(options.show_auto_source),
+        u8::from(options.clustering_similar_names),
+        u8::from(options.abbreviate),
+        u8::from(options.compress),
+        if options.compact { "NB" } else { "NF" },
         lemma_name,
         path.join("-")
     )
@@ -938,9 +942,13 @@ fn wants_trace_output(args: &Args) -> bool {
 /// HS `outputTraces` (Batch.hs), once per input file: the DOT and JSON
 /// writers truncate, so the last file's traces survive. `traces` is in
 /// lemma order, then `proofSystems`' case walk; both writers stream per graph.
-fn write_output_traces(args: &Args, traces: Vec<(String, System)>) -> Result<(), String> {
+fn write_output_traces(
+    args: &Args,
+    opts: GraphOptions,
+    traces: Vec<(String, System)>,
+) -> Result<(), String> {
     use std::io::Write;
-    let opts = tamarin_theory::constraint::system::graph::GraphOptions::default();
+
     if let Some(p) = &args.trace_dot {
         // `intercalate "\n" $ map serializeDot labelledSystems`.  Each graph
         // already ends `}\n`, so the separator yields one blank line between
@@ -1097,6 +1105,7 @@ fn build_prover_session(
 /// `checkAndExtendProver` replay of stored proofs.
 fn prove_theory(
     args: &Args,
+    options: GraphOptions,
     st: &ClosedTheoryLoad,
     opts: &TheoryLoadOptions,
 ) -> Result<ClosedOutcome, RunError> {
@@ -1123,6 +1132,7 @@ fn prove_theory(
     let session = build_prover_session(args, st, opts, heuristic)?;
 
     let theory_name = st.theory.name.clone();
+
     let render = move |l: &tamarin_theory::theory::Lemma, root: ProofNode| {
         let lemma_name = l.name.clone();
         let exists_trace = matches!(
@@ -1140,7 +1150,10 @@ fn prove_theory(
         if want_traces {
             for (path, sys) in tamarin_theory::constraint::solver::search::into_solved_systems(root)
             {
-                lemma_traces.push((trace_output_label(&theory_name, &lemma_name, &path), sys));
+                lemma_traces.push((
+                    trace_output_label(options, &theory_name, &lemma_name, &path),
+                    sys,
+                ));
             }
         }
         let proved = tamarin_theory::pretty_theory::ProvedLemma {
@@ -1194,6 +1207,7 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
     if args.in_files.is_empty() {
         return Err(RunError::Regular("no input files given".to_string()));
     }
+    let graph_options = trace_options(args)?;
     let mut file_results: Vec<FileResult> = Vec::new();
     // `--parse-only` docs, buffered and printed AFTER the file loop: HS
     // (Batch.hs) runs `mapM (processThy "") inFiles` to completion
@@ -1355,11 +1369,11 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             continue;
         }
         st.print_partial_evaluation_trace();
-        let closed = prove_theory(args, &st, &opts)?;
+        let closed = prove_theory(args, graph_options, &st, &opts)?;
         // HS `outputTraces` runs only in this close-and-prove
         // branch, before the theory is rendered.
         if wants_trace_output(args)
-            && let Err(io) = write_output_traces(args, closed.trace_systems)
+            && let Err(io) = write_output_traces(args, graph_options, closed.trace_systems)
         {
             return Err(RunError::GhcException(io));
         }

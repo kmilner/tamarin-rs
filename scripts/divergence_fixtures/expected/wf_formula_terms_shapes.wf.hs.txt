@@ -101,4 +101,10 @@ Formula terms
   you might have forgotten a #-prefix. Sort prefixes can only be
   dropped where this is unambiguous. Moreover, reducible function
   symbols are disallowed.
+
+Unsupported multiplication outside exponents
+============================================
+
+  Lemma `EmAlgApp' has products outside exponents:
+    ∀ #i. (Test( (em('g', 'h')*f('g', 'h')) ) @ #i) ⇒ (⊥)
 */

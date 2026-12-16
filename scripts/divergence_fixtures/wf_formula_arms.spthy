@@ -1,16 +1,14 @@
 // Category: the formula arms of the wellformedness report — which topics one
 // formula trips, and in which order their entries come out.
 //
-// HS `formulaReports` (Theory/Tools/Wellformedness.hs) runs `msum
-// [checkQuantifiers, checkTerms, checkGuarded]` on every annotated formula,
-// in `annFormulas` order (every lemma, then every restriction), and
-// `prettyWfErrorReport` merges only CONSECUTIVE entries of one topic.  The
-// probes:
+// `formulaReports` checks quantifiers, terms, products, guardedness and
+// last atoms on every lemma, then every restriction. The report groups
+// only adjacent entries with the same topic.
 //   - L1 trips the terms AND the guardedness arm, so the terms group splits
 //     around it; L2/L3/L4 show xor/multiset/pair offenders in `Show` form;
 //   - q1/q2/r1 are a run of quantifier-sort entries (a restriction joins the
 //     lemmas' run only because it is last);
-//   - manybad trips all three arms (its offender list wraps), idx drops the
+//   - manybad trips the quantifier, term and guardedness checks (its offender list wraps), idx drops the
 //     binder index, suff reads the sort suffix;
 //   - rA/lB/rC/lD interleave restrictions and lemmas in the source, and the
 //     report still lists every lemma first;

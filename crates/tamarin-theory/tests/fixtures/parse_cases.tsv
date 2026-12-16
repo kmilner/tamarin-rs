@@ -1,7 +1,7 @@
 # The parser accept/reject table; tests/parse_table.rs documents the columns.
 # `hs` is written by scripts/capture_parse_refs.sh, never by hand.
 # A `# ~` line gives the reason for the deliberate divergence of the `~` rows under it.
-# oracle: a75fec7ff13cbfcbb0a67813afb16707e981c06e
+# oracle: 0e88fd511515efc0322c5ee99fa85352540c99a9
 # name	mode	hs	rs	input
 
 # --- Variable grammar per context: a rule, lemma, restriction, macro body or proof goal reads msgvar; a formula reads timepoints with nodevar; equations read llitNoPub; macro and predicate parameters lvar; a process sapicvar (Token.hs, Formula.hs, Sapic.hs).

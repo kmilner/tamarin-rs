@@ -22,7 +22,7 @@ cp -R "$root/tamarin-prover/frontend/src" "$build_dir/frontend/src"
     npm ci --cache "${npm_config_cache:-$gui_dir/npm-cache}" --include=dev --no-audit --no-fund
     npm run build
 )
-for asset in intdot-graph.es.js intdot-staticgraph.es.js intdot-dynamicgraph.es.js intdot-style.css; do
+for asset in intdot-graph.es.js intdot-staticgraph.es.js intdot-dynamicgraph.es.js intdot-message.es.js intdot-style.css; do
     test -s "$build_dir/frontend/dist/$asset" || {
         echo "ERROR: frontend build did not produce $asset" >&2
         exit 1

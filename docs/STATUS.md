@@ -10,7 +10,7 @@ The correctness criterion is byte-identical raw `--prove` output, ignoring
 the volatile header lines (Git revision, compile time, processing time, and
 the `analyzed:` path).
 The proof gate (`scripts/test.sh proof`) compares stdout and exit status for
-the 503 theories in `scripts/parity_corpus.txt`. The explicit list covers
+the 523 theories in `scripts/parity_corpus.txt`. The explicit list covers
 classic and AKE protocols, XOR / bilinear-pairing / multiset theories,
 auto-sources, accountability, SAPiC and upstream regressions. Each runs
 with `--prove` and any per-theory options in `scripts/file_flags.tsv`.
@@ -88,9 +88,10 @@ differences even if the proofs cross-verify. See the [replay results](PERFORMANC
   `--quit-on-warning`, `--saturation`, `--open-chains`, `--no-ndc`,
   `--partial-evaluation=summary|verbose` (abstract-interpretation
   fixpoint, refined-rule re-emission, stderr step trace),
-  `--output-json`/`--output-dot` (solved-trace export; JSON is
-  byte-exact aeson-pretty, DOT is byte-exact whole-document — the
-  `showDot` serializer the interactive graph routes also serve),
+  `--output-json`/`--output-dot` for solved traces and
+  `--graph-simplification=0|1|2|3` (default 2). Level 0 shows the full
+  graph and level 3 collapses internal adversary steps. The interactive
+  graph links clickable goals to their proof methods. Other options include
   `-m/--output-module` for
   `spthy`/`spthytyped`/`msr` (checked theory export), the `--with-maude`
   path, and the `--with-dot`/`--with-json` renderers interactive mode
@@ -126,10 +127,10 @@ all other text is ignored, including incomplete declarations, quotes, and bracke
 - **Tactic regular expressions.** Rust uses `fancy-regex` for tactic selectors.
   Some PCRE constructs accepted by Haskell, including branch-reset groups
   (`(?|...)`), produce a ranking error when the selector is evaluated.
-- **Variable indices.** Explicit suffixes such as `x.1` accept values from
-  zero through `u64::MAX`. When a fresh-variable supply or a substitution
-  shift exceeds that range, processing stops with `variable index space exhausted`.
-  Haskell uses unbounded integers.
+- **Variable indices.** Rust uses `u64` for explicit suffixes such as `x.1`
+  and for generated variables. Haskell uses unbounded integers. Keep indices
+  well below `u64::MAX` because fresh names and substitution shifts can
+  cause the prover to panic with `variable index space exhausted`.
 - **Unicode character classes.** Identifiers, whitespace, fact-name
   capitalisation and case-insensitive comparisons use Rust's `char`
   methods (`is_alphanumeric`, `is_whitespace`, `is_uppercase`,

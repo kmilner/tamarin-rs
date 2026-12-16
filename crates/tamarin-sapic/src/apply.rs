@@ -19,6 +19,10 @@
 //! injection applies them here too, recording the pre-macro rule as the
 //! `cprRuleE` half `closeProtoRule` keeps (lib/theory/src/Rule.hs).
 
+use std::collections::BTreeSet;
+use tamarin_theory::fact::fact_tag_name;
+use tamarin_theory::formula::LNFormula;
+use tamarin_theory::sapic::{PlainProcess, Process, SapicAction};
 use tamarin_theory::wellformedness::WfError;
 
 use tamarin_theory::elaborate::{add_restriction, lifted_add_proto_rule, ElabError};
@@ -100,8 +104,32 @@ pub fn apply_sapic(thy: &mut Theory, user_set_heuristic: bool) -> Result<Vec<WfE
     // generated one, e.g. `rule Init` beside a `process:`, is a
     // `duplicate rule` unless the open rules are equal.
     let predicates: Vec<Predicate> = thy.predicates().cloned().collect();
+    let user_names = user_names(thy, typed);
+    let first_generated = thy.items.len();
     for rule in translation.rules {
         lifted_add_proto_rule(thy, rule, Vec::new(), &predicates, &macros, true)?;
+    }
+
+    let mut restricted_actions = BTreeSet::new();
+    for item in &thy.items[first_generated..] {
+        if let tamarin_theory::theory::TheoryItem::Restriction(r) = item {
+            restricted_actions.insert(r.name.clone());
+        }
+    }
+    for restriction in &translation.restrictions {
+        formula_action_names(&restriction.formula, &mut restricted_actions);
+    }
+    for (kind, name) in user_names {
+        let reserved = if kind == "action" {
+            &restricted_actions
+        } else {
+            &translation.internal_facts
+        };
+        if reserved.contains(&name) {
+            return Err(ElabError { message: format!(
+                "The {kind} name {name} is reserved: the process translation uses it for {kind}s of its own. Rename the {kind} in the process or rule that uses it."
+            ) });
+        }
     }
 
     // `foldM liftedAddRestriction th1 rest` over the global restrictions
@@ -131,6 +159,62 @@ pub fn apply_sapic(thy: &mut Theory, user_set_heuristic: bool) -> Result<Vec<WfE
     Ok(wf_report)
 }
 
+fn formula_action_names(f: &LNFormula, names: &mut BTreeSet<String>) {
+    tamarin_theory::formula::for_each_formula_atom(f, &mut |atom| {
+        if let tamarin_theory::atom::ProtoAtom::Action(_, fact) = atom {
+            names.insert(fact_tag_name(&fact.tag).to_owned());
+        }
+    });
+}
+
+fn user_names(thy: &Theory, process: &PlainProcess) -> Vec<(&'static str, String)> {
+    let mut actions = Vec::new();
+    let mut facts = Vec::new();
+    tamarin_theory::sapic::for_each_process(process, &mut |node| match node {
+        Process::Action(SapicAction::Event(f), _, _) => {
+            actions.push(("action", fact_tag_name(&f.tag).to_owned()))
+        }
+        Process::Action(
+            SapicAction::Msr {
+                prems, acts, concs, ..
+            },
+            _,
+            _,
+        ) => {
+            actions.extend(
+                acts.iter()
+                    .map(|f| ("action", fact_tag_name(&f.tag).to_owned())),
+            );
+            facts.extend(
+                prems
+                    .iter()
+                    .chain(concs)
+                    .map(|f| ("fact", fact_tag_name(&f.tag).to_owned())),
+            );
+        }
+        _ => {}
+    });
+    actions.extend(facts);
+    for rule in thy.rules() {
+        for member in std::iter::once(rule.rule_e()).chain(&rule.rule_ac) {
+            actions.extend(
+                member
+                    .actions
+                    .iter()
+                    .map(|f| ("action", fact_tag_name(&f.tag).to_owned())),
+            );
+            actions.extend(
+                member
+                    .premises
+                    .iter()
+                    .chain(&member.conclusions)
+                    .map(|f| ("fact", fact_tag_name(&f.tag).to_owned())),
+            );
+        }
+    }
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,7 +241,7 @@ mod tests {
     }
 
     /// The `tamarin-prover: <show e>` texts of the exceptions SAPIC typing
-    /// and translation throw, as the pinned oracle (a75fec7f) prints them.
+    /// and translation throw, as the Haskell prover prints them.
     #[test]
     fn translation_exceptions_print_as_haskell_shows_them() {
         for (body, want) in [

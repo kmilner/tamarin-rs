@@ -4,39 +4,10 @@
 //! Port of HS `formulaReports` (Wellformedness.hs) — the
 //! wellformedness pass over every lemma / restriction formula.
 //!
-//! For each annotated formula, upstream concatenates the quantifier-sort,
-//! formula-term, guardedness and `last`-atom reports, in that order.
-//!
-//! Two consequences the report bytes depend on:
-//!
-//!   * `WfErrorReport = [WfError]`, so the list monad's `msum` is `concat`
-//!     and `<$>` is `map`: all four checks run UNCONDITIONALLY for every
-//!     formula and their findings are concatenated. A formula that trips
-//!     several checks receives a report for each.
-//!   * The four topics are emitted PER FORMULA, so they interleave in item
-//!     order, and a topic REOPENS after an intervening one.  Since
-//!     `prettyWfErrorReport` groups with `groupOn fst = groupBy ((==) `on`
-//!     fst)` (Extension/Prelude.hs), which only merges CONSECUTIVE
-//!     entries, each run gets its own underlined header — e.g. `Formula
-//!     terms` / `Formula guardedness` / `Formula terms` for three lemmas
-//!     where only the middle one is unguardable.  Splicing all findings of
-//!     one topic together instead would collapse those runs into a single
-//!     header and reorder the bodies.
-//!
-//! `annFormulas` is `lemmas <|> restrictions`, and `<|>` on lists is `++`,
-//! so it is ALL lemmas (theory order) followed by ALL restrictions (theory
-//! order) — not a single interleaved item walk.
-//!
-//! The formulas the four arms read are macro- and predicate-expanded:
-//! `annFormulas` applies `applyMacroInFormula (theoryMacros thy)` itself, and
-//! predicates are inlined at PARSE time
-//! (`liftedAddLemma`→`expandLemma`→`expandFormula`, Theory/Text/Parser.hs;
-//! `liftedAddRestriction`→`expandRestriction`).  The elaborated
-//! [`Lemma::formula`](crate::theory::Lemma::formula) and
-//! [`Restriction::formula`](crate::restriction::ProtoRestriction::formula) are
-//! that formula: `elaborate` inlines the predicates and applies the theory's
-//! macros as it builds each item, so all four checks see the inlined
-//! predicate bodies — including their terms and their quantifiers.
+//! Visit lemmas first, then restrictions, in source order within each group.
+//! Elaboration expands macros and predicates before these checks.
+//! Every check runs for each formula. The printer groups only consecutive
+//! findings with the same topic, so a topic can have several headings.
 
 use tamarin_term::lterm::LSort;
 
@@ -71,9 +42,8 @@ fn ann_formulas(thy: &Theory) -> Vec<(String, &LNFormula)> {
     lemmas
 }
 
-/// Port of HS `formulaReports` (Wellformedness.hs): one pass over
-/// `annFormulas` running `checkQuantifiers`, `checkTerms`, `checkGuarded` and `checkNoLast`
-/// per formula, so the four topics interleave exactly as HS emits them.
+/// Check quantifiers, terms, products outside exponents, guardedness and
+/// last atoms in the order used by `formulaReports` (Wellformedness.hs).
 ///
 /// `thy` is the TRANSLATED theory — HS's single `checkWellformedness` runs on
 /// the `OpenTranslatedTheory` (`checkTranslatedTheory`,
@@ -86,11 +56,22 @@ pub fn formula_reports(thy: &Theory) -> Vec<WfError> {
     let sig = &thy.signature;
     let mut out: Vec<WfError> = Vec::new();
     for (header, fm) in ann_formulas(thy) {
-        // HS `msum [checkQuantifiers, checkTerms, checkGuarded, checkNoLast]` = `concat`:
+        // HS `msum [checkQuantifiers, checkTerms, formulaProductsReport, checkGuarded, checkNoLast]` = `concat`:
         // every arm runs for every formula, findings concatenated in this
         // order (Wellformedness.hs).
         out.extend(check_quantifiers(&header, fm));
         out.extend(check_terms(sig, &header, fm));
+        let mut products = Vec::new();
+        if crate::formula::formula_terms(fm).into_iter().any(|term| {
+            crate::rule::products_outside_exponents(term, &mut products);
+            !products.is_empty()
+        }) {
+            out.push(WfError::underlined_block(
+                super::mult::UNSUPPORTED_MULTIPLICATION_TOPIC,
+                Doc::text(format!("{header} has products outside exponents:"))
+                    .above_g(crate::pretty_formula::lnformula_doc(fm).nest(2)),
+            ));
+        }
         out.extend(check_guarded_entry(&header, fm));
         let mut has_last = false;
         crate::formula::for_each_formula_atom(fm, &mut |atom| {

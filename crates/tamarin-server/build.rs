@@ -62,17 +62,6 @@ fn main() {
         "GUI build failed ({status}); see the npm output above"
     );
     let dist = gui.join("frontend/dist");
-    for name in [
-        "intdot-graph.es.js",
-        "intdot-staticgraph.es.js",
-        "intdot-dynamicgraph.es.js",
-        "intdot-style.css",
-    ] {
-        assert!(
-            fs::metadata(dist.join(name)).is_ok_and(|metadata| metadata.len() > 0),
-            "GUI build did not produce {name}"
-        );
-    }
     let mut assets = BTreeMap::new();
     collect(&upstream.join("data"), "", &mut assets, true);
     let mut frontend = BTreeMap::new();

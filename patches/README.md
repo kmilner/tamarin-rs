@@ -1,13 +1,13 @@
 # Haskell oracle patch series
 
 This branch tracks merged upstream Tamarin changes at
-`a75fec7ff13cbfcbb0a67813afb16707e981c06e` plus the one pending upstream PR
+`0e88fd511515efc0322c5ee99fa85352540c99a9` plus the one pending upstream PR
 listed in [`series`](series), which `./setup.sh testing` applies, in order, to a
 worktree of the pinned submodule. The submodule itself stays pristine.
 
 | Patch | Upstream | Notes |
 |---|---|---|
-| `tamarin-prover-pr-992.patch` | [PR #992](https://github.com/tamarin-prover/tamarin-prover/pull/992) | Warn about user equations at an AC operator that are not AC-coherent ("AC Coherence Warning"), apply `[convergent]` per `equations` block, and never treat an equation with an AC symbol in its left-hand side as subterm convergent. Captured at `062eea3f5f43474abe5de293a39e4e93b4ee06d7` as its merge into this pin; the PR's base `0e533bd4` is an ancestor of the pin. |
+| `tamarin-prover-pr-992.patch` | [PR #992](https://github.com/tamarin-prover/tamarin-prover/pull/992) | Warn about user equations at an AC operator that are not AC-coherent ("AC Coherence Warning"), apply `[convergent]` per `equations` block, and never treat an equation with an AC symbol in its left-hand side as subterm convergent. Captured at `062eea3f5f43474abe5de293a39e4e93b4ee06d7` and adapted to the updated Alethea regression outputs at this pin. |
 
 When tracking pending upstream work, keep one incremental patch per PR in a
 separate branch, including stacked PRs, so each patch can be removed on merge.

@@ -69,8 +69,20 @@ try {
 
     await page.goto(base + proof.redirect.replace('/overview/', '/intdot/'));
     await page.locator('dot-graph-viz svg g.node').first().waitFor({ state: 'visible' });
+
+    // In issue193 the first case has an open Key premise on rule TWO.
+    await page.goto(`${base}/thy/trace/2/overview/proof/debug/_`);
+    const method = page.locator('a.proof-method[data-goal="#i:p1"]');
+    const href = await method.getAttribute('href');
+    const badge = page.frameLocator('iframe').first().locator('text.graph-goal-number').filter({ hasText: /^1$/ });
+    const [applied] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === href),
+        badge.click(),
+    ]);
+    assert.equal(applied.status(), 200);
+    await page.waitForURL(url => url.pathname === '/thy/trace/3/overview/proof/debug/_/ONE');
     assert.deepEqual(errors, [], 'Browser errors');
-    console.log('GUI smoke test passed: standalone binary, page load, embedded and standalone graphs, SVG.');
+    console.log('GUI smoke test passed for embedded and standalone graphs, SVG and proof method selection.');
 } catch (error) {
     console.error(output);
     throw error;

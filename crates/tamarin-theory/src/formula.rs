@@ -29,11 +29,11 @@ use crate::atom::{
     SyntacticAtom, SyntacticSugar, Unit2,
 };
 use crate::elaborate::{
-    fact_to_lnfact, fact_to_sapic_fact, term_to_vterm, varspec_to_lvar, varspec_to_sapic, ElabError,
+    copy_fact_annotations, fact_tag_of, term_to_vterm, varspec_to_lvar, varspec_to_sapic, ElabError,
 };
 use crate::fact::Fact;
 use crate::predicate::smaller_fact;
-use crate::sapic::{default_sapic_node_type, SapicFormula, SapicLNFact, SapicLVar};
+use crate::sapic::{default_sapic_node_type, SapicFormula, SapicLVar};
 use tamarin_parser::ast as p;
 use tamarin_term::lterm::{fresh_lvar, BVar, LNTerm, LSort, LVar, Name};
 use tamarin_term::macro_expand::{apply_macros, ln_macros_to_bn_macros, LNMacro};
@@ -524,7 +524,21 @@ pub trait FormulaVars {
     fn hint(v: &Self::Var) -> (String, LSort);
 
     /// The fact converter, over the same terms.
-    fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<Fact<VTerm<Name, Self::Var>>, ElabError>;
+    fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<Fact<VTerm<Name, Self::Var>>, ElabError> {
+        let args = f
+            .args
+            .iter()
+            .map(|t| term_to_vterm::<Self>(t, sig))
+            .collect::<Result<_, _>>()?;
+        Ok(Fact::new(fact_tag_of(f), args).with_annotations(copy_fact_annotations(f)))
+    }
+
+    /// Only embedded SAPIC rules admit matched variables in formulas.
+    fn pattern_var(_: &p::VarSpec) -> Result<Self::Var, ElabError> {
+        Err(ElabError {
+            message: "pattern match in a term position".into(),
+        })
+    }
 }
 
 /// HS's `msgvar`/`nodevar` instantiation (Theory/Text/Parser/Formula.hs).
@@ -546,10 +560,6 @@ impl FormulaVars for MsgVars {
 
     fn hint(v: &LVar) -> (String, LSort) {
         lvar_hint(v)
-    }
-
-    fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<Fact<LNTerm>, ElabError> {
-        fact_to_lnfact(f, sig)
     }
 }
 
@@ -578,10 +588,49 @@ impl FormulaVars for SapicVars {
     fn hint(v: &SapicLVar) -> (String, LSort) {
         (v.var.name.to_string(), v.var.sort)
     }
+}
 
-    fn fact(f: &p::Fact, sig: &MaudeSig) -> Result<SapicLNFact, ElabError> {
-        fact_to_sapic_fact(f, sig)
+/// In an embedded restriction, `All x` closes `x` but leaves `=x` free.
+/// Keep the pattern tag until quantifiers have been resolved (Parser/Sapic.hs).
+pub(crate) fn sapic_restriction(f: &p::Formula, sig: &MaudeSig) -> Result<SapicFormula, ElabError> {
+    struct PatternVars;
+    impl FormulaVars for PatternVars {
+        type Var = (bool, SapicLVar);
+
+        fn var(v: &p::VarSpec) -> Self::Var {
+            (v.matched_binder, SapicVars::var(v))
+        }
+
+        fn pattern_var(v: &p::VarSpec) -> Result<Self::Var, ElabError> {
+            Ok((true, SapicVars::var(v)))
+        }
+
+        fn node_var(v: &p::VarSpec) -> Self::Var {
+            (false, SapicVars::node_var(v))
+        }
+
+        fn hint((_, v): &Self::Var) -> (String, LSort) {
+            SapicVars::hint(v)
+        }
     }
+    let closed = from_parser_with::<PatternVars>(f, sig)?;
+    Ok(map_free_vars(closed, |(_, v)| v.clone()))
+}
+
+/// Transform free variables while preserving binder hints and De Bruijn indices.
+pub(crate) fn map_free_vars<V, W: Clone + Ord>(
+    f: SyntacticNFormula<V>,
+    convert: impl Fn(&V) -> W,
+) -> SyntacticNFormula<W> {
+    map_atoms(f, &mut |_, a| {
+        map_atom(a, &mut |t| {
+            map_lits(t, &mut |l| match l {
+                Lit::Con(c) => Lit::Con(*c),
+                Lit::Var(BVar::Bound(i)) => Lit::Var(BVar::Bound(*i)),
+                Lit::Var(BVar::Free(v)) => Lit::Var(BVar::Free(convert(v))),
+            })
+        })
+    })
 }
 
 /// Build a [`SyntacticLNFormula`] from the parser's formula AST the way HS's
@@ -699,7 +748,7 @@ fn free_term<F: FormulaVars>(
     t: &p::Term,
     sig: &MaudeSig,
 ) -> Result<VTerm<Name, BVar<F::Var>>, ElabError> {
-    term_to_vterm(t, sig, &F::var).map(|t| lift_free(&t))
+    term_to_vterm::<F>(t, sig).map(|t| lift_free(&t))
 }
 
 /// HS `nodevarTerm = lit . Var <$> nodep` (Theory/Text/Parser/Formula.hs):
@@ -1081,6 +1130,7 @@ mod tests {
 
     fn parser_var(name: &str, sort: LSort) -> p::Term {
         p::Term::Var(p::VarSpec {
+            matched_binder: false,
             name: name.to_string(),
             idx: 0,
             sort,

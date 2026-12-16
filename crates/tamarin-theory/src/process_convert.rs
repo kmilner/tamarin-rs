@@ -23,12 +23,11 @@
 use std::collections::BTreeSet;
 
 use tamarin_parser::ast as p;
+use tamarin_term::lterm::LVar;
 use tamarin_term::maude_sig::MaudeSig;
 // A variable literal of a SAPIC term and a SAPIC binder are the same reading
 // of a `VarSpec`, so both come from one definition.
-use crate::elaborate::{
-    fact_to_sapic_fact, map_formula_terms, term_to_sapic_term, varspec_to_sapic,
-};
+use crate::elaborate::{fact_to_sapic_fact, term_to_sapic_term, varspec_to_sapic};
 use crate::formula::sapic_from_parser;
 use crate::sapic::{
     PlainProcess, Process, ProcessCombinator, ProcessParsedAnnotation, SapicAction, SapicLVar,
@@ -91,18 +90,8 @@ pub(crate) fn action(
         // translated by `baseTransAction` Lock/Unlock (Basetranslation.hs).
         p::SapicAction::Lock(t) => Ok(SapicAction::Lock(term(t, sig)?)),
         p::SapicAction::Unlock(t) => Ok(SapicAction::Unlock(term(t, sig)?)),
-        // Embedded MSR rule `[l]--[a]->[r]` (optionally with `restricting φ`).
-        // HS (Parser/Sapic.hs):
-        //   let matchVars = foldMap (foldMap extractMatchingVariables) l
-        //   let f = fmap (fmap unpattern); g = fmap (fmap unpatternVar)
-        //   if validMSR S.empty (l,a,r) then MSR (f l) (f a) (f r) (g phi) matchVars
-        // i.e. match-vars come from the PREMISES only; every fact row is
-        // `unpattern`ed (the `=v` markers stripped), and the embedded
-        // restriction formulas get `unpatternVar` — their `=v` markers are
-        // stripped too, without contributing match-vars.  HS reads those
-        // formulas with `sapicpatternvar` and strips the pattern tag
-        // afterwards, so the marker goes before the locally-nameless formula
-        // is built and `sapic_from_parser` never meets a `PatMatch` term.
+        // Only premise matches contribute to match_vars. Restriction formulas
+        // resolve their own quantifiers before dropping the pattern tags.
         p::SapicAction::Msr {
             prems,
             acts,
@@ -131,7 +120,7 @@ pub(crate) fn action(
                 rest: restrictions
                     .iter()
                     .map(|f| {
-                        sapic_from_parser(&formula_unpattern(f), sig)
+                        crate::formula::sapic_restriction(f, sig)
                             .map_err(|e| ConvertError::new(e.message))
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -160,20 +149,11 @@ fn fact_unpattern(
     fact(&f2, sig)
 }
 
-/// HS `g = fmap (fmap unpatternVar)` over an embedded restriction formula
-/// (Parser/Sapic.hs): strip every `=v` (`PatMatch`) marker from the
-/// formula's terms.  No match-vars are collected — HS takes `matchVars` from
-/// the premises only.
-fn formula_unpattern(f: &p::Formula) -> p::Formula {
-    map_formula_terms(f, &|t| strip_pat_match(t, &mut BTreeSet::new()))
-}
-
 /// Convert a parser combinator into a theory `ProcessCombinator<SapicLVar>`.
 ///
 /// Mirrors the SAPIC parser's combinator construction
 /// (`Theory.Text.Parser.Sapic`): `Parallel`/`Ndc` are nullary; `if t1 = t2`
-/// becomes `CondEq t1 t2`; `if frml` becomes `Cond frml`; `lookup`/`let`
-/// become `Lookup`/`Let`.
+/// becomes `CondEq t1 t2`, `if frml` becomes `Cond frml`, and `lookup` becomes `Lookup`.
 pub(crate) fn combinator(
     c: &p::ProcessComb,
     sig: &MaudeSig,
@@ -200,20 +180,6 @@ pub(crate) fn combinator(
             term(t, sig)?,
             varspec_to_sapic(v),
         )),
-        // `let pat = value in P [else Q]`.  HS
-        // `ProcessComb (Let (unpattern t1) t2 (extractMatchingVariables t1))`
-        // (Parser/Sapic.hs).  The parser-AST pattern `pat` may contain
-        // `=t` (`PatMatch`) match markers; we split them out into `match_vars`
-        // and `unpattern` the rest into the `left` term.
-        p::ProcessComb::Let { pat, value } => {
-            let (left, match_vars) = convert_let_pattern(pat, sig)?;
-            let right = term(value, sig)?;
-            Ok(ProcessCombinator::Let {
-                left,
-                right,
-                match_vars,
-            })
-        }
     }
 }
 
@@ -279,30 +245,76 @@ fn strip_pat_match(t: &p::Term, match_vars: &mut BTreeSet<SapicLVar>) -> p::Term
 /// Convert a parser process into a `PlainProcess`. Nodes start with an empty
 /// [`ProcessParsedAnnotation`] except that `(P) @ location` sets the root
 /// node's location. Names/back-substitution are filled in by later passes
-/// (`propagate_names`, `rename_unique`). Process-call policy is the only part
-/// that depends on the surrounding definition environment, so it is supplied
-/// by the caller (`process_inline`).
+/// (`propagate_names`, `rename_unique`).
+pub fn convert_process(proc: &p::Process, sig: &MaudeSig) -> Result<PlainProcess, ConvertError> {
+    crate::process_inline::convert_process_with_defs(proc, &Default::default(), sig)
+}
+
+/// Shared recursive parser-process conversion. Process-call policy is the
+/// only part that depends on the surrounding definition environment, so it is
+/// supplied by the caller rather than duplicating this complete tree walk in
+/// `process_inline`.
 pub(crate) fn convert_process_with<F>(
     proc: &p::Process,
     sig: &MaudeSig,
+    used: &mut Vec<LVar>,
     resolve_call: &mut F,
 ) -> Result<PlainProcess, ConvertError>
 where
-    F: FnMut(&str, &[p::Term], &MaudeSig) -> Result<PlainProcess, ConvertError>,
+    F: FnMut(&str, &[p::Term], &MaudeSig, &[LVar]) -> Result<PlainProcess, ConvertError>,
 {
     let ann = ProcessParsedAnnotation::empty();
     match proc {
         p::Process::Null => Ok(Process::Null(ann)),
-        p::Process::Action { action: act, body } => Ok(Process::Action(
-            action(act, sig)?,
-            ann,
-            Box::new(convert_process_with(body, sig, resolve_call)?),
-        )),
+        p::Process::Action { action: act, body } => {
+            let ac = action(act, sig)?;
+            let mut vars = BTreeSet::new();
+            ac.for_each_field(crate::sapic_scope::collect_vars(&mut vars));
+            used.extend(vars.into_iter().map(|v| v.var));
+            let body = convert_process_with(body, sig, used, resolve_call)?;
+            Ok(Process::Action(ac, ann, Box::new(body)))
+        }
         p::Process::Comb { comb, left, right } => {
-            let l = Box::new(convert_process_with(left, sig, resolve_call)?);
-            let r = Box::new(convert_process_with(right, sig, resolve_call)?);
             let c = combinator(comb, sig)?;
-            Ok(Process::Comb(c, ann, l, r))
+            let start = used.len();
+            if let ProcessCombinator::Lookup(_, v) = &c {
+                used.push(v.var);
+            }
+            let l = convert_process_with(left, sig, used, resolve_call)?;
+            used.truncate(start);
+            let r = convert_process_with(right, sig, used, resolve_call)?;
+            Ok(Process::Comb(c, ann, Box::new(l), Box::new(r)))
+        }
+        p::Process::Let {
+            bindings,
+            body,
+            otherwise,
+        } => {
+            // Expand the shared else once in the caller's scope, before
+            // lowering the group to nested binary lets (Parser/Sapic.hs).
+            let start = used.len();
+            let mut lets = Vec::with_capacity(bindings.len());
+            for (pat, value) in bindings {
+                let (left, match_vars) = convert_let_pattern(pat, sig)?;
+                used.extend(
+                    crate::sapic::frees_sapic_term(&left)
+                        .into_iter()
+                        .map(|v| v.var),
+                );
+                lets.push(ProcessCombinator::Let {
+                    left,
+                    right: term(value, sig)?,
+                    match_vars,
+                });
+            }
+            let mut body = convert_process_with(body, sig, used, resolve_call)?;
+            used.truncate(start);
+            let failure = convert_process_with(otherwise, sig, used, resolve_call)?;
+            let failures = std::iter::repeat_n(failure, bindings.len());
+            for (binding, failure) in lets.into_iter().rev().zip(failures) {
+                body = Process::Comb(binding, ann.clone(), Box::new(body), Box::new(failure));
+            }
+            Ok(body)
         }
         // `!P` parses to `ProcessAction Rep mempty P` in HS
         // (Theory.Text.Parser.Sapic, replication branch); mirror by emitting a
@@ -310,14 +322,14 @@ where
         p::Process::Replication(body) => Ok(Process::Action(
             SapicAction::Rep,
             ann,
-            Box::new(convert_process_with(body, sig, resolve_call)?),
+            Box::new(convert_process_with(body, sig, used, resolve_call)?),
         )),
-        p::Process::Call { name, args } => resolve_call(name, args, sig),
+        p::Process::Call { name, args } => resolve_call(name, args, sig, used),
         p::Process::AtAnnotation(inner, location) => {
             // HS `processAddAnnotation p (mempty { location = Just m })`:
             // attach the converted location to the root of the parenthesised
             // process, preserving any annotation already present there.
-            let converted = convert_process_with(inner, sig, resolve_call)?;
+            let converted = convert_process_with(inner, sig, used, resolve_call)?;
             let mut location_ann = ProcessParsedAnnotation::empty();
             location_ann.location = Some(term(location, sig)?);
             Ok(add_root_annotation(converted, location_ann))

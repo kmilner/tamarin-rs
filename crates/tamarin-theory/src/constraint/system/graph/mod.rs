@@ -119,6 +119,9 @@ pub fn system_to_graph<'a>(sys: &'a System, options: &GraphOptions) -> Graph<'a>
     };
     let simplified = working.as_deref().unwrap_or(sys);
     let mut repr = compute_basic_graph_repr(simplified);
+    if options.simplification_level == SimplificationLevel::SL3 {
+        repr::collapse_adversary_steps(&mut repr);
+    }
     if options.clustering_similar_names {
         add_intelligent_cluster_using_similar_names(&mut repr);
     } else {
