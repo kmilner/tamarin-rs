@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tamarin_term::function_symbols::{CSym, FunSym};
 use tamarin_term::lterm::{LNTerm, LSort, LVar};
-use tamarin_term::pretty::{pretty_lnterm, pretty_nterm};
+use tamarin_term::pretty::{pretty_lnterm, pretty_nterm, write_nterm_flat};
 use tamarin_term::term::{is_pair, Term};
 use tamarin_term::vterm::Lit;
 
@@ -266,11 +266,17 @@ fn dump_rule_info(buf: &mut String, info: &RuleInfo<ProtoRuleACInstInfo, IntrRul
     }
 }
 
+/// The fact's name, then each term as `pretty_lnterm` spells it.  The terms
+/// go through `write_nterm_flat`, which writes that same text without
+/// building and laying out a `Doc`: only the words matter here, and laying
+/// out every fact term of a large graph cost more than the rest of the graph
+/// together.
 fn dump_fact(buf: &mut String, fa: &LNFact) {
     use std::fmt::Write as _;
     let _ = write!(buf, "{}", crate::fact::fact_tag_name(&fa.tag));
     for t in fa.terms().iter() {
-        let _ = write!(buf, "{} ", pretty_lnterm(t));
+        write_nterm_flat(buf, t);
+        buf.push(' ');
     }
 }
 
@@ -714,5 +720,50 @@ mod tests {
         let name = lookup_abbreviation(&abbrevs, &enc).expect("senc term should be abbreviated");
         // HS skips SE1 (taken by the rule name) and uses SE2.
         assert_eq!(name, &var("SE2", LSort::Msg));
+    }
+
+    // `collect_all_names` splits one buffer into words, so `dump_fact` must
+    // keep writing the text it wrote when it laid every term out: the fact
+    // name, then each term's `pretty_lnterm` spelling and a space.  The name
+    // runs straight into the first term, so `St(senc(m, ~k))` gives the word
+    // `STSENC`, and a term writer that put a space there would change the
+    // name set.
+    #[test]
+    fn dump_fact_writes_the_pretty_lnterm_spelling() {
+        use crate::fact::{Fact, FactTag, Multiplicity};
+        use tamarin_term::function_symbols::{exp_sym, pair_sym};
+
+        let enc = f_app_no_eq(
+            senc_sym(),
+            vec![var("m", LSort::Msg), var("k", LSort::Fresh)],
+        );
+        let power = f_app_no_eq(
+            exp_sym(),
+            vec![var("g", LSort::Msg), var("x", LSort::Fresh)],
+        );
+        let pair = f_app_no_eq(pair_sym(), vec![enc.clone(), power.clone()]);
+        let dump = |terms: Vec<LNTerm>| {
+            let fa: LNFact = Fact::new(
+                FactTag::Proto(
+                    Multiplicity::Linear,
+                    tamarin_term::intern::intern_str("St"),
+                    terms.len(),
+                ),
+                terms,
+            );
+            let mut expected = crate::fact::fact_tag_name(&fa.tag);
+            for t in fa.terms().iter() {
+                expected.push_str(&pretty_lnterm(t));
+                expected.push(' ');
+            }
+            let mut dumped = String::new();
+            dump_fact(&mut dumped, &fa);
+            assert_eq!(dumped, expected);
+            dumped
+        };
+        assert_eq!(dump(vec![]), "St");
+        assert_eq!(dump(vec![enc.clone()]), "Stsenc(m, ~k) ");
+        assert_eq!(dump(vec![power.clone(), enc]), "Stg^~x senc(m, ~k) ");
+        assert_eq!(dump(vec![pair, power]), "St<senc(m, ~k), g^~x> g^~x ");
     }
 }

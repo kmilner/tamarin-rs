@@ -241,6 +241,151 @@ fn split_pair<'a, L>(t: &'a Term<L>, out: &mut Vec<&'a Term<L>>) {
     }
 }
 
+/// Append exactly the text [`pretty_nterm`] lays out on one line (what
+/// [`pretty_lnterm`] returns), without building a `Doc`.
+///
+/// On one line `fcat` joins its items with nothing and `fsep` with one
+/// space, and `nest` has no effect, so each arm of [`pretty_term`] has a
+/// fixed spelling: the arms below follow it in the same order and with the
+/// same guards.  The walk keeps its own stack, so a deeply nested term cannot
+/// overflow the native one.  `every_shape_row_prints_its_pretty_and_show_forms`
+/// pins it to the `Doc` printer for every arm.
+///
+/// One difference: a `pair` application whose arity is not 2 spells as a
+/// plain function call here, where [`pretty_term`] would recurse forever
+/// (`split` returns the term itself).  Such a term is never built.
+pub fn write_nterm_flat<V: fmt::Display>(buf: &mut String, t: &VTerm<Name, V>) {
+    enum Piece<'a, V> {
+        Term(&'a VTerm<Name, V>),
+        Text(Cow<'a, str>),
+    }
+    /// `lead`, the items separated by `sepa`, then `finish`: `fcat` of
+    /// `punctuate (text sepa)` (`ppTerms`), or `fsep` of `punctuate comma`
+    /// (`ppFun`, where the space after the comma comes from `fsep`).
+    fn list<'a, V>(
+        seq: &mut Vec<Piece<'a, V>>,
+        lead: Cow<'a, str>,
+        sepa: Cow<'a, str>,
+        finish: Cow<'a, str>,
+        items: Vec<Piece<'a, V>>,
+    ) {
+        seq.push(Piece::Text(lead));
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                seq.push(Piece::Text(sepa.clone()));
+            }
+            seq.push(item);
+        }
+        seq.push(Piece::Text(finish));
+    }
+    let name = |sym: &'static [u8]| String::from_utf8_lossy(sym);
+    let mut stack: Vec<Piece<'_, V>> = vec![Piece::Term(t)];
+    // The spelling of one application, in order; pushed reversed below.
+    let mut seq: Vec<Piece<'_, V>> = Vec::new();
+    while let Some(piece) = stack.pop() {
+        let t = match piece {
+            Piece::Text(s) => {
+                buf.push_str(&s);
+                continue;
+            }
+            Piece::Term(t) => t,
+        };
+        match t {
+            Term::Lit(l) => {
+                let _ = write!(buf, "{l}");
+            }
+            Term::App(FunSym::Ac(AcSym::AcFct(sym)), ts) if ts.is_empty() => {
+                buf.push_str(&name(sym.name));
+            }
+            // `ppTerms` with the name in spaces; an `exp` operand in parens.
+            Term::App(FunSym::Ac(o @ AcSym::AcFct(_)), ts) => {
+                let sepa = ac_op_symbol(*o);
+                seq.push(Piece::Text("(".into()));
+                for (i, a) in ts.iter().enumerate() {
+                    if i > 0 {
+                        seq.push(Piece::Text(sepa.clone()));
+                    }
+                    match a {
+                        Term::App(FunSym::NoEq(s), args) if s.is_exp_sym() && args.len() == 2 => {
+                            seq.extend([
+                                Piece::Text("(".into()),
+                                Piece::Term(a),
+                                Piece::Text(")".into()),
+                            ]);
+                        }
+                        _ => seq.push(Piece::Term(a)),
+                    }
+                }
+                seq.push(Piece::Text(")".into()));
+            }
+            Term::App(FunSym::Ac(o), ts) => list(
+                &mut seq,
+                "(".into(),
+                ac_op_symbol(*o),
+                ")".into(),
+                ts.iter().map(Piece::Term).collect::<Vec<_>>(),
+            ),
+            Term::App(FunSym::NoEq(sym), ts) if ts.len() == 2 && sym.is_exp_sym() => {
+                seq.extend([
+                    Piece::Term(&ts[0]),
+                    Piece::Text("^".into()),
+                    Piece::Term(&ts[1]),
+                ]);
+            }
+            Term::App(FunSym::NoEq(sym), ts) if ts.len() == 2 && sym.is_diff_sym() => {
+                seq.extend([
+                    Piece::Text("diff(".into()),
+                    Piece::Term(&ts[0]),
+                    Piece::Text(", ".into()),
+                    Piece::Term(&ts[1]),
+                    Piece::Text(")".into()),
+                ]);
+            }
+            t if crate::term::is_nat_one(t) => buf.push_str("%1"),
+            Term::App(FunSym::NoEq(sym), ts) if ts.len() == 2 && sym.is_pair_sym() => {
+                // `split`: only the right spine unrolls.
+                let mut items = vec![Piece::Term(&ts[0])];
+                let mut rest = &ts[1];
+                while let Term::App(FunSym::NoEq(s), r) = rest {
+                    if !(r.len() == 2 && s.is_pair_sym()) {
+                        break;
+                    }
+                    items.push(Piece::Term(&r[0]));
+                    rest = &r[1];
+                }
+                items.push(Piece::Term(rest));
+                list(&mut seq, "<".into(), ", ".into(), ">".into(), items);
+            }
+            Term::App(FunSym::NoEq(sym), ts) if ts.is_empty() => buf.push_str(&name(sym.name)),
+            Term::App(FunSym::NoEq(sym), ts) => {
+                let lead = Cow::Owned(format!("{}(", name(sym.name)));
+                list(
+                    &mut seq,
+                    lead,
+                    ", ".into(),
+                    ")".into(),
+                    ts.iter().map(Piece::Term).collect(),
+                )
+            }
+            Term::App(FunSym::C(CSym::EMap), ts) => list(
+                &mut seq,
+                Cow::Owned(format!("{}(", name(EMAP_SYM_STRING))),
+                ", ".into(),
+                ")".into(),
+                ts.iter().map(Piece::Term).collect(),
+            ),
+            Term::App(FunSym::List, ts) => list(
+                &mut seq,
+                "LIST(".into(),
+                ", ".into(),
+                ")".into(),
+                ts.iter().map(Piece::Term).collect(),
+            ),
+        }
+        stack.extend(seq.drain(..).rev());
+    }
+}
+
 // ---------------------------------------------------------------------
 // `ShowLit` impls — the literal half of HS `Show (Term a)`.
 // ---------------------------------------------------------------------
@@ -563,14 +708,17 @@ mod tests {
     }
 
     /// Every shape row spells its pretty form flat, through the `String`
-    /// printer and through `Display`, and its `show` form through
-    /// `show_term`.  A literal row's pretty form is also the `Display` of the
-    /// `LVar` or `Name` it holds.
+    /// printer, the `Doc`-free writer and `Display`, and its `show` form
+    /// through `show_term`.  A literal row's pretty form is also the
+    /// `Display` of the `LVar` or `Name` it holds.
     #[test]
     fn every_shape_row_prints_its_pretty_and_show_forms() {
         for (t, pretty, show) in shape_rows() {
             assert_eq!(flat(&t), pretty, "{t:?}");
             assert_eq!(pretty_lnterm(&t), pretty, "{t:?}");
+            let mut written = String::new();
+            write_nterm_flat(&mut written, &t);
+            assert_eq!(written, pretty, "{t:?}");
             assert_eq!(t.to_string(), pretty, "{t:?}");
             assert_eq!(show_term(&t), show, "{t:?}");
             match &t {
@@ -579,6 +727,31 @@ mod tests {
                 Term::App(..) => {}
             }
         }
+    }
+
+    /// `write_nterm_flat` keeps its own stack: a term nested far deeper than
+    /// a 128 KiB thread could recurse through is written on one, and spells
+    /// the same text as the `Doc` printer.
+    #[test]
+    fn writing_a_deep_term_flat_does_not_recurse() {
+        const DEPTH: usize = 5_000;
+        let mut t = var("k", LSort::Fresh);
+        for _ in 0..DEPTH {
+            t = app("f", vec![t]);
+        }
+        let shared = t.clone();
+        let written = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let mut s = String::new();
+                write_nterm_flat(&mut s, &shared);
+                s
+            })
+            .expect("spawn")
+            .join()
+            .expect("the walk fits a 128 KiB stack");
+        let expected = format!("{}~k{}", "f(".repeat(DEPTH), ")".repeat(DEPTH));
+        assert_eq!(written, expected);
     }
 
     /// The `BLTerm` literal type: `Lit Name (BVar LVar)`.
