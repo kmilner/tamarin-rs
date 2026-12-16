@@ -1786,8 +1786,9 @@ fn backend_guard_match(backend: &Backend, action: bool) -> Result<(), ProveError
     let actions = vec![(LVar::new("i", LSort::Node, 0), &subject_fact)];
     let mut by_tag = tamarin_utils::FastMap::default();
     by_tag.insert(subject_fact.tag, vec![0]);
-    let mut out = Vec::new();
-    crate::constraint::solver::simplify::try_match_all_guards(
+    use crate::constraint::solver::simplify::{try_match_all_guards, GuardResults};
+    let mut out = GuardResults::default();
+    try_match_all_guards(
         &h,
         &[x, y, t],
         &[&guard],
@@ -1798,7 +1799,7 @@ fn backend_guard_match(backend: &Backend, action: bool) -> Result<(), ProveError
         &[],
         &mut out,
     )?;
-    assert_eq!(out, vec![crate::guarded::gfalse()]);
+    assert_eq!(out.formulas, vec![crate::guarded::gfalse()]);
     Ok(())
 }
 

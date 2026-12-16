@@ -105,6 +105,33 @@ const CASES: &[Case] = &[
         stdout: None,
         stderr: &["unterminated '{'"],
     },
+    // Issue #59: reusing the general union lemma must leave both the
+    // universal claim and the search for a counterexample unchanged.
+    Case {
+        name: "union_ku",
+        inputs: &["union_ku.spthy", "union_ku_guards.spthy"],
+        args: &["--prove", "--quit-on-warning"],
+        rc: 0,
+        stdout: Some(&[
+            "C_before (all-traces): verified",
+            "B_before (exists-trace): falsified - no trace found",
+            "no_extra_copy (all-traces): falsified - found trace",
+            "pair_grouping (all-traces): falsified - found trace",
+            "strict (all-traces): falsified - found trace",
+            "A (all-traces): verified",
+            "C_after (all-traces): verified",
+            "B_after (exists-trace): falsified - no trace found",
+            "via_variable (all-traces): verified",
+            "via_constant (all-traces): verified",
+            "shared (all-traces): verified",
+            "repeated (all-traces): verified",
+            "pattern (all-traces): verified",
+            "selected (all-traces): verified",
+            "distinct (all-traces): verified",
+            "repeated_witness (exists-trace): verified",
+        ]),
+        stderr: &[],
+    },
     // The export modules are not ported.
     Case {
         name: "module_proverif",
