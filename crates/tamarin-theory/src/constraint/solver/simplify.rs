@@ -703,26 +703,29 @@ fn insert_implied_formulas_pass(
                 _ => other_guards.push(a),
             }
         }
-        // HS prepare / sortGAtoms visits actions before equalities. When
-        // KU can match hidden AC groups, first bind variables from other
-        // actions and equalities with a rigid side. Equalities with two
-        // open sides still need the action bindings.
-        let narrow_ku = results.ku.is_some()
-            && driving
-                .iter()
-                .any(|a| matches!(a, ProtoAtom::Action(_, fa) if fa.is_ku()));
-        driving.sort_by_key(|a| match a {
-            ProtoAtom::Action(_, fa) if narrow_ku && fa.is_ku() => 2,
-            ProtoAtom::EqE(s, t)
-                if narrow_ku
-                    && (!atom_has_unbound_pattern_var(s, vars)
-                        || !atom_has_unbound_pattern_var(t, vars)) =>
-            {
-                1
-            }
-            ProtoAtom::EqE(_, _) => 3,
-            _ => 0,
-        });
+        // Prefer simple bindings before AC matching, and structured KU
+        // messages before a wildcard. schedule_guards defers each equality
+        // until at least one side is bound.
+        use tamarin_term::term::Term::Lit;
+        let group_priority = |a: &AAtom<LNTerm>| {
+            let ProtoAtom::Action(t, fa) = a else {
+                return None;
+            };
+            ku::hidden_pattern(t, fa, vars).map(|m| match m {
+                Lit(_) => 4, // any group
+                _ => 3,      // union or product
+            })
+        };
+        if results.ku.is_some() && driving.iter().any(|a| group_priority(a).is_some()) {
+            driving.sort_by_key(|a| match a {
+                ProtoAtom::EqE(Lit(_), Lit(_)) => 0,
+                ProtoAtom::EqE(..) => 2,
+                _ => group_priority(a).unwrap_or(1), // explicit action
+            });
+            crate::guarded::schedule_guards(vars, &mut driving);
+        } else {
+            driving.sort_by_key(|a| matches!(a, ProtoAtom::EqE(..)));
+        }
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
         try_match_all_guards(
@@ -744,9 +747,7 @@ fn insert_implied_formulas_pass(
         return red.insert_formulas(results.formulas);
     }
     if let Some(demands) = results.ku {
-        for (outer, part) in demands.missing(red, fresh.next_index())? {
-            red.require_ku_before(outer, part, false);
-        }
+        demands.apply(red, fresh.next_index())?;
     }
     Ok(SystemOutcome::Linear)
 }
@@ -823,8 +824,7 @@ pub(crate) fn try_match_all_guards(
                 let g_fact_subst = tamarin_term::apply::Apply::apply(g_fact.clone(), acc);
                 let g_time_subst = tamarin_term::subst::apply_vterm(acc, g_time.clone());
                 if let Some(demands) = &mut out.ku
-                    && g_fact_subst.is_ku()
-                    && let Some(pattern) = g_fact_subst.terms().first()
+                    && let Some(pattern) = ku::hidden_pattern(&g_time_subst, &g_fact_subst, vars)
                 {
                     demands.observe(pattern, vars);
                 }

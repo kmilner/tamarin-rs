@@ -132,6 +132,17 @@ const CASES: &[Case] = &[
         ]),
         stderr: &[],
     },
+    Case {
+        name: "ku_restriction",
+        inputs: &["ku_restriction.spthy"],
+        args: &["--prove", "--quit-on-warning"],
+        rc: 0,
+        stdout: Some(&[
+            "contains_ab (exists-trace): falsified - no trace found",
+            "without_b (exists-trace): verified",
+        ]),
+        stderr: &[],
+    },
     // The export modules are not ported.
     Case {
         name: "module_proverif",

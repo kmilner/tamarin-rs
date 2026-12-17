@@ -144,14 +144,17 @@ all other text is ignored, including incomplete declarations, quotes, and bracke
   pair or inverse requires earlier KU of its arguments. For multiset
   union and Diffie–Hellman products, each nonempty proper group of
   operands is also an argument under associativity and commutativity.
-  Multiplicities matter. Haskell visits only the individual flattened
-  operands, so substitution or lemma reuse can change the verdict
+  Multiplicities matter. The pinned Haskell version visits only the
+  individual flattened operands, so substitution or lemma reuse can
+  change the verdict
   ([#59](https://github.com/kmilner/tamarin-rs/issues/59)).
   Rust adds larger groups on demand for KU guards, existing actions and
   KD ordering. An unconstrained guard can still match exponentially many
   groups. These are annotations on normal graphs, separate from protocol
-  trace events. The input restriction on products outside exponents
-  still applies.
+  trace events. A restriction forbidding `KU(a ++ b)` can therefore
+  exclude a trace with `K(a ++ b ++ c)`. TamarinDyLean's trace coverage
+  theorem assumes KU-free restrictions. The input restriction on products
+  outside exponents still applies.
 
 ## Not yet ported
 
