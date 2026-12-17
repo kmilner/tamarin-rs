@@ -1,0 +1,679 @@
+diff --git a/examples/regression/trace/ku-restriction.spthy b/examples/regression/trace/ku-restriction.spthy
+new file mode 100644
+index 000000000..1605502bb
+--- /dev/null
++++ b/examples/regression/trace/ku-restriction.spthy
+@@ -0,0 +1,16 @@
++theory KURestriction
++begin
++
++builtins: multiset
++
++// Restrictions on internal KU annotations can exclude an ordinary K trace.
++restriction no_ab:
++  "All #j. KU('a' ++ 'b') @ j ==> F"
++
++lemma contains_ab: exists-trace
++  "Ex #i. K('a' ++ 'b' ++ 'c') @ i"
++
++lemma without_b: exists-trace
++  "Ex #i. K('a' ++ 'c' ++ 'd') @ i"
++
++end
+diff --git a/examples/regression/trace/ku-restriction.spthy.test.json b/examples/regression/trace/ku-restriction.spthy.test.json
+new file mode 100644
+index 000000000..9a639d0d4
+--- /dev/null
++++ b/examples/regression/trace/ku-restriction.spthy.test.json
+@@ -0,0 +1,12 @@
++{
++  "tests": [
++    {
++      "name": "ku-restriction",
++      "args": ["--prove", "--quit-on-warning"],
++      "contains": [
++        "contains_ab (exists-trace): falsified - no trace found",
++        "without_b (exists-trace): verified"
++      ]
++    }
++  ]
++}
+diff --git a/examples/regression/trace/ku-union.spthy b/examples/regression/trace/ku-union.spthy
+new file mode 100644
+index 000000000..d7d00cd82
+--- /dev/null
++++ b/examples/regression/trace/ku-union.spthy
+@@ -0,0 +1,60 @@
++theory KUUnion
++begin
++
++builtins: multiset
++
++rule Select:
++  [] --[ Selected('a' ++ 'c') ]-> []
++
++lemma via_variable:
++  "All x #i. KU(x ++ 'b') @ i & x = ('a' ++ 'c')
++   ==> Ex #j. KU(x) @ j & j < i"
++
++lemma via_constant:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i
++   ==> Ex #j. KU('a' ++ 'c') @ j & j < i"
++
++lemma counterexample: exists-trace
++  "Ex #i. KU('a' ++ 'b' ++ 'c') @ i
++   & not (Ex #j. KU('a' ++ 'c') @ j & j < i)"
++
++lemma shared:
++  "All #i #j. KU('a' ++ 'b' ++ 'c') @ i & KU('a' ++ 'c' ++ 'd') @ j
++   ==> Ex #k. KU('a' ++ 'c') @ k & k < i & k < j"
++
++lemma distinct:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i & KU('a' ++ 'c') @ i ==> F"
++
++lemma repeated:
++  "All #i. KU('a' ++ 'b' ++ 'a' ++ 'c') @ i
++   ==> Ex #j. KU('a' ++ 'a' ++ 'c') @ j & j < i"
++
++lemma no_extra_copy:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i
++   ==> Ex #j. KU('a' ++ 'a') @ j & j < i"
++
++lemma no_self:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i
++   ==> Ex #j. KU('b' ++ 'c' ++ 'a') @ j & j < i"
++
++lemma open_pattern:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i
++   ==> Ex x #j. KU('a' ++ x) @ j & j < i"
++
++lemma selected:
++  "All #i #k. KU('a' ++ 'b' ++ 'c' ++ 'd') @ i & Selected('a' ++ 'c') @ k
++   ==> Ex x #j. KU(x) @ j & Selected(x) @ k & j < i"
++
++lemma split_union [reuse]:
++  "All x y #i. KU(x ++ y) @ i ==> Ex #j. KU(x) @ j & j < i"
++
++// Reusing split_union must preserve both verdicts.
++lemma via_reuse:
++  "All #i. KU('a' ++ 'b' ++ 'c') @ i
++   ==> Ex #j. KU('a' ++ 'c') @ j & j < i"
++
++lemma counterexample_reuse: exists-trace
++  "Ex #i. KU('a' ++ 'b' ++ 'c') @ i
++   & not (Ex #j. KU('a' ++ 'c') @ j & j < i)"
++
++end
+diff --git a/examples/regression/trace/ku-union.spthy.test.json b/examples/regression/trace/ku-union.spthy.test.json
+new file mode 100644
+index 000000000..ee8a85cd0
+--- /dev/null
++++ b/examples/regression/trace/ku-union.spthy.test.json
+@@ -0,0 +1,23 @@
++{
++  "tests": [
++    {
++      "name": "ku-union",
++      "args": ["--prove", "--quit-on-warning"],
++      "contains": [
++        "via_variable (all-traces): verified",
++        "via_constant (all-traces): verified",
++        "counterexample (exists-trace): falsified - no trace found",
++        "shared (all-traces): verified",
++        "distinct (all-traces): verified",
++        "repeated (all-traces): verified",
++        "no_extra_copy (all-traces): falsified - found trace",
++        "no_self (all-traces): falsified - found trace",
++        "open_pattern (all-traces): verified",
++        "selected (all-traces): verified",
++        "split_union (all-traces): verified",
++        "via_reuse (all-traces): verified",
++        "counterexample_reuse (exists-trace): falsified - no trace found"
++      ]
++    }
++  ]
++}
+diff --git a/lib/theory/src/Theory/Constraint/Solver/Reduction.hs b/lib/theory/src/Theory/Constraint/Solver/Reduction.hs
+index fa67daa1f..c903505ab 100644
+--- a/lib/theory/src/Theory/Constraint/Solver/Reduction.hs
++++ b/lib/theory/src/Theory/Constraint/Solver/Reduction.hs
+@@ -43,6 +43,7 @@ module Theory.Constraint.Solver.Reduction (
+   , insertEdges
+   , insertChain
+   , insertAction
++  , requireKU
+   , insertLess
+   , insertFormula
+   , reducibleFormula
+@@ -383,13 +384,15 @@ insertAction i fa@(Fact _ ann _) = do
+                     return Unchanged
+   where
+     goal = ActionG i fa
+-    -- Here we rely on the fact that the action is new. Otherwise, we might
+-    -- loop due to generating new KU-nodes that are merged immediately.
+-    requiresKU t = do
+-      j <- freshLVar "vk" LSortNode
+-      let faKU = kuFactAnn ann t
+-      insertLess (LessAtom j i Adversary)
+-      void (insertAction j faKU)
++    requiresKU = requireKU i ann
++
++-- | Require an argument of a constructor at a strictly earlier timepoint.
++-- KU uniqueness merges the fresh witness with any existing one.
++requireKU :: NodeId -> S.Set FactAnnotation -> LNTerm -> Reduction ()
++requireKU i ann t = do
++    j <- freshLVar "vk" LSortNode
++    insertLess (LessAtom j i Adversary)
++    void (insertAction j (kuFactAnn ann t))
+ 
+ -- | Insert a 'Less' atom. @insertLess i j@ means that *i < j* is added.
+ insertLess :: LessAtom -> Reduction ()
+diff --git a/lib/theory/src/Theory/Constraint/Solver/Simplify.hs b/lib/theory/src/Theory/Constraint/Solver/Simplify.hs
+index 1eb9f235d..ebcb6fd7f 100644
+--- a/lib/theory/src/Theory/Constraint/Solver/Simplify.hs
++++ b/lib/theory/src/Theory/Constraint/Solver/Simplify.hs
+@@ -36,6 +36,7 @@ import           Data.Maybe                         (mapMaybe, listToMaybe)
+ import           Control.Basics
+ import           Control.Category
+ import           Control.Monad.Disj
++import           Control.Monad.Fresh                 (evalFresh)
+ import           Control.Monad.Reader
+ import           Control.Monad.State                (gets)
+ 
+@@ -422,21 +423,95 @@ insertImpliedFormulas :: Bool -> Reduction ChangeIndicator
+ insertImpliedFormulas stable = do
+     sys <- gets id
+     hnd <- getMaudeHandle
+-    applyChangeList $ do
+-        clause  <- (Stored.toList $ get sFormulas sys) ++
+-                   (Stored.toList $ get sLemmas sys)
+-        guard (stable || not (hasExistential clause))
+-        implied <- map normaliseStoredFormula (impliedFormulas hnd sys clause)
+-        if ( implied `Stored.notMember` get sFormulas sys &&
+-             implied `Stored.notMember` get sSolvedFormulas sys )
+-          then return (insertFormula implied)
+-          else []
++    let collect = stable && not (get sDiffSystem sys) && any largeKU (allKUActions sys)
++                  && Stored.notMember gfalse (get sFormulas sys)
++        clauses = filter (\clause -> stable || not (hasExistential clause)) $
++                    Stored.toList (get sFormulas sys) ++ Stored.toList (get sLemmas sys)
++        (instances, patterns) = unzip $ map (impliedFormulasWithKU hnd sys collect) clauses
++        changes = do
++            implied <- map normaliseStoredFormula (concat instances)
++            guard (implied `Stored.notMember` get sFormulas sys)
++            guard (implied `Stored.notMember` get sSolvedFormulas sys)
++            return (insertFormula implied)
++    -- An implication can itself supply a witness. Wait for the ordinary
++    -- fixpoint before adding any missing KU actions.
++    case changes of
++        [] | collect -> applyChangeList $ requireKUParts hnd sys (concat patterns)
++        _            -> applyChangeList changes
+   where
++    largeKU (_, _, m) = case kuGroup m of
++        Just (_, _:_:_:_) -> True
++        _                 -> False
+     hasExistential (GAto _) = False
+     hasExistential (GGuarded q _ _ body) = q == Ex || hasExistential body
+     hasExistential (GDisj disj) = any hasExistential $ getDisj disj
+     hasExistential (GConj conj) = any hasExistential $ getConj conj
+ 
++-- | Constructor arguments must have strictly earlier KU witnesses for
++-- every decomposition modulo AC. For instance, KU(a ++ b ++ c) requires
++-- earlier KU(a ++ c). This is the kuCtor condition on normal dependency
++-- graphs in TamarinDyLean. It assumes a normal parent, so we only regroup
++-- operands, never introduce factors by cancellation.
++--
++-- Restrictions that mention KU observe these annotations too, so excluding
++-- a subgroup can rule out an otherwise possible K trace. TamarinDyLean's
++-- trace coverage theorem assumes KU-free restrictions.
++--
++-- insertAction covers individual operands. Larger groups are observable
++-- through existing KU actions, universal guards and KD conclusions (N6).
++-- KU uniqueness lets us order an existing witness directly before each
++-- parent. For a missing group we introduce one witness, then order it
++-- against the other parents on the next pass.
++requireKUParts :: MaudeHandle -> System -> [SkTerm] -> [Reduction ()]
++requireKUParts hnd sys patterns = orders ++ witnesses
++  where
++    known = M.fromList
++        [ (m, (i, ann, parts))
++        | (i, Fact _ ann _, m) <- allKUActions sys
++        , Just parts <- [kuGroup m] ]
++    groups = M.toAscList known
++
++    -- fAppAC flattens and sorts. Subsequence preserves multiplicities and
++    -- the strict length comparison leaves a nonempty complement.
++    proper (op, xs) (op', ys) =
++        op == op' && length xs < length ys && xs `isSubsequenceOf` ys
++    before = alwaysBefore sys
++    ordered i j | i == j    = (i,j) `S.member` getLessAtoms sys
++                | otherwise = before i j
++    orders =
++        [ insertLess (LessAtom i j Adversary)
++        | (_, (i, _, xs)) <- groups
++        , (_, (j, _, ys)) <- groups
++        , proper xs ys, not (ordered i j) ]
++
++    -- Every proper part occurs in at least one maximal application.
++    maximal =
++        [ (whole, j, ann, ys)
++        | (whole, (j, ann, ys@(_, _:_:_:_))) <- groups
++        , not (any (\(_, (_, _, zs)) -> proper ys zs) groups) ]
++    demanded = S.fromList $ patterns ++ [ skolemizeTerm t | (_, _, t) <- allKDConcs sys ]
++    missing = M.fromListWith (flip const)
++        [ (part, (j, ann))
++        | pat <- S.toList demanded
++        , (whole, j, ann, ys@(op, _)) <- maximal
++        , part <- matches op whole pat
++        , Just xs <- [kuGroup part], proper xs ys, M.notMember part known ]
++    witnesses = [ requireKU j ann part | (part, (j, ann)) <- M.toAscList missing ]
++
++    -- Match a group plus a fresh, nonempty remainder. System variables
++    -- and the bindings supplied by previous guards remain rigid.
++    matches op whole pat
++      | null (frees pat) = [unskolemizeTerm pat]
++      | otherwise = do
++          guard $ case viewTerm pat of
++              Lit (Var v)    -> lvarSort v == LSortMsg
++              FApp (AC op') _ -> op == op'
++              _              -> False
++          let rest = freshLVar "rest" LSortMsg `evalFresh` avoid pat
++              split = fAppAC op [pat, varTerm rest]
++          subst <- runReader (matchTerm (skolemizeTerm whole) split) hnd
++          return $ unskolemizeTerm (applySkTerm subst pat)
++
+ -- | CR-rule *S_fresh-order*:
+ --
+ -- `i0:f0`, `j:g`, `t1 ⊂ s1`, ..., `t_(n-1) ⊂ s_(n-1)`
+diff --git a/lib/theory/src/Theory/Constraint/System.hs b/lib/theory/src/Theory/Constraint/System.hs
+index 22a40fd59..cd3fe44d3 100644
+--- a/lib/theory/src/Theory/Constraint/System.hs
++++ b/lib/theory/src/Theory/Constraint/System.hs
+@@ -2,6 +2,7 @@
+ {-# LANGUAGE TemplateHaskell    #-}
+ {-# LANGUAGE TypeOperators      #-}
+ {-# LANGUAGE ViewPatterns       #-}
++{-# LANGUAGE PatternGuards      #-}
+ {-# LANGUAGE DeriveGeneric      #-}
+ {-# LANGUAGE DeriveAnyClass     #-}
+ {-# LANGUAGE TypeSynonymInstances       #-}
+@@ -160,6 +161,7 @@ module Theory.Constraint.System (
+   -- ** Actions
+   , allActions
+   , allKUActions
++  , kuGroup
+   , unsolvedActionAtoms
+   -- FIXME: The two functions below should also be prefixed with 'unsolved'
+   , kuActionAtoms
+@@ -239,6 +241,7 @@ module Theory.Constraint.System (
+ 
+   -- * Formula simplification
+   , impliedFormulas
++  , impliedFormulasWithKU
+ 
+   -- * Pretty-printing
+   , prettySystem
+@@ -262,9 +265,9 @@ import qualified GHC.Generics as Generic
+ import           Data.Binary
+ import qualified Data.ByteString.Char8                as BC
+ import qualified Data.DAG.Simple                      as D
+-import           Data.List                            (foldl', partition, intersect,find,intercalate)
++import           Data.List                            (foldl', partition, intersect,find,intercalate,sortOn)
+ import qualified Data.Map                             as M
+-import           Data.Maybe                           (fromMaybe,mapMaybe, isNothing)
++import           Data.Maybe                           (fromMaybe,mapMaybe, isJust, isNothing)
+ -- import           Data.Monoid                          (Monoid(..))
+ import qualified Data.Monoid                             as Mono
+ import qualified Data.Set                             as S
+@@ -1127,33 +1130,66 @@ safePartialAtomValuation ctxt sys =
+ -- | @impliedFormulas se imp@ returns the list of guarded formulas that are
+ -- implied by @se@.
+ impliedFormulas :: MaudeHandle -> System -> LNGuarded -> [LNGuarded]
+-impliedFormulas hnd sys gf0 = res
++impliedFormulas hnd sys = fst . impliedFormulasWithKU hnd sys False
++
++-- | Optionally collect KU patterns after applying the bindings from the
++-- preceding guards. A pattern can require a hidden AC part even when no
++-- explicit action matches, so collect it before trying the action.
++impliedFormulasWithKU :: MaudeHandle -> System -> Bool -> LNGuarded
++                      -> ([LNGuarded], [SkTerm])
++impliedFormulasWithKU hnd sys collect gf0 = res
+   where
+     res = case (openGuarded gf `evalFresh` avoid gf) of
+-      Just (All, _vs, antecedent, succedent) -> do
+-        let (actionsEqs, otherAtoms) = first sortGAtoms . partitionEithers $
+-                                        map prepare antecedent
+-            succedent'               = gall [] otherAtoms succedent
+-        subst <- candidateSubsts emptySubst actionsEqs
+-        return $ unskolemizeLNGuarded $ applySkGuarded subst succedent'
++      Just (All, vs, antecedent, succedent) ->
++        let (guards, other) = partition isGuard antecedent
++            otherAtoms = map (fmap (fmapTerm (fmap Free))) other
++            ordered | collect && any (isJust . groupGuard) guards
++                    , Right gs <- orderGuards vs (sortOn priority guards) = map atomToGAtom gs
++                    | otherwise = sortGAtoms (map atomToGAtom guards)
++            succedent' = gall [] otherAtoms succedent
++            instantiate subst = unskolemizeLNGuarded (applySkGuarded subst succedent')
++        in first (map instantiate) $ partitionEithers $ candidateSubsts emptySubst ordered
+       -- Non-universal safety assumptions still need ordinary formula
+       -- reduction (including F, ground atoms, and Boolean combinations).
+       -- Do not force existential reusable lemmas into every proof state.
+-      _ -> [gf0 | isSafetyFormula gf0]
++      _ -> ([gf0 | isSafetyFormula gf0], [])
+     gf = skolemizeGuarded gf0
+ 
+-    prepare (Action i fa) = Left  (GAction i fa)
+-    prepare (EqE s t)     = Left  (GEqE s t)
+-    prepare ato           = Right (fmap (fmapTerm (fmap Free)) ato)
++    isGuard (EqE _ _) = True
++    isGuard a         = isActionAtom a
++
++    -- Prefer simple bindings before AC matching, and structured KU
++    -- messages before a bare variable. orderGuards defers each equality
++    -- until at least one side is bound.
++    priority (EqE (viewTerm -> Lit _) (viewTerm -> Lit _)) = 0 :: Int
++    priority (EqE _ _) = 2
++    priority a = case groupGuard a of
++        Nothing                    -> 1  -- explicit action
++        Just (viewTerm -> Lit _)   -> 4  -- any group
++        Just _                     -> 3  -- union or product
++
++    groupGuard (Action t fa) = hiddenPattern (t, fa)
++    groupGuard _             = Nothing
++
++    -- A fresh witness cannot match a timepoint bound by an earlier guard.
++    hiddenPattern (t, Fact KUFact _ [m])
++      | not (null (frees t)) && groupPattern m = Just m
++    hiddenPattern _ = Nothing
++    groupPattern (viewTerm -> Lit (Var v)) = lvarSort v == LSortMsg
++    groupPattern m                         = isJust (kuGroup m)
+ 
+     sysActions = do (i, fa) <- allActions sys
+                     return (skolemizeTerm (varTerm i), skolemizeFact fa)
+ 
+-    candidateSubsts subst []               = return subst
+-    candidateSubsts subst ((GAction a fa):as) = do
+-        sysAct <- sysActions
+-        subst' <- (`runReader` hnd) $ matchAction sysAct (applySkAction subst (a, fa))
+-        candidateSubsts (compose subst' subst) as
++    candidateSubsts subst [] = [Left subst]
++    candidateSubsts subst (GAction a fa : as) = observed ++ matches
++      where
++        pat = applySkAction subst (a, fa)
++        observed = [Right m | collect, Just m <- [hiddenPattern pat]]
++        matches = do
++            sysAct <- sysActions
++            subst' <- runReader (matchAction sysAct pat) hnd
++            candidateSubsts (compose subst' subst) as
+     candidateSubsts subst ((GEqE s' t'):as)   = do
+         let s = applySkTerm subst s'
+             t = applySkTerm subst t'
+@@ -1605,6 +1641,11 @@ allKUActions sys = do
+     (i, fa@(kFactView -> Just (UpK, m))) <- allActions sys
+     return (i, fa, m)
+ 
++-- | Only AC constructors decomposed by insertAction admit regrouping.
++kuGroup :: Term a -> Maybe (ACSym, [Term a])
++kuGroup (viewTerm -> FApp (AC op) xs) | op == Union || op == Mult = Just (op, xs)
++kuGroup _ = Nothing
++
+ -- | The standard actions, i.e., non-KU-actions.
+ standardActionAtoms :: System -> [(NodeId, LNFact)]
+ standardActionAtoms = filter (not . isKUFact . snd) . unsolvedActionAtoms
+diff --git a/lib/theory/src/Theory/Constraint/System/Guarded.hs b/lib/theory/src/Theory/Constraint/System/Guarded.hs
+index bf4bf4ea5..14894cb2b 100644
+--- a/lib/theory/src/Theory/Constraint/System/Guarded.hs
++++ b/lib/theory/src/Theory/Constraint/System/Guarded.hs
+@@ -48,6 +48,7 @@ module Theory.Constraint.System.Guarded (
+ 
+   , atomToGAtom
+   , sortGAtoms
++  , orderGuards
+ 
+   -- ** Queries
+   , isConjunction
+@@ -74,7 +75,9 @@ module Theory.Constraint.System.Guarded (
+ 
+   -- ** Skolemization
+ 
++  , SkTerm
+   , unskolemizeLNGuarded
++  , unskolemizeTerm
+   , applySkGuarded
+   , skolemizeGuarded
+   , skolemizeTerm
+@@ -202,6 +205,23 @@ sortGAtoms :: [GAtom t] -> [GAtom t]
+ sortGAtoms = uncurry (++) . partition isGAction
+ 
+ 
++-- Keep guards in matching order for impliedFormulas. An action can
++-- always bind its variables, but an equality needs one side bound.
++orderGuards :: HasFrees t => [LVar] -> [Atom t] -> Either [LVar] [Atom t]
++orderGuards xs = go (S.fromList xs)
++  where
++    go unbound atoms | S.null unbound = return atoms
++    go unbound atoms =
++        case break ready atoms of
++          (_, [])          -> Left (filter (`S.member` unbound) xs)
++          (before, a:rest) -> (a :) <$> go (unbound S.\\ vars a) (before ++ rest)
++      where
++        ready (EqE s t) = bound s || bound t
++        ready a         = isActionAtom a
++        bound t         = S.disjoint unbound (vars t)
++
++    vars t = foldFrees S.singleton t
++
+ ------------------------------------------------------------------------------
+ -- Folding
+ ------------------------------------------------------------------------------
+@@ -560,28 +580,12 @@ formulaToGuarded fmOrig =
+         conjActionsEqs (Ato e@(EqE _ _))    = [Left $ bvarToLVar e]  --TODO-NAT-GUARD (search for other TODO-NAT-GUARD in this file)
+         conjActionsEqs f                    = [Right f]
+ 
+-        -- Keep guards in matching order for impliedFormulas. An action can
+-        -- always bind its variables, but an equality needs one side bound.
+-        orderGuards xs = go (S.fromList xs)
+-          where
+-            go unbound atoms | S.null unbound = return atoms
+-            go unbound atoms =
+-                case break ready atoms of
+-                  (_, [])          -> unguardedVars (filter (`S.member` unbound) xs)
+-                  (before, a:rest) -> (a :) <$> go (unbound S.\\ vars a) (before ++ rest)
+-              where
+-                ready (EqE s t) = bound s || bound t
+-                ready a         = isActionAtom a
+-                bound t         = S.disjoint unbound (vars t)
+-
+-            vars t = foldFrees S.singleton t
+-
+         convEx qua = do
+             (xs,_,f) <- openFormulaPrefix f0
+             let (as_eqs, fs) = partitionEithers $ conjActionsEqs f
+ 
+             -- all existentially quantified variables must be guarded
+-            guards <- orderGuards xs as_eqs
++            guards <- either unguardedVars return (orderGuards xs as_eqs)
+             -- convert all other formulas
+             gf <- (if polarity then gdisj else gconj)
+                     <$> mapM (convert polarity) fs
+@@ -594,7 +598,7 @@ formulaToGuarded fmOrig =
+                   let (as_eqs, fs) = partitionEithers $ conjActionsEqs ante
+ 
+                   -- all universally quantified variables must be guarded
+-                  guards <- orderGuards xs as_eqs
++                  guards <- either unguardedVars return (orderGuards xs as_eqs)
+                   -- negate formulas in antecedent and combine with body
+                   gf <- (if polarity then gconj else gdisj)
+                           <$> sequence ( map (convert (not polarity)) fs ++
+@@ -783,6 +787,14 @@ skolemizeTerm = fmapTerm conv
+   conv (Var v) = Con (SkConst v)
+   conv (Con n) = Con (SkName n)
+ 
++-- | Restore a matched term after all its pattern variables have been bound.
++unskolemizeTerm :: SkTerm -> LNTerm
++unskolemizeTerm = fmapTerm conv
++  where
++    conv (Con (SkConst v)) = Var v
++    conv (Con (SkName n))  = Con n
++    conv (Var v)           = error $ "unskolemizeTerm: unbound variable " ++ show v
++
+ skolemizeFact :: LNFact -> Fact SkTerm
+ skolemizeFact = fmap skolemizeTerm
+ 
+diff --git a/src/Main/Mode/Test.hs b/src/Main/Mode/Test.hs
+index ab7fba416..346b1a508 100644
+--- a/src/Main/Mode/Test.hs
++++ b/src/Main/Mode/Test.hs
+@@ -19,6 +19,7 @@ import Main.Environment
+ 
+ import Term.UnitTests qualified as Term (tests)
+ import Test.GuardedTests qualified as Guarded (tests)
++import Test.KUTests qualified as KU (tests)
+ import Data.Maybe (isJust)
+ 
+ 
+@@ -93,11 +94,14 @@ run _thisMode as = do
+   nextTopic "Testing guarded formula normalization"
+   successGuarded <- runUnitTest Guarded.tests
+ 
++  nextTopic "Testing constructor knowledge"
++  successKU <- runUnitTest =<< KU.tests (maudePath as)
++
+   -- FIXME: Implement regression testing.
+   --
+ 
+   nextTopic "TEST SUMMARY"
+-  let success = successMaude && successGraphVizDot && successTerm && successGuarded -- , successParser, successProver ]
++  let success = successMaude && successGraphVizDot && successTerm && successGuarded && successKU -- , successParser, successProver ]
+   if success then do
+     putStrLn "All tests successful."
+     putStrLn $ "The " ++ programName ++ " should work as intended."
+diff --git a/src/Test/KUTests.hs b/src/Test/KUTests.hs
+new file mode 100644
+index 000000000..ea4547301
+--- /dev/null
++++ b/src/Test/KUTests.hs
+@@ -0,0 +1,111 @@
++-- Test the solver directly so that products need not occur in lemma syntax.
++module Test.KUTests (tests) where
++
++import qualified Data.DAG.Simple as D
++import Data.List (sort, subsequences)
++import qualified Data.Map as M
++import qualified Data.Set as S
++import qualified Extension.Data.Label as L
++import Test.HUnit
++import Theory.Constraint.Solver.Reduction
++import Theory.Constraint.Solver.Simplify
++import Theory.Constraint.System
++import Theory.Model
++
++tests :: FilePath -> IO Test
++tests maude = do
++    sig <- toSignatureWithMaude maude (Signature (dhMaudeSig <> msetMaudeSig))
++    let ctxt = ProofContext sig emptyClassifiedRules S.empty RawSource [] AvoidInduction
++                 Nothing Nothing ExistsSomeTrace "" [] False False True False False
++    return $ TestList
++        [ TestLabel (show op) $ TestList
++          [checkParts ctxt op, checkKD ctxt op, checkGuards ctxt op]
++        | op <- [Union, Mult] ]
++
++-- A guard observing every KU should recover the eager closure. Enumerate
++-- positions independently, including both copies of 'a'.
++checkParts :: ProofContext -> ACSym -> Test
++checkParts ctxt op = TestCase $ do
++    let i = LVar "i" LSortNode 0
++        j = LVar "j" LSortNode 1
++        x = LVar "x" LSortMsg 2
++        t = lTermToBTerm (varTerm x)
++        observe = closeGuarded All [x,j] [Action (varTerm j) (kuFact (varTerm x))]
++                               (GAto (EqE t t))
++        start = insertLemmas [observe] (emptySystem RawSource False)
++        args = ["a","b","c","a"]
++        term = fAppAC op . map pubTerm
++        parts = filter (not . null) . subsequences
++        terms = S.fromList (map term (parts args))
++        orders = S.fromList [ (term a, term b) | b <- parts args, a <- parts b, a /= b ]
++        solve = insertAction i (kuFact (term args)) >> simplifySystem
++    case getDisj (execReduction solve ctxt start (avoid [i,j,x])) of
++      [(sys, _)] -> do
++        let actions = [(m,k) | (k,_,m) <- allKUActions sys]
++            actual = S.fromList [(a,b) | (a,u) <- actions, (b,v) <- actions,
++                                          u /= v, alwaysBefore sys u v]
++        assertEqual "one witness per group" (S.toList terms) (sort (map fst actions))
++        assertEqual "strict inclusion order" orders actual
++        -- Each group can allocate its own goal and one per operand.
++        -- Ordering existing groups must allocate no further goals.
++        let budget = sum [1 + length xs | t' <- S.toList terms, FApp (AC _) xs <- [viewTerm t']]
++        assertBool "no duplicate witnesses for ordering" $
++            L.get sNextGoalNr sys <= fromIntegral budget
++      _ -> assertFailure "expected one simplified system"
++
++-- Without a KU guard, a KD conclusion requires only its own hidden group.
++checkKD :: ProofContext -> ACSym -> Test
++checkKD ctxt op = TestCase $ do
++    let i = LVar "i" LSortNode 0
++        kd = LVar "kd" LSortNode 1
++        term = fAppAC op . map pubTerm
++        whole = term ["a","b","c"]
++        part = term ["a","c"]
++        recv = Rule (IntrInfo IRecvRule) [] [kdFact part] [] []
++        start = L.set sNodes (M.singleton kd recv) (emptySystem RawSource False)
++        solve = insertAction i (kuFact whole) >> simplifySystem
++    case getDisj (execReduction solve ctxt start (avoid [i,kd])) of
++      [(sys, _)] -> do
++        let actions = allKUActions sys
++        assertEqual "only the demanded group" 5 (length actions)
++        case [j | (j,_,m) <- actions, m == part] of
++          [j] -> assertBool "KD(part) < KU(part) < KU(whole)" $
++                   kd /= j && j /= i && not (D.cyclic (rawLessRel sys))
++                   && alwaysBefore sys kd j && alwaysBefore sys j i
++          _ -> assertFailure "expected one KU witness for the KD conclusion"
++      _ -> assertFailure "expected one simplified system"
++
++-- Count witnesses because enumerating every group gives the same verdict.
++checkGuards :: ProofContext -> ACSym -> Test
++checkGuards ctxt op = TestCase $ do
++    let i = LVar "i" LSortNode 0
++        j = LVar "j" LSortNode 1
++        x = LVar "x" LSortMsg 2
++        y = LVar "y" LSortMsg 3
++        args = map pubTerm ["a","b","c","d"]
++        whole = fAppAC op args
++        part = fAppAC op (map pubTerm ["a","c"])
++        guards = [ Action (varTerm j) (kuFact (varTerm x))
++                 , EqE (varTerm x) (varTerm y), EqE (varTerm y) part ]
++        chain = closeGuarded All [x,y,j] guards gfalse
++        sameTime = closeGuarded All [x,j]
++            [Action (varTerm j) (kuFact (varTerm x)), Action (varTerm j) (kuFact part)] gfalse
++        k = LVar "k" LSortNode 4
++        tagged = kuFact (fAppPair (pubTerm "tag", varTerm x))
++        pairGuard = closeGuarded All [x,j,k]
++            [Action (varTerm j) (kuFact (varTerm x)), Action (varTerm k) tagged] gfalse
++        t = lTermToBTerm (varTerm x)
++        atWhole = closeGuarded All [x] [Action (varTerm i) (kuFact (varTerm x))]
++                    (GAto (EqE t t))
++        check label lemma setup expected = do
++            let start = insertLemmas [lemma] (emptySystem RawSource False)
++                solve = insertAction i (kuFact whole) >> setup >> simplifySystem
++            case getDisj (execReduction solve ctxt start (avoid [i,j,k,x,y])) of
++              [(sys, _)] -> assertEqual label (sort (whole : args ++ expected))
++                                  (sort [m | (_,_,m) <- allKUActions sys])
++              _ -> assertFailure "expected one simplified system"
++    check "equality chain selects one group" chain (return ()) [part]
++    check "a concrete KU binds the shared timepoint" sameTime (return ()) [part]
++    check "no hidden groups after contradiction" chain (insertFormula gfalse) []
++    check "absent pair rules out wildcard KU" pairGuard (return ()) []
++    check "fixed timepoint needs no fresh witness" atWhole (return ()) []
+diff --git a/tamarin-prover.cabal b/tamarin-prover.cabal
+index 2f118cb50..d3530a94f 100644
+--- a/tamarin-prover.cabal
++++ b/tamarin-prover.cabal
+@@ -188,6 +188,7 @@ executable tamarin-prover
+ 
+       Test.ParserTests
+       Test.GuardedTests
++      Test.KUTests
+ 
+     default-extensions:
+       DuplicateRecordFields
