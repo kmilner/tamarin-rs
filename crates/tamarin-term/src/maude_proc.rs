@@ -118,6 +118,22 @@ pub struct SharedMaudeCaches {
     reply: Mutex<tamarin_utils::FastMap<Vec<u8>, Vec<u8>>>,
 }
 
+impl SharedMaudeCaches {
+    fn clear(&self) -> usize {
+        fn take<K, V>(memo: &Mutex<tamarin_utils::FastMap<K, V>>) -> usize {
+            // Free the table after the lock is released.
+            let entries = std::mem::take(&mut *memo.lock().unwrap());
+            entries.len()
+        }
+        let Self {
+            reduce,
+            unifiable,
+            reply,
+        } = self;
+        take(reduce) + take(unifiable) + take(reply)
+    }
+}
+
 struct MaudeProcessInner {
     maude_path: String,
     child: Arc<Mutex<MaudeChildReaper>>,
@@ -567,6 +583,13 @@ impl MaudeHandle {
             st_lhs_ac_free: sig.st_lhs_all_ac_c_free(),
             sig,
         })
+    }
+
+    /// Empty the session's [`SharedMaudeCaches`] and return how many entries
+    /// they held. Memo entries are pure, so this frees their memory without
+    /// changing any result: a repeated query is computed again.
+    pub fn clear_memos(&self) -> usize {
+        self.caches.clear()
     }
 
     /// The theory signature (a refcount bump, no lock).

@@ -177,3 +177,10 @@ or unavailable process data may be missed. Linux RSS excludes swapped-out memory
 On macOS, a footprint query failure stops the job with an error unless the
 sampled process has already exited.
 Reducing `--maude-processes` also reduces baseline memory use.
+
+### Interactive mode
+
+The interactive server returns freed memory to the operating system at once, so
+reloading or unloading a theory shrinks the process. This slows its proofs by a
+few percent. Set `MIMALLOC_PURGE_DELAY` to choose another delay in milliseconds;
+`1000` is the default batch runs use.

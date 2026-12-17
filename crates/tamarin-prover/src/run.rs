@@ -506,6 +506,20 @@ fn run_interactive(args: &Args) -> Result<i32, RunError> {
         }
     }
 
+    // Return freed memory to the OS at once. By default mimalloc purges only
+    // during later allocator activity, so an idle server keeps the footprint
+    // of its largest proof even after a reload or unload.
+    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+        // SAFETY: sets a process-wide integer option. No theory is loaded yet,
+        // so nothing sizeable is queued under the previous delay.
+        unsafe {
+            rustfs_mimalloc_sys::mi_option_set(
+                rustfs_mimalloc_sys::mi_option_t::mi_option_purge_delay,
+                0,
+            )
+        }
+    }
+
     init_rayon_pool(args);
 
     // Haskell defaults: 3001 on 127.0.0.1.  clap has already parsed

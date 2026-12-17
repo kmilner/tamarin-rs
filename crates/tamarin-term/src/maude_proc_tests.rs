@@ -709,6 +709,51 @@ fn shared_caches_elide_round_trip_across_handles() {
     );
 }
 
+/// Clearing the memos through one handle empties all of them for every handle
+/// of the session, and the answers stay the same.
+#[test]
+fn clearing_the_memos_keeps_the_answers() {
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let sig = crate::maude_sig::xor_maude_sig();
+    let caches = Arc::new(SharedMaudeCaches::default());
+    let a = MaudeHandle::start_with_caches(&path, sig.clone(), Arc::clone(&caches)).unwrap();
+    let b = MaudeHandle::start_with_caches(&path, sig, Arc::clone(&caches)).unwrap();
+    let var =
+        |name: &str| -> LNTerm { crate::term::Term::Lit(Lit::Var(LVar::new(name, LSort::Msg, 0))) };
+    let fresh = |name: &str| -> LNTerm { crate::lterm::fresh_term(name) };
+    let query = |lhs, rhs| [Equal { lhs, rhs }];
+    let xor = |s, t| crate::term::f_app_ac(crate::function_symbols::AcSym::Xor, vec![s, t]);
+    // The first query needs Maude and the second is solved locally, so they
+    // leave two `unifiable` entries and one `reply`.
+    let unifiable = query(xor(var("x"), var("y")), xor(fresh("a"), fresh("b")));
+    let clashing = query(fresh("a"), fresh("b"));
+    let reducible = xor(var("x"), var("x"));
+    let ask = |maude: &MaudeHandle| {
+        (
+            maude.unifiable(&unifiable).unwrap(),
+            maude.unifiable(&clashing).unwrap(),
+            maude.reduce(&reducible).unwrap(),
+        )
+    };
+    let sizes = || {
+        (
+            caches.unifiable.lock().unwrap().len(),
+            caches.reply.lock().unwrap().len(),
+            caches.reduce.lock().unwrap().len(),
+        )
+    };
+
+    let answers = ask(&a);
+    assert_eq!((answers.0, answers.1), (true, false));
+    assert_eq!(sizes(), (2, 1, 1));
+    assert_eq!(b.clear_memos(), 4);
+    assert_eq!(sizes(), (0, 0, 0));
+    assert_eq!(ask(&b), answers);
+    assert_eq!(sizes(), (2, 1, 1));
+}
+
 /// Native normal-form fast path on an AC signature: an already-normal
 /// XOR term is certified by `nf_via_haskell` and returned unchanged
 /// with NO Maude round-trip (`norm_count` stays 0), while a reducible
