@@ -683,11 +683,14 @@ pub fn close_guarded(
 
 /// Select the first matchable guard until all quantified variables are bound.
 /// Each equality needs one side bound. The remaining guards keep their order.
-fn order_guards(xs: &[LVar], atoms: &mut [Atom<LNTerm>]) -> Result<(), GuardError> {
+pub(crate) fn schedule_guards<T: std::borrow::Borrow<Atom<LNTerm>>>(
+    xs: &[LVar],
+    atoms: &mut [T],
+) -> BTreeSet<LVar> {
     let mut unbound: BTreeSet<_> = xs.iter().copied().collect();
     for start in 0..atoms.len() {
         if unbound.is_empty() {
-            return Ok(());
+            break;
         }
         let ready = |atom: &Atom<LNTerm>| match atom {
             ProtoAtom::Action(..) => true,
@@ -698,14 +701,19 @@ fn order_guards(xs: &[LVar], atoms: &mut [Atom<LNTerm>]) -> Result<(), GuardErro
             }),
             _ => false,
         };
-        let Some(i) = atoms[start..].iter().position(ready) else {
+        let Some(i) = atoms[start..].iter().position(|a| ready(a.borrow())) else {
             break;
         };
         atoms[start..=start + i].rotate_right(1);
-        atoms[start].for_each_free(&mut |v| {
+        atoms[start].borrow().for_each_free(&mut |v| {
             unbound.remove(v);
         });
     }
+    unbound
+}
+
+fn order_guards(xs: &[LVar], atoms: &mut [Atom<LNTerm>]) -> Result<(), GuardError> {
+    let unbound = schedule_guards(xs, atoms);
     if unbound.is_empty() {
         return Ok(());
     }

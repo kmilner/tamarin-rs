@@ -1512,7 +1512,7 @@ fn injective_interference_candidates_with_graph<'a>(
 }
 
 /// Has the system's formula list been forced to ⊥?
-fn has_false_formula(sys: &System) -> bool {
+pub(super) fn has_false_formula(sys: &System) -> bool {
     use crate::guarded::Guarded;
     sys.formulas
         .iter()

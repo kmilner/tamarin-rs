@@ -826,15 +826,14 @@ fn plain_route_does_not_truncate_long_linear_chains() {
     );
 }
 
-/// The guard KU(x) & x = a ++ c observes one group, even though
-/// matching KU(x) on its own would observe every group.
+/// Count hidden groups because eager enumeration gives the same verdict.
 #[test]
-fn equality_narrows_ku_before_ac_matching() {
+fn guards_narrow_ku_before_ac_matching() {
     use crate::atom::ProtoAtom;
     use crate::constraint::constraints::Goal;
     use crate::fact::ku_fact;
     use crate::formula::Quantifier;
-    use crate::guarded::{close_guarded, gfalse};
+    use crate::guarded::{close_guarded, gfalse, lift_free_atom, Guarded};
     use tamarin_term::function_symbols::AcSym;
     use tamarin_term::lterm::{pub_term, LSort, LVar};
     use tamarin_term::maude_sig::{dh_maude_sig, mset_maude_sig};
@@ -851,36 +850,70 @@ fn equality_narrows_ku_before_ac_matching() {
         let ctx = ProofContext::new(maude, Vec::new());
         let mut red = Reduction::new(&ctx, System::empty());
         let part = f_app_ac(sym, vec![pub_term("a"), pub_term("c")]);
-        let whole = f_app_ac(sym, vec![part.clone(), pub_term("b")]);
-        red.insert_goal(Goal::Action(
-            LVar::new("i", LSort::Node, 0),
-            ku_fact(whole.clone()),
-        ));
+        let whole = f_app_ac(sym, vec![part.clone(), pub_term("b"), pub_term("d")]);
+        let i = LVar::new("i", LSort::Node, 0);
+        red.insert_goal(Goal::Action(i, ku_fact(whole.clone())));
         let x = LVar::new("x", LSort::Msg, 0);
+        let y = LVar::new("y", LSort::Msg, 2);
         let j = LVar::new("j", LSort::Node, 1);
-        red.sys.insert_lemmas([std::sync::Arc::new(close_guarded(
+        let k = LVar::new("k", LSort::Node, 3);
+        let wildcard = |t| ProtoAtom::Action(var_term(t), ku_fact(var_term(x)));
+        let chain = close_guarded(
+            Quantifier::All,
+            vec![x, y, j],
+            vec![
+                wildcard(j),
+                ProtoAtom::EqE(var_term(x), var_term(y)),
+                ProtoAtom::EqE(var_term(y), part.clone()),
+            ],
+            gfalse(),
+        );
+        let same_time = close_guarded(
             Quantifier::All,
             vec![x, j],
             vec![
-                ProtoAtom::Action(var_term(j), ku_fact(var_term(x))),
-                ProtoAtom::EqE(var_term(x), part.clone()),
+                wildcard(j),
+                ProtoAtom::Action(var_term(j), ku_fact(part.clone())),
             ],
             gfalse(),
-        ))]);
-        red.changed = ChangeIndicator::Unchanged;
-        assert!(matches!(
-            insert_implied_formulas_pass(&mut red).unwrap(),
-            SystemOutcome::Linear
-        ));
-        let groups: Vec<_> = red
-            .sys
-            .ku_actions()
-            .filter_map(|(_, _, t)| {
-                (t != &whole && crate::constraint::solver::reduction::ku_decomp_args(t).is_some())
+        );
+        let tagged = tamarin_term::builtin::pair(pub_term("tag"), var_term(x));
+        let pair_guard = close_guarded(
+            Quantifier::All,
+            vec![x, j, k],
+            vec![wildcard(j), ProtoAtom::Action(var_term(k), ku_fact(tagged))],
+            gfalse(),
+        );
+        let at_whole = close_guarded(
+            Quantifier::All,
+            vec![x],
+            vec![wildcard(i)],
+            Guarded::Atom(lift_free_atom(&ProtoAtom::EqE(var_term(x), var_term(x)))),
+        );
+        let mut closed = red.sys.clone();
+        closed.insert_open_formula(gfalse());
+        for (mut start, lemma, expected) in [
+            (red.sys.clone(), chain.clone(), vec![&part]),
+            (red.sys.clone(), same_time, vec![&part]),
+            (closed, chain, vec![]),
+            (red.sys.clone(), pair_guard, vec![]),
+            (red.sys, at_whole, vec![]),
+        ] {
+            start.insert_lemmas([std::sync::Arc::new(lemma)]);
+            let systems = simplify_system_with_fanout(&ctx, start).unwrap();
+            let [sys] = systems.as_slice() else {
+                panic!("expected one system")
+            };
+            let groups: Vec<_> = sys
+                .ku_actions()
+                .filter_map(|(_, _, t)| {
+                    (t != &whole
+                        && crate::constraint::solver::reduction::ku_decomp_args(t).is_some())
                     .then_some(t)
-            })
-            .collect();
-        assert_eq!(groups, [&part]);
+                })
+                .collect();
+            assert_eq!(groups, expected);
+        }
     }
 }
 
@@ -947,6 +980,15 @@ fn ku_closure_matches_all_nonempty_submultisets() {
             expected
         );
 
+        // Each group can allocate its own goal and one per operand.
+        // Ordering existing groups must allocate no further goals.
+        let budget: u64 = expected
+            .iter()
+            .filter_map(crate::constraint::solver::reduction::ku_decomp_args)
+            .map(|args| 1 + args.len() as u64)
+            .sum();
+        assert!(sys.next_goal_nr <= budget);
+
         let mut before = BTreeSet::new();
         for a in 1..=full {
             for b in 1..=full {
@@ -1005,6 +1047,9 @@ fn kd_orders_a_single_demanded_subunion() {
     assert_eq!(sys.ku_actions().count(), 6);
     let (i, _, _) = sys.ku_actions().find(|(_, _, t)| *t == &part).unwrap();
     let adj = sys.build_always_before_adj();
+    assert_ne!(kd, i);
+    assert_ne!(i, ku);
+    assert!(!tamarin_utils::dag::cyclic_adj(adj.map()));
     assert!(sys.always_before_with(&adj, &kd, &i));
     assert!(sys.always_before_with(&adj, &i, &ku));
 }
