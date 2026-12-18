@@ -13,9 +13,9 @@ equations:
 tactic: prem
 presort: S
 prio: {id}
-  regex"last\(#j\)"
+  regex "last\(#j\)"
 prio: {id}
-  regex"▶₀#j"
+  regex "▶₀ #j"
 
 macros: projection( x ) =  fst(<x, 'c'>)
 

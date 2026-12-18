@@ -1,6 +1,7 @@
 ../../crates/tamarin-theory/tests/fixtures/nat_sort_regression.spthy
 ../../tamarin-prover-testing/examples/regression/trace/ku-restriction.spthy
 ../../tamarin-prover-testing/examples/regression/trace/ku-union.spthy
+../../tamarin-prover-testing/examples/regression/trace/tactic-whitespace.spthy
 regression/sapic/sapic-destructor-auxiliary.spthy
 regression/sapic/sapic-let-macros.spthy
 regression/trace/covered-product-export.spthy

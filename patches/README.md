@@ -6,6 +6,9 @@ at `0e88fd511515efc0322c5ee99fa85352540c99a9` to build the Haskell oracle.
 - [#1015](https://github.com/tamarin-prover/tamarin-prover/pull/1015)
   ([`83581a3ec`](https://github.com/tamarin-prover/tamarin-prover/commit/83581a3ec2faa4a9ff9bde382fe5d4cc88a53c1a))
   aligns KU reasoning for multiset unions and Diffie–Hellman products with Rust.
+- [#1019](https://github.com/tamarin-prover/tamarin-prover/pull/1019)
+  ([`b5d2a1500`](https://github.com/tamarin-prover/tamarin-prover/commit/b5d2a15003be1b51a87f2470ef26f2cde7841093))
+  preserves whitespace in quoted tactic arguments when parsing and saving proofs.
 
 When tracking pending upstream work, keep one incremental patch per PR in a
 separate branch, including stacked PRs, so each patch can be removed on merge.
