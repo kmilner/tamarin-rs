@@ -184,6 +184,12 @@ impl<T: Clone, E: Clone + From<Cancelled>> RetryCell<T, E> {
         }
     }
 
+    /// The value, if a build has succeeded. Never builds or waits for one.
+    fn peek(&self) -> Option<T> {
+        let attempt = self.attempt.lock().clone();
+        attempt.get()?.as_ref().ok().cloned()
+    }
+
     fn get_or_try_init(&self, build: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let attempt = self.attempt.lock().clone();
         self.run_attempt(attempt, build)
@@ -324,6 +330,12 @@ impl TheoryStore {
     /// concurrent removal/replacement rather than recreating or overwriting
     /// the index.  It forces `primary = false` to match `replaceTheory`'s
     /// hard-coded `False`, so a reloaded theory shows as "Modified".
+    ///
+    /// Versions share their prover session with the version they were forked
+    /// from, so the ones that stay in the store keep the replaced version's
+    /// session alive. The reload retires that session, so this clears its
+    /// Maude memos, which can hold most of its memory after a proof. A later
+    /// proof from one of those versions computes the entries again.
     pub fn replace_if_current(
         &self,
         snapshot: &TheorySnapshot,
@@ -342,6 +354,10 @@ impl TheoryStore {
         entry.primary = false;
         let generation = Arc::new(StoredGeneration::new(entry.proof_state.take()));
         inner.by_idx.insert(idx, StoredTheory { generation, entry });
+        drop(inner);
+        if let Some(proof) = snapshot.generation.peek() {
+            proof.template_context().maude.clear_memos();
+        }
         Ok(idx)
     }
 
@@ -407,15 +423,22 @@ mod tests {
         cell.get_or_try_init(build)
     }
 
-    /// A builder of entries holding a closed empty theory, or `None` (the
-    /// test skips) when no Maude is available to close it.
-    fn entries() -> Option<impl Fn(&str) -> TheoryEntry> {
+    /// A server configuration, or `None` (the test skips) when no Maude is
+    /// available.
+    fn config() -> Option<crate::ServerConfig> {
         let mut cfg = crate::ServerConfig::new(
             "127.0.0.1:0".parse().unwrap(),
             None,
             tamarin_test_support::require_maude_path()?,
         );
         cfg.load.derivation_checks = tamarin_theory::deriv_check::DerivCheckTimeout::Disabled;
+        Some(cfg)
+    }
+
+    /// A builder of entries holding a closed empty theory, or `None` (the
+    /// test skips) when no Maude is available to close it.
+    fn entries() -> Option<impl Fn(&str) -> TheoryEntry> {
+        let cfg = config()?;
         Some(move |name: &str| {
             crate::theory_io::load_from_source(
                 &format!("theory {name} begin end"),
@@ -465,6 +488,44 @@ mod tests {
             store.validate_generation(idx, &snapshot.generation),
             Err(StoreError::Stale(idx))
         );
+    }
+
+    /// A version stays in the store when the version forked from it is
+    /// reloaded, and keeps their shared session alive. The session's memos must
+    /// not stay with it, and proving from it must still work.
+    #[test]
+    fn reload_clears_the_memos_shared_with_the_older_version() {
+        use tamarin_term::function_symbols::AcSym;
+        use tamarin_term::lterm::{fresh_term, LNTerm};
+        use tamarin_term::{rewriting::Equal, term::f_app_ac};
+        let Some(cfg) = config() else { return };
+        let load = || {
+            let source = "theory T begin builtins: xor end";
+            crate::theory_io::load_from_source(source, TheoryOrigin::Interactive, &cfg).unwrap()
+        };
+        let store = TheoryStore::default();
+        let older = store.insert(load());
+        let newer = store.insert(store.detached_fork(older, &cfg).unwrap());
+        let maude = |idx| {
+            let entry = store.materialized_snapshot(idx, &cfg).unwrap();
+            entry.proof().template_context().maude.clone()
+        };
+        // An AC problem needs Maude, so it fills the `reply` memo as well as
+        // the `unifiable` one.
+        let xor = |s, t| -> LNTerm { f_app_ac(AcSym::Xor, vec![fresh_term(s), fresh_term(t)]) };
+        let query = [Equal {
+            lhs: xor("a", "b"),
+            rhs: xor("a", "c"),
+        }];
+
+        assert!(!maude(newer).unifiable(&query).unwrap());
+        let snapshot = store.snapshot(newer).unwrap();
+        assert_eq!(store.replace_if_current(&snapshot, load()), Ok(newer));
+        assert_eq!(maude(older).clear_memos(), 0);
+
+        // The older version answers as before, and its memos record again.
+        assert!(!maude(older).unifiable(&query).unwrap());
+        assert_eq!(maude(older).clear_memos(), 2);
     }
 
     #[test]
