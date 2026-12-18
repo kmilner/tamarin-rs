@@ -11,7 +11,7 @@ equations: fst(<x.1, x.2>) = x.1, snd(<x.1, x.2>) = x.2
 tactic: mytac
 presort: C
 prio: {id}
-  regex".*S\(.*"
+  regex ".*S\(.*"
 
 export queries : "some export body"
 

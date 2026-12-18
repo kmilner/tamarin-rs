@@ -1,0 +1,107 @@
+diff --git a/examples/regression/trace/tactic-whitespace.spthy b/examples/regression/trace/tactic-whitespace.spthy
+new file mode 100644
+index 000000000..c025caf67
+--- /dev/null
++++ b/examples/regression/trace/tactic-whitespace.spthy
+@@ -0,0 +1,16 @@
++theory PrettyTactic
++begin
++
++tactic: whitespace
++presort: S
++prio:
++  regex ".*!KU\( KDF\(<Ksession.*"
++  regex "a  b" & not regex "x | y"
++  defaultNoise "a  b" "diff"
++deprio:
++  regex "  leading and trailing  " | regex "a & b not c"
++
++rule R: [] --[ A() ]-> []
++lemma test: exists-trace "Ex #i. A() @ i"
++
++end
+diff --git a/examples/regression/trace/tactic-whitespace.spthy.test.json b/examples/regression/trace/tactic-whitespace.spthy.test.json
+new file mode 100644
+index 000000000..3768a14f4
+--- /dev/null
++++ b/examples/regression/trace/tactic-whitespace.spthy.test.json
+@@ -0,0 +1,17 @@
++{
++  "tests": [
++    {
++      "name": "saved-tactic-whitespace",
++      "args": [
++        "--prove",
++        "--quit-on-warning"
++      ],
++      "contains": [
++        "regex \".*!KU\\( KDF\\(<Ksession.*\"",
++        "regex \"a  b\" & not regex \"x | y\"",
++        "defaultNoise \"a  b\" \"diff\"",
++        "regex \"  leading and trailing  \" | regex \"a & b not c\""
++      ]
++    }
++  ]
++}
+diff --git a/lib/theory/src/Theory/Text/Parser/Tactics.hs b/lib/theory/src/Theory/Text/Parser/Tactics.hs
+index 8f9f3b3f4..4565822be 100644
+--- a/lib/theory/src/Theory/Text/Parser/Tactics.hs
++++ b/lib/theory/src/Theory/Text/Parser/Tactics.hs
+@@ -72,7 +72,8 @@ functionValue = many $ noneOf "\"" --forbid using " char in parameter
+ function :: Parser ((AnnotatedGoal, ProofContext, System) -> Bool, String)
+ function = do
+     f <- identifier
+-    param <- many1 $ doubleQuoted functionValue
++    -- Only the closing quote may consume trailing whitespace.
++    param <- many1 $ between (char '"') (symbol "\"") functionValue
+     return $ (nameToFunction (f,param), f++" \""++intercalate "\" \"" param++"\"")
+ 
+ functionNot :: ((AnnotatedGoal, ProofContext, System) -> Bool, String) -> ((AnnotatedGoal, ProofContext, System) -> Bool, String)
+diff --git a/lib/theory/src/TheoryObject.hs b/lib/theory/src/TheoryObject.hs
+index bec6c341d..0f131b716 100644
+--- a/lib/theory/src/TheoryObject.hs
++++ b/lib/theory/src/TheoryObject.hs
+@@ -156,6 +156,7 @@ import Data.Label as L
+ import Data.Label.Poly qualified
+ import Data.Label.Total qualified as Data.Label.Point
+ import Data.List
++import Data.List.Split (splitOn)
+ import Data.Maybe
+ import Data.Set qualified as S
+ import GHC.Generics
+@@ -941,21 +942,19 @@ prettyTactic tactic =
+     <> space
+     <> (char $ goalRankingToChar $ _presort tactic)
+       $-$ sep
+-        [ ppTabTab "prio" (map stringRankingPrio $ _prios tactic) (map stringsPrio $ _prios tactic),
+-          ppTabTab "deprio" (map stringRankingDeprio $ _deprios tactic) (map stringsDeprio $ _deprios tactic)
++        [ vcat [ppBlock kwPrio (stringRankingPrio p) (stringsPrio p) | p <- _prios tactic],
++          vcat [ppBlock kwDeprio (stringRankingDeprio p) (stringsDeprio p) | p <- _deprios tactic]
+         ]
+   where
+-    -- pretty print for a prio block
+-    ppTab "prio" (rankingName, xs) = kwPrio <> colon <> space <> braces (text rankingName) $-$ (nest 2 $ vcat $ map prettify (map words xs))
+-    ppTab "deprio" (rankingName, xs) = kwDeprio <> colon <> space <> braces (text rankingName) $-$ (nest 2 $ vcat $ map prettify (map words xs))
+-    ppTab _ _ = emptyDoc
+-
+-    ppTabTab _ _ [] = emptyDoc
+-    ppTabTab param rankingName listFunctions = vcat (map (ppTab param) (zip rankingName listFunctions))
+-
+-    prettify :: (HighlightDocument d) => [String] -> d
+-    prettify [] = emptyDoc
+-    prettify ("|" : t) = (operator_ " | ") <> prettify t -- if (s == "|") || (s == "&") || (s == "not") then (operator_ s) <> prettify t else text s <> prettify t
+-    prettify ("&" : t) = (operator_ " & ") <> prettify t
+-    prettify ("not" : t) = (operator_ "not ") <> prettify t
+-    prettify (s : t) = text s <> prettify t
++    ppBlock keywordDoc rankingName xs =
++      keywordDoc <> colon <> space <> braces (text rankingName)
++        $-$ nest 2 (vcat $ map prettify xs)
++
++    -- The parser stores formatted expressions and forbids quotes in arguments.
++    -- Highlight operators only between arguments, preserving each argument verbatim.
++    prettify :: HighlightDocument d => String -> d
++    prettify = hcat . zipWith ($) (cycle [syntax, doubleQuotes . text]) . splitOn "\""
++      where
++        syntax = hcat . intersperse space . map token . splitOn " "
++        token s | s `elem` ["|", "&", "not"] = operator_ s
++                | otherwise = text s

@@ -41,7 +41,7 @@ pub fn render(tactic: &Tactic) -> String {
     .render()
 }
 
-/// `ppTab` for one block: `<kw>: {ranking}` $-$ nest-2 prettified lines.
+/// `ppBlock` for one block: `<kw>: {ranking}` $-$ nest-2 prettified lines.
 fn render_block(kw: &str, b: &PrioBlock) -> crate::pretty_hpj::Doc {
     use crate::pretty_hpj::{self as hpj, Doc};
     hpj::vcat(vec![
@@ -50,39 +50,18 @@ fn render_block(kw: &str, b: &PrioBlock) -> crate::pretty_hpj::Doc {
     ])
 }
 
-/// HS `prettify`: highlight operators and escape selector text through Doc.
+/// Keep quoted arguments intact and highlight only the selector operators.
 fn render_selector(selector: &SelectorExpr) -> crate::pretty_hpj::Doc {
     use crate::pretty_hpj::{self as hpj, Doc};
-    let mut raw = String::new();
-    render_selector_raw(&mut raw, selector);
-    raw.split_whitespace().fold(Doc::empty(), |doc, word| {
-        doc.beside(match word {
-            "|" => hpj::operator_(" | "),
-            "&" => hpj::operator_(" & "),
-            "not" => hpj::operator_("not "),
-            _ => Doc::text(word),
-        })
-    })
-}
-
-/// Rebuild the selector text stored by HS's tactic parser before `prettify`.
-fn render_selector_raw(out: &mut String, selector: &SelectorExpr) {
     match selector {
-        SelectorExpr::Leaf(leaf) => out.push_str(leaf.source()),
-        SelectorExpr::Not(expr) => {
-            out.push_str("not ");
-            render_selector_raw(out, expr);
-        }
-        SelectorExpr::And(left, right) => {
-            render_selector_raw(out, left);
-            out.push_str(" & ");
-            render_selector_raw(out, right);
-        }
-        SelectorExpr::Or(left, right) => {
-            render_selector_raw(out, left);
-            out.push_str(" | ");
-            render_selector_raw(out, right);
-        }
+        SelectorExpr::Leaf(leaf) => Doc::text(leaf.source()),
+        SelectorExpr::Not(expr) => hpj::operator_("not").beside_sp(render_selector(expr)),
+        SelectorExpr::And(left, right) => render_selector(left)
+            .beside_sp(hpj::operator_("&"))
+            .beside_sp(render_selector(right)),
+        SelectorExpr::Or(left, right) => render_selector(left)
+            .beside_sp(hpj::operator_("|"))
+            .beside_sp(render_selector(right)),
     }
 }
 
@@ -91,7 +70,11 @@ mod tests {
     use super::*;
 
     fn parse(name: &str, body: &str) -> Tactic {
-        let source = format!("theory T begin\ntactic: {name}\n{body}\nend");
+        parse_tactic(&format!("tactic: {name}\n{body}"))
+    }
+
+    fn parse_tactic(text: &str) -> Tactic {
+        let source = format!("theory T begin\n{text}\nend");
         tamarin_parser::parse_theory(&source, &[])
             .expect("tactic parses")
             .items
@@ -104,10 +87,26 @@ mod tests {
     }
 
     #[test]
+    fn saved_tactic_preserves_quoted_arguments() {
+        let source = r#"tactic: whitespace
+presort: S
+prio: {id}
+  regex ".*!KU\( KDF\(<Ksession.*"
+  regex "a  b" & not regex "x | y"
+  defaultNoise "a  b" "diff"
+deprio: {id}
+  regex "  leading and trailing  " | regex "a & b not c""#;
+        let tactic = parse_tactic(source);
+        let saved = render(&tactic);
+        assert_eq!(saved, source);
+        assert_eq!(parse_tactic(&saved), tactic);
+    }
+
+    #[test]
     fn html_tactics_highlight_keywords_and_operators_and_escape_text() {
         let tactic = parse(
             "example",
-            "prio: {id}\n regex \"<tag>\" & not regex \"other\"\n",
+            "prio: {id}\n regex \"<tag>  & not | x\" & not regex \"other\"\n",
         );
         let _html = crate::pretty_hpj::HtmlDocGuard::enable();
         let html = render(&tactic);
@@ -117,10 +116,11 @@ mod tests {
         );
         assert!(html.contains("class=\"hl_keyword\">prio</span>"), "{html}");
         assert!(
-            html.contains("class=\"hl_operator\"> &amp; </span>"),
+            html.contains("class=\"hl_operator\">&amp;</span>"),
             "{html}"
         );
-        assert!(html.contains("&lt;tag&gt;"), "{html}");
+        assert!(html.contains("class=\"hl_operator\">not</span>"), "{html}");
+        assert!(html.contains("&lt;tag&gt;  &amp; not | x"), "{html}");
         assert!(!html.contains("<tag>"));
     }
 
