@@ -1,14 +1,16 @@
 # rs_ref_check reference — regenerate with: scripts/rs_ref_check.sh generate --certified-by <gate-results>
 # maude: 3.5.1
-# oracle: 8a064a2b680302de284601a7b9edd243c4b7a558ce2f4541806662a4ba69e462
+# oracle: 00e4f8aca5cb16a49a5364a8da4c9b804132d840a745afb05cafa1581e48b792
 # oracle-pin: 0e88fd511515efc0322c5ee99fa85352540c99a9
-# oracle-patch-series: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# oracle-patch-series: 1cd8424496a5dad0f3fe0c499d374ce1c36c0e6542536750c7d6e02621360141
 # execution: 6e74ba20726f8db225806f9c535dad06e21157386621e0cec28925bdbeda1f45
 # certified-gate: DONE_CORPUS_FILE_DIFF
-# certified-scope-sha256: 3af365ad1792a4d05c147595ffe1b82ab20fd97db27a846dd8c5dab4cfa39b1d
-# certified-proof-outputs-sha256: c0ee4a3a0a387204bca7542765d96648f686652df2659a2ba3a7ba2ea2085ae9
-# certified-by: scripts/results/bump-dec16/proof.6wajl09r/run.log (verdict=OK)
+# certified-scope-sha256: f8c878af78fbda0db05035ad8a641d6ce0d12b3b8acc8512041a8dae400667e8
+# certified-proof-outputs-sha256: b69c9129e482c64f1f6f29475b024243aa4ff34c6b9f59dc670531fe4f9ce32d
+# certified-by: scripts/results/patch-1015-fast/proof.kVmOS5D5/run.log (verdict=OK)
 ../../crates/tamarin-theory/tests/fixtures/nat_sort_regression.spthy	50bb0c14ecb57f839ed5373234c6ab741df7f46bc933472c57e04ab003dc1e39	73520d97b5ec41a7ac4ee28fc0c6f66af921a02e8987b33716aa3b4f47dc72e7	365
+../../tamarin-prover-testing/examples/regression/trace/ku-restriction.spthy	98c9891d915de1f5eb7f4e0d5a97a9f3694dad8c4b747c790f63269662a9ae76	4b057d625b8778882b6016810271c80f82d64326dfa839b9b6a7ed9b0db7f33b	62
+../../tamarin-prover-testing/examples/regression/trace/ku-union.spthy	b6c1fe9d43867cf0ffc217a7f6be3fee2c35674fdc57aea7111694b2dbf976b3	c662c30f651c5ba1efd35e48641aadefc79fe70a76332eff5086b3c85ef50d32	230
 Tutorial.spthy	ee3d199704de42032182abd4950d4b21fb579f32ddf18a8f73b932d058066733	b9fab5015c9e53842852b10491a2568e4fbfa8d09471cf375cc93df2ff221b43	250
 accountability/csf21-acc-unbounded/previous/ocsps-msr-untrusted.spthy	8bbc3995c2bdd548ae0a50b812e092699bdd00b10f3c6d42a76b6a84173b15f9	d5cc265681006f55b743c3f062ff8d5019ce144e40412fac81bae84d3781c989	573
 accountability/csf21-acc-unbounded/previous/ocsps-msr.spthy	c1cfb766a51b890e400da118aaf26a16a561d767c0252686f6ef07a3f1fdc771	f910efd8a1a9d0541553ce53a2752167f185a17c270103ce8c8b3b01a028f841	641
