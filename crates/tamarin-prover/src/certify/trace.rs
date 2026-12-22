@@ -277,8 +277,9 @@ fn collect_equations<'p, 'a>(
 }
 
 // The graph sorts commutative arguments *after* instantiation, so the
-// operands of a pattern can match the elements in any order. Try
-// distinct assignments until the remaining equations also have a solution.
+// operands of a pattern can match the elements in any order. Hand each
+// distinct assignment to `accept` until it asks to stop, and say whether
+// it did.
 // Consume occurrences, not distinct values. An AC variable may stand for
 // several elements of the flattened result.
 fn bind_commutative<'a>(
@@ -287,14 +288,10 @@ fn bind_commutative<'a>(
     mut available: Vec<&'a Message>,
     associative: bool,
     mut bs: Bindings<'a>,
-    accept: &mut dyn FnMut(Bindings<'a>) -> Option<Bindings<'a>>,
-) -> Option<Bindings<'a>> {
+    accept: &mut dyn FnMut(Bindings<'a>) -> bool,
+) -> bool {
     let Some((&pat, rest)) = patterns.split_first() else {
-        return if available.is_empty() {
-            accept(bs)
-        } else {
-            None
-        };
+        return available.is_empty() && accept(bs);
     };
     if associative && let Term::Lit(Lit::Var(v)) = pat {
         if let Some(Message::App {
@@ -304,7 +301,9 @@ fn bind_commutative<'a>(
             && symbol(op) == symbol(fun)
         {
             for elem in elems {
-                let pos = available.iter().position(|m| *m == elem)?;
+                let Some(pos) = available.iter().position(|m| *m == elem) else {
+                    return false;
+                };
                 available.remove(pos);
             }
             return bind_commutative(rest, fun, available, associative, bs, accept);
@@ -321,11 +320,11 @@ fn bind_commutative<'a>(
                     *seen % times == 0
                 });
                 if counts.values().any(|n| n % times != 0) {
-                    return None;
+                    return false;
                 }
             }
             let value = match available.as_slice() {
-                [] => return None,
+                [] => return false,
                 [elem] => Cow::Borrowed(*elem),
                 _ => Cow::Owned(Message::App {
                     fun: fun.to_owned(),
@@ -347,27 +346,36 @@ fn bind_commutative<'a>(
         }
         let mut remaining = available.clone();
         remaining.remove(pos);
-        if let Some(solution) =
-            bind_commutative(rest, fun, remaining, associative, proposal, accept)
-        {
-            return Some(solution);
+        if bind_commutative(rest, fun, remaining, associative, proposal, accept) {
+            return true;
         }
     }
-    None
+    false
 }
 
-// Recover all variables while allowing up to `skips` equations to have
-// changed shape during reduction. Lean evaluates the instantiated rule.
+// Recover all variables, leaving out as few equations as possible: one
+// below a reduced function need not keep its shape. `best` holds the first
+// bindings found with the fewest equations left out, and that number. Say
+// whether no equation was left out, which ends the search. Lean evaluates
+// the instantiated rule.
 fn solve_delayed<'a>(
     delayed: &[Equation<'_, 'a>],
-    skips: usize,
+    skipped: usize,
     bs: Bindings<'a>,
     needed: &BTreeSet<LVar>,
-) -> Option<Bindings<'a>> {
+    best: &mut Option<(usize, Bindings<'a>)>,
+) -> bool {
+    // Leaving out more equations cannot improve on `best`.
+    if best.as_ref().is_some_and(|(fewest, _)| skipped >= *fewest) {
+        return false;
+    }
     let Some((&(pat, msg), rest)) = delayed.split_first() else {
-        return needed.iter().all(|v| bs.contains_key(v)).then_some(bs);
+        if needed.iter().all(|v| bs.contains_key(v)) {
+            *best = Some((skipped, bs));
+        }
+        return skipped == 0 && best.is_some();
     };
-    let matched = match (pat, msg) {
+    let done = match (pat, msg) {
         (Term::App(f, pats), Message::App { fun, args })
             if matches!(f, FunSym::Ac(_) | FunSym::C(_))
                 && function_name(f).is_ok_and(|name| name == symbol(fun)) =>
@@ -385,17 +393,16 @@ fn solve_delayed<'a>(
                 args.iter().collect(),
                 matches!(f, FunSym::Ac(_)),
                 bs.clone(),
-                &mut |proposal| solve_delayed(rest, skips, proposal, needed),
+                &mut |proposal| solve_delayed(rest, skipped, proposal, needed, best),
             )
         }
         _ => {
             let mut proposal = bs.clone();
-            bind(pat, msg, &mut proposal)
-                .ok()
-                .and_then(|_| solve_delayed(rest, skips, proposal, needed))
+            bind(pat, msg, &mut proposal).is_ok()
+                && solve_delayed(rest, skipped, proposal, needed, best)
         }
     };
-    matched.or_else(|| solve_delayed(rest, skips.checked_sub(1)?, bs, needed))
+    done || solve_delayed(rest, skipped + 1, bs, needed, best)
 }
 
 fn instantiate<'a>(
@@ -435,8 +442,9 @@ fn instantiate<'a>(
         return Ok(bs);
     }
     // Prefer the assignment that explains the most equations as written.
-    (0..=delayed.len())
-        .find_map(|skips| solve_delayed(&delayed, skips, bs.clone(), &needed))
+    let mut best = None;
+    solve_delayed(&delayed, 0, bs.clone(), &needed, &mut best);
+    best.map(|(_, found)| found)
         .ok_or_else(|| match needed.iter().find(|v| !bs.contains_key(v)) {
             Some(var) => format!("cannot recover variable {var} from the trace"),
             None => "cannot recover the rule instance from the trace".into(),
