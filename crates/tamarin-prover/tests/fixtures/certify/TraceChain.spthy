@@ -1,0 +1,31 @@
+theory TraceChain
+begin
+builtins: natural-numbers, signing
+
+rule Create:
+ [ Fr(~sk) ] --[ Created(~sk) ]-> [ !Key(~sk), Out(pk(~sk)) ]
+
+rule Issue:
+ [ !Key(~sk), In(%i) ] --[ Issued(%i) ]-> [ Out(sign(%i,~sk)) ]
+
+rule Use:
+ [ !Key(~sk), In(<%i,sign(%i,~sk)>) ] --[ Used(%i) ]-> [ ]
+
+lemma unique [reuse]:
+ "All k #i #j. Created(k) @i & Created(k) @j ==> #i = #j"
+
+lemma direct:
+ "All k #i #j. Created(k) @i & Created(k) @j ==> #i = #j"
+
+lemma origin [reuse]:
+ "All %n #i. Used(%n) @i ==> (Ex #j. Issued(%n) @j & #j < #i)"
+
+lemma corollary [reuse]:
+ "All %n #i. Used(%n) @i ==> (Ex #j. Issued(%n) @j)"
+
+lemma consequence [hide_lemma=origin, hide_lemma=unique]:
+ "All %n #i. Used(%n) @i ==> (Ex #j. Issued(%n) @j)"
+
+lemma hidden [hide_lemma=corollary]:
+ "All k #i. Created(k) @i ==> not (Ex #j. KU(k) @j)"
+end

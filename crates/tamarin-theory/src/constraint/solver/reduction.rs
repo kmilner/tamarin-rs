@@ -15,6 +15,7 @@ use crate::constraint::solver::context::ProofContext;
 use crate::constraint::system::System;
 use crate::guarded::{bterm_to_lterm, Guarded};
 use crate::rule::RuleACInst;
+use crate::tools::equation_store::SimpStep;
 use tamarin_term::apply::Apply;
 use tamarin_term::lterm::{blterm_node_id, lterm_node_id};
 use tamarin_utils::fresh::{after_index, FastFreshState};
@@ -106,6 +107,7 @@ impl<'ctx> Reduction<'ctx> {
     /// case filter in `exec_proof_method` drops such cases, as `mzero`
     /// would). Raises `changed` only if a marker toggled.
     pub fn mark_contradictory(&mut self) {
+        // (the certificate records the branch as pruned by `set_eq_store_false`)
         let bot = crate::guarded::gfalse();
         let added_bot = self.sys.insert_open_formula(bot);
         let flipped_eq = self.set_eq_store_false();
@@ -120,6 +122,7 @@ impl<'ctx> Reduction<'ctx> {
     /// flipped (the store was not already false). Callers decide whether
     /// the flip also implies a `self.changed` bump.
     fn set_eq_store_false(&mut self) -> bool {
+        self.sys.cert_prune("eqStore");
         if !self.sys.eq_store().is_false() {
             let s = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
             self.sys.invalidate_max_var_idx_cache();
@@ -169,6 +172,7 @@ impl<'ctx> Reduction<'ctx> {
         fa_conc: &crate::fact::LNFact,
         fa_prem: &crate::fact::LNFact,
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
+        self.sys.cert_emit(|| super::cert::ev::edge(&e.src, &e.tgt));
         let res = if fa_conc != fa_prem {
             self.solve_fact_eqs(
                 SplitStrategy::SplitNow,
@@ -208,6 +212,11 @@ impl<'ctx> Reduction<'ctx> {
         &mut self,
         i: crate::constraint::constraints::NodeId,
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
+        // Certificate export: `last(i)` and the last node before it (the
+        // `eqs` of `i = was` follow when they differ).
+        let was = self.sys.last_atom;
+        self.sys
+            .cert_emit(|| super::cert::ev::last(&i, was.as_ref()));
         match self.sys.last_atom {
             None => {
                 // Pure ADD (last_atom None→Some): the max can only rise
@@ -241,6 +250,9 @@ impl<'ctx> Reduction<'ctx> {
         // A pass that raised no signal is a no-op at its (content, subst)
         // stamps; while both stamps are unchanged, skip the pass entirely.
         if self.sys.subst_marker_matches() {
+            // Certificate export: the pass is recorded whether or not it
+            // has anything left to rewrite.
+            self.cert_subst_event();
             return Ok(());
         }
         if !self.subst_system_once()? {
@@ -257,6 +269,9 @@ impl<'ctx> Reduction<'ctx> {
         let mut changed = false;
         loop {
             let subst = self.sys.eq_store().subst.clone();
+            // Certificate export: a later round applies the store as the
+            // rule equations of the merged nodes left it.
+            self.cert_subst_applied(&subst);
             let no_disj = |_: &[Guarded]| None;
             let pass = crate::apply::SystemSubst::new(&subst, false, &no_disj);
             let mut nodes = std::sync::Arc::unwrap_or_clone(std::mem::take(
@@ -282,7 +297,20 @@ impl<'ctx> Reduction<'ctx> {
                     };
                     (new_id, rule)
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            // Certificate export: the ids that several nodes now carry, in
+            // the order of Tamarin's variables (index, then name).
+            let cert_merged = self.sys.cert_on().then(|| {
+                let mut ids: Vec<NodeId> = renamed.iter().map(|(id, _)| *id).collect();
+                ids.sort_by(|a, b| a.idx.cmp(&b.idx).then(a.name.cmp(b.name)));
+                let mut merged: Vec<NodeId> = Vec::new();
+                for pair in ids.windows(2) {
+                    if pair[0] == pair[1] && merged.last() != Some(&pair[0]) {
+                        merged.push(pair[0]);
+                    }
+                }
+                merged
+            });
             let GroupedNodes {
                 nodes: new_nodes,
                 equalities: rule_eqs,
@@ -293,14 +321,25 @@ impl<'ctx> Reduction<'ctx> {
                 self.sys.invalidate_node_max_cache();
             }
             self.sys.content_mut_untracked().nodes = std::sync::Arc::new(new_nodes);
+            if let Some(merged) = cert_merged.filter(|merged| !merged.is_empty()) {
+                self.sys.cert_emit(|| super::cert::ev::node_merge(&merged));
+                if let Some(log) = self.sys.cert_log_mut() {
+                    log.set_merging(Some(merged));
+                }
+            }
             // The shared solver validates rule/fact shapes and batches all
             // conclusions, then premises, then actions. SplitLater leaves
             // branching to the ordinary equality-goal continuation.
-            if collided
-                && matches!(
-                    self.solve_rule_eqs(SplitStrategy::SplitLater, &rule_eqs)?,
-                    SystemOutcome::Contradictory
-                )
+            let outcome = if collided {
+                Some(self.solve_rule_eqs(SplitStrategy::SplitLater, &rule_eqs))
+            } else {
+                None
+            };
+            if let Some(log) = self.sys.cert_log_mut() {
+                log.set_merging(None);
+            }
+            if let Some(outcome) = outcome
+                && matches!(outcome?, SystemOutcome::Contradictory)
             {
                 // Substitution callers also detect failure through gfalse;
                 // solve_rule_eqs itself maintains the equation-store marker.
@@ -324,11 +363,15 @@ impl<'ctx> Reduction<'ctx> {
         if self.sys.eq_store().subst.is_empty() {
             return Ok(false);
         }
+        self.cert_subst_event();
         let node_ids_changed = self.subst_node_ids()?;
         if self.sys.eq_store().is_false() {
             return Ok(true);
         }
         let subst = self.sys.eq_store().subst.clone();
+        // Certificate export: node merges may have changed the store since
+        // the pass began.
+        self.cert_subst_applied(&subst);
         // A section invalidates the max-var caches only when it changed a
         // value: re-sorting or deduplicating equal values cannot change the
         // maximum.
@@ -521,12 +564,27 @@ impl<'ctx> Reduction<'ctx> {
             self.sys.invalidate_max_var_idx_cache();
         }
         // `substFormulas`, `substSolvedFormulas`, `substLemmas`.
-        let mut formulas_value_changed =
-            subst_stored_formulas(self.sys.formulas_mut_untracked(), &subst);
-        formulas_value_changed |=
-            subst_stored_formulas(self.sys.solved_formulas_mut_untracked(), &subst);
-        formulas_value_changed |=
-            subst_stored_formulas(&mut self.sys.content_mut_untracked().lemmas, &subst);
+        // Certificate export: the formulas whose normal form differs from
+        // the substitution's image.
+        let mut cert_norm: Option<Vec<serde_json::Value>> = self.sys.cert_on().then(Vec::new);
+        let mut formulas_value_changed = subst_stored_formulas(
+            self.sys.formulas_mut_untracked(),
+            &subst,
+            cert_norm.as_mut().map(|v| (v, "formulas")),
+        );
+        formulas_value_changed |= subst_stored_formulas(
+            self.sys.solved_formulas_mut_untracked(),
+            &subst,
+            cert_norm.as_mut().map(|v| (v, "solvedFormulas")),
+        );
+        formulas_value_changed |= subst_stored_formulas(
+            &mut self.sys.content_mut_untracked().lemmas,
+            &subst,
+            cert_norm.as_mut().map(|v| (v, "lemmas")),
+        );
+        for ev in cert_norm.into_iter().flatten() {
+            self.sys.cert_emit(|| ev);
+        }
         if formulas_value_changed {
             self.sys.invalidate_max_var_idx_cache();
             self.changed = ChangeIndicator::Changed;
@@ -619,13 +677,17 @@ impl<'ctx> Reduction<'ctx> {
         self.insert_goal(Goal::Split(id));
         {
             let maude = &self.ctx.maude;
+            // Certificate export: what the simplification does to the
+            // store with the new disjunction.
+            let mut trace = self.sys.cert_store_detail().then(Vec::new);
             let store = std::sync::Arc::unwrap_or_clone(self.sys.take_eq_store());
             self.sys.invalidate_max_var_idx_cache();
-            self.sys.set_eq_store(std::sync::Arc::new(store.simp(
-                maude,
-                &mut self.fresh,
-                |_, _| Ok(false),
-            )?));
+            let store =
+                store.simp_traced(maude, &mut self.fresh, |_, _| Ok(false), trace.as_mut())?;
+            if let (Some(trace), Some(log)) = (trace, self.sys.cert_log_mut()) {
+                log.push_simp(&trace);
+            }
+            self.sys.set_eq_store(std::sync::Arc::new(store));
             // eq_store simp can rewrite/drop subst entries → max may lower.
             self.sys.invalidate_max_var_idx_cache();
             // The orphaned SplitG goal stays until the next
@@ -638,6 +700,37 @@ impl<'ctx> Reduction<'ctx> {
 
     /// Insert a `<` atom.
     pub fn insert_less(&mut self, l: LessAtom) {
+        self.insert_less_witnessed(l, || serde_json::Value::Null);
+    }
+
+    /// [`insert_less`](Self::insert_less), with the certificate's witness of
+    /// the ordering (`null` for none).
+    pub fn insert_less_witnessed(
+        &mut self,
+        l: LessAtom,
+        witness: impl FnOnce() -> serde_json::Value,
+    ) {
+        self.insert_less_with_event(l, |l| {
+            let mut ev = cert_less_event(l);
+            let w = witness();
+            if !w.is_null() {
+                ev["witness"] = w;
+            }
+            ev
+        });
+    }
+
+    /// [`insert_less`](Self::insert_less), with the certificate's event of
+    /// the insertion: the certificate records an insertion that changes the
+    /// system (a new atom, or a new reason on one).
+    fn insert_less_with_event(
+        &mut self,
+        l: LessAtom,
+        event: impl FnOnce(&LessAtom) -> serde_json::Value,
+    ) {
+        if self.sys.cert_on() && self.sys.less_insert_changes(&l, None) {
+            self.sys.cert_emit(|| event(&l));
+        }
         let before = self.sys.less_atoms.len();
         self.sys.add_less(l);
         if self.sys.less_atoms.len() != before {
@@ -698,6 +791,15 @@ impl<'ctx> Reduction<'ctx> {
         let sub_node = self.fresh_lvar("vk", tamarin_term::lterm::LSort::Node);
         // requiresKU draws from the enclosing FreshT counter, which
         // also reserves variables no longer visible in this system.
+        self.sys.cert_emit(|| {
+            serde_json::json!({
+                "ev": "requiresKU",
+                "id": super::cert::var(&outer_node),
+                "vk": super::cert::var(&sub_node),
+                "t": super::cert::term(&sub),
+                "new": [super::cert::var(&sub_node)],
+            })
+        });
         let sub_fa = crate::fact::ku_fact(sub);
         self.insert_goal_with_loop_flag(Goal::Action(sub_node, sub_fa), looping);
         self.insert_less(crate::constraint::constraints::LessAtom::new(
@@ -823,25 +925,88 @@ impl<'ctx> Reduction<'ctx> {
             .into_iter()
             .map(crate::guarded::normalise_stored_formula_owned)
             .collect::<Vec<_>>();
-        self.insert_formula_sequence(&formulas, true)
+        self.insert_formula_sequence(&formulas, true, FormulaNotes::None)
+    }
+
+    /// `insert_formulas`, recording for the certificate where each formula
+    /// comes from: `events[k]` is logged right before formula `k` is
+    /// inserted, unless the system already has that formula.
+    pub(crate) fn insert_formulas_announced(
+        &mut self,
+        formulas: Vec<Guarded>,
+        events: &[serde_json::Value],
+    ) -> Result<SystemOutcome, crate::prove::ProveError> {
+        if !self.sys.cert_on() {
+            return self.insert_formulas(formulas);
+        }
+        let formulas = formulas
+            .into_iter()
+            .map(crate::guarded::normalise_stored_formula_owned)
+            .collect::<Vec<_>>();
+        self.insert_formula_sequence(&formulas, true, FormulaNotes::Announced(events))
+    }
+
+    /// `insert_formulas`, with the certificate's ground of each formula:
+    /// `grounds[k]` (`{"why", "witness"}`) goes into the event of formula
+    /// `k`, unless the system already has that formula (no event).
+    pub(crate) fn insert_formulas_grounded(
+        &mut self,
+        formulas: Vec<Guarded>,
+        grounds: Vec<serde_json::Value>,
+    ) -> Result<SystemOutcome, crate::prove::ProveError> {
+        if !self.sys.cert_on() {
+            return self.insert_formulas(formulas);
+        }
+        let formulas = formulas
+            .into_iter()
+            .map(crate::guarded::normalise_stored_formula_owned)
+            .collect::<Vec<_>>();
+        self.insert_formula_sequence(&formulas, true, FormulaNotes::Grounded(&grounds))
     }
 
     /// Insert a sequence with the same top-level marking policy, distributing
-    /// the remaining formulas over every branch as soon as a split occurs.
+    /// the remaining formulas over every branch as soon as a split occurs;
+    /// `notes` are the certificate's notes of the formulas, in their order.
     fn insert_formula_sequence(
         &mut self,
         formulas: &[Guarded],
         mark: bool,
+        notes: FormulaNotes<'_>,
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
         let Some((first, rest)) = formulas.split_first() else {
             return Ok(SystemOutcome::Linear);
         };
-        Ok(match self.insert_formula_inner(first.clone(), mark)? {
-            SystemOutcome::Linear => self.insert_formula_sequence(rest, mark)?,
-            SystemOutcome::Contradictory => SystemOutcome::Contradictory,
-            SystemOutcome::Cases(arms) => {
-                self.continue_in_arms(arms, |branch| branch.insert_formula_sequence(rest, mark))?
+        match notes {
+            FormulaNotes::None => {}
+            FormulaNotes::Grounded(grounds) => {
+                if let Some(log) = self.sys.cert_log_mut() {
+                    log.set_ground(grounds.first().filter(|g| !g.is_null()).cloned());
+                }
             }
+            FormulaNotes::Announced(events) => {
+                if let Some(ev) = events.first()
+                    && !crate::guarded::stores_contains(&self.sys.formulas, first)
+                    && !crate::guarded::stores_contains(&self.sys.solved_formulas, first)
+                {
+                    let mut ev = ev.clone();
+                    // Lean instantiates the clause itself and consults the written
+                    // result only when normalisation changed that instance.
+                    if let Some(obj) = ev.as_object_mut()
+                        && (obj.contains_key("instance") || !self.ctx.lean_certificate())
+                    {
+                        obj.insert("implied".to_string(), super::cert::formula(first));
+                    }
+                    self.sys.cert_emit(|| ev);
+                }
+            }
+        }
+        let notes = notes.rest();
+        Ok(match self.insert_formula_inner(first.clone(), mark)? {
+            SystemOutcome::Linear => self.insert_formula_sequence(rest, mark, notes)?,
+            SystemOutcome::Contradictory => SystemOutcome::Contradictory,
+            SystemOutcome::Cases(arms) => self.continue_in_arms(arms, |branch| {
+                branch.insert_formula_sequence(rest, mark, notes)
+            })?,
         })
     }
 
@@ -857,10 +1022,30 @@ impl<'ctx> Reduction<'ctx> {
         mark: bool,
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
         use crate::atom::ProtoAtom;
+        // the ground `insert_formulas_grounded` left for this formula
+        let ground = self.sys.cert_log_mut().and_then(|log| log.take_ground());
         if crate::guarded::stores_contains(&self.sys.formulas, &g)
             || crate::guarded::stores_contains(&self.sys.solved_formulas, &g)
         {
             return Ok(SystemOutcome::Linear);
+        }
+        // `fnegLast` is written once its last node is known (below).
+        let mut neg_last_event = None;
+        if self.sys.cert_on()
+            && let Some(kind) = cert_formula_event_kind(&g)
+        {
+            let mut ev =
+                super::cert::object([("ev", kind.into()), ("f", super::cert::formula(&g))]);
+            if let Some(serde_json::Value::Object(ground)) = ground {
+                for (k, v) in ground {
+                    ev[k] = v;
+                }
+            }
+            if kind == "fnegLast" {
+                neg_last_event = Some(ev);
+            } else {
+                self.sys.cert_emit(|| ev);
+            }
         }
         // Every rule but an unmarked atom and an already-known negative
         // subterm changes the system.
@@ -872,7 +1057,7 @@ impl<'ctx> Reduction<'ctx> {
             Guarded::Conj(items) => {
                 let items = items.to_vec();
                 self.mark_as_solved(mark, g);
-                self.insert_formula_sequence(&items, false)
+                self.insert_formula_sequence(&items, false, FormulaNotes::None)
             }
             Guarded::Disj(items) => {
                 // The entry guard already excludes `g` from `formulas`.
@@ -898,7 +1083,7 @@ impl<'ctx> Reduction<'ctx> {
                 // consecutive indices in their lexical order.
                 let base = self.fresh_idxs(vars.len() as u64);
                 let mut fresh = tamarin_utils::fresh::FastFreshState::seeded(base);
-                let (_, _xs, ats, opened_body) =
+                let (_, xs, ats, opened_body) =
                     crate::guarded::open_guarded(&g, &mut fresh).expect("Ex arm matched GGuarded");
                 // `gconj (map GAto as ++ [gf])` over the opened guards.
                 let mut items: Vec<Guarded> = ats
@@ -906,7 +1091,18 @@ impl<'ctx> Reduction<'ctx> {
                     .map(|a| Guarded::Atom(crate::guarded::lift_free_atom(a)))
                     .collect();
                 items.push(opened_body);
-                self.insert_formula_inner(crate::guarded::gconj(items), false)
+                let opened = crate::guarded::gconj(items);
+                self.sys.cert_emit(|| {
+                    let vars = serde_json::Value::Array(xs.iter().map(super::cert::var).collect());
+                    super::cert::object([
+                        ("ev", "fex".into()),
+                        ("f", super::cert::formula(&g)),
+                        ("vars", vars.clone()),
+                        ("new", vars),
+                        ("opened", super::cert::formula(&opened)),
+                    ])
+                });
+                self.insert_formula_inner(opened, false)
             }
             Guarded::GGuarded {
                 qua: crate::formula::Quantifier::All,
@@ -942,12 +1138,25 @@ impl<'ctx> Reduction<'ctx> {
                     // ¬last(i) ⇒ j ⋖ i ∨ i ⋖ j for the last node j, drawing
                     // `j <- freshLVar "last"` and `insertLast j` if unset.
                     ProtoAtom::Last(i) => {
+                        let fresh = self.sys.last_atom.is_none();
                         let j = self.sys.last_atom.unwrap_or_else(|| {
                             let j = self.fresh_lvar("last", tamarin_term::lterm::LSort::Node);
                             self.sys.bump_cache_lvar(&j);
                             self.sys.set_last_atom(Some(j));
                             j
                         });
+                        // Certificate export: the last node `j` of the
+                        // split `j < i ∨ i < j`, drawn here if `fresh`.
+                        if let Some(mut ev) = neg_last_event.take() {
+                            ev["last"] = super::cert::var(&j);
+                            ev["fresh"] = fresh.into();
+                            ev["new"] = if fresh {
+                                serde_json::json!([super::cert::var(&j)])
+                            } else {
+                                serde_json::json!([])
+                            };
+                            self.sys.cert_emit(|| ev);
+                        }
                         let j: crate::formula::BLNTerm =
                             tamarin_term::vterm::var_term(tamarin_term::lterm::BVar::Free(j));
                         [
@@ -1160,7 +1369,7 @@ pub(crate) fn continue_in_arms<'c>(
         match k(&mut branch)? {
             SystemOutcome::Linear => completed.push(branch.into_branch()),
             SystemOutcome::Cases(arms) => completed.extend(arms),
-            SystemOutcome::Contradictory => {}
+            SystemOutcome::Contradictory => branch.sys.cert_prune("eqStore"),
         }
     }
     Ok(completed)
@@ -1177,11 +1386,15 @@ impl<'ctx> Reduction<'ctx> {
 
     /// The branches `outcome` leaves: this reduction itself when it is
     /// linear, none when contradictory.
-    pub(crate) fn outcome_branches(self, outcome: SystemOutcome) -> Vec<SystemBranch> {
+    pub(crate) fn outcome_branches(mut self, outcome: SystemOutcome) -> Vec<SystemBranch> {
         match outcome {
             SystemOutcome::Linear => vec![self.into_branch()],
             SystemOutcome::Cases(arms) => arms,
-            SystemOutcome::Contradictory => Vec::new(),
+            SystemOutcome::Contradictory => {
+                // Certificate export: the branch is dropped here.
+                self.sys.cert_prune("eqStore");
+                Vec::new()
+            }
         }
     }
 
@@ -1238,6 +1451,12 @@ impl<'ctx> Reduction<'ctx> {
         is_ac: IsAcConstructor,
         eqs: &[tamarin_term::rewriting::Equal<tamarin_term::lterm::LNTerm>],
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
+        // A trivial request still marks the point where a source may
+        // have imported a disjunction. Keep it before any later merge.
+        let mut recorded = self.sys.cert_on().then(|| {
+            self.sys.cert_sync_disj();
+            crate::tools::equation_store::EquationTrace::default()
+        });
         // Filter out trivially-equal equations.
         let pending: Vec<_> = eqs.iter().filter(|e| e.lhs != e.rhs).cloned().collect();
         if pending.is_empty() {
@@ -1245,7 +1464,26 @@ impl<'ctx> Reduction<'ctx> {
         }
 
         let maude = &self.ctx.maude;
-        let split = self.sys.eq_store_mut().add_eqs(maude, &pending)?;
+        // Certificate export: what applying the free unifier does to the
+        // disjunctions of the store.
+        let cert_detail = recorded.is_some() && self.sys.cert_store_detail();
+        let mut cert_applied = cert_detail.then(Vec::new);
+        let split = self.sys.eq_store_mut().add_eqs_recording(
+            maude,
+            &pending,
+            cert_applied.as_mut(),
+            recorded.as_mut(),
+        )?;
+        let cert = recorded.map(|trace| {
+            CertEqs::new(
+                &pending,
+                trace,
+                self.sys.eq_store(),
+                split,
+                cert_detail,
+                self.ctx.lean_certificate(),
+            )
+        });
         // Run simp with substCreatesNonNormalTerms as the is_contr
         // predicate.  Without it, SplitG variants that would
         // introduce non-normal terms (e.g. verify=sign(...)) aren't
@@ -1266,9 +1504,10 @@ impl<'ctx> Reduction<'ctx> {
         // (EquationStore.hs) calls `simpSingleton` as part of the
         // main loop, so by the time the search sees the goal list, a
         // singleton variant subst is already in `subst`.
-        let do_simp = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
+        let do_simp = |store, fresh: &mut FastFreshState, trace: Option<&mut Vec<SimpStep>>| {
+            simp_store(store, nf_checker.as_ref(), maude, fresh, trace)
         };
+        let applied = cert_applied.as_deref().unwrap_or_default();
 
         match (split, strategy) {
             (Some(id), SplitStrategy::SplitNow) => {
@@ -1277,19 +1516,76 @@ impl<'ctx> Reduction<'ctx> {
                 // (Reduction.hs `solveTermEqs`). For an AC-constructor
                 // equality, `removePermutations` (#883) first drops arms
                 // that only permute the rule's two premise variables.
+                // Certificate export: each unifier dropped as a permutation,
+                // with the one it permutes and by which test.
+                let mut perm_trace = cert_detail.then(Vec::new);
+                let mut perm_vars = None;
                 let store = match is_ac {
                     IsAcConstructor::AcConstructor(v1, v2) => {
-                        store.remove_permutations(maude, id, &v1, &v2)?
+                        perm_vars = Some((v1, v2));
+                        store.remove_permutations_traced(
+                            maude,
+                            id,
+                            &v1,
+                            &v2,
+                            perm_trace.as_mut(),
+                        )?
                     }
                     IsAcConstructor::OtherRule => store,
                 };
+                // Certificate export: the place of each arm among the
+                // unifiers (an arm dropped as a permutation has none).  The
+                // arms are in the order `perform_split` makes them, that of
+                // `ordered_substs`, which need not be the store's.
+                let arm_unifier: Vec<Option<usize>> = match &cert {
+                    Some(c) => cert_arm_unifiers(&store, id, &c.full),
+                    None => Vec::new(),
+                };
+                // the id of the disjunction of each arm's unifier
+                let arm_disj = store.next_split.0;
                 let arms = store.perform_split(id).ok_or_else(|| {
                     crate::tools::equation_store::AddEqsError::Maude(format!(
                         "split id {:?} not found",
                         id
                     ))
                 })?;
-                let mut live_arms = simp_split_arms(&self.fresh, arms, do_simp)?;
+                let arm_count = arms.len();
+                let (mut live_arms, arm_traces) =
+                    simp_split_arms(&self.fresh, arms, cert_detail, do_simp)?;
+                let mut arm_logs = Vec::new();
+                if let Some(c) = &cert {
+                    let shared =
+                        c.split_fields(arm_disj, &arm_unifier, perm_trace.as_deref(), perm_vars);
+                    // The arms that the store's simplification refuted: a
+                    // record of its own for each while another arm lives,
+                    // and the last one in this branch's log when none does.
+                    let all_dead = live_arms.is_empty();
+                    for arm in 0..arm_count {
+                        if live_arms.iter().any(|(a, _, _)| *a == arm) {
+                            continue;
+                        }
+                        let simp = cert_arm_trace(&arm_traces, arm);
+                        let k = arm_unifier.get(arm).copied().flatten();
+                        let ev = c.dead_arm(k, &shared, simp);
+                        let log = self.sys.cert_log_mut().expect("recording split arms");
+                        if all_dead && arm + 1 == arm_count {
+                            log.push_equations(ev, applied, simp);
+                        } else {
+                            cert_prune_copy(log, ev, applied, simp, "unifier");
+                        }
+                    }
+                    // Each eqs event lists the entire family of unifiers. Serialize
+                    // one arm at a time so that the full JSON tree is never live
+                    // once per arm. Logs keep the same order as live_arms.
+                    let prefix = self.sys.cert_log().expect("recording split arms");
+                    for (arm, store, _) in &live_arms {
+                        let k = arm_unifier.get(*arm).copied().flatten();
+                        let ev = c.live_arm(k, &shared, store);
+                        let mut log = prefix.clone();
+                        log.push_equations(ev, applied, cert_arm_trace(&arm_traces, *arm));
+                        arm_logs.push(log);
+                    }
+                }
                 if live_arms.is_empty() {
                     // All arms contradicted under per-arm simp.
                     // Install a false store so downstream is_false
@@ -1307,18 +1603,24 @@ impl<'ctx> Reduction<'ctx> {
                     // eq_store and return Linear (no caller-side fork
                     // needed).
                     self.sys.invalidate_max_var_idx_cache();
-                    let (store, counter) = live_arms.pop().unwrap();
+                    let (_, store, counter) = live_arms.pop().unwrap();
+                    if let Some(log) = arm_logs.pop() {
+                        self.sys.set_cert_log(Some(log));
+                    }
                     self.sys.set_eq_store(std::sync::Arc::new(store));
                     self.fresh = FastFreshState::seeded(counter);
                     Ok(SystemOutcome::Linear)
                 } else {
                     // Each arm is the pre-split system with its own store.
+                    let mut logs = arm_logs.into_iter();
                     Ok(SystemOutcome::Cases(
                         live_arms
                             .into_iter()
-                            .map(|(store, counter)| {
-                                let mut sys = self.sys.clone();
+                            .map(|(_, store, counter)| {
+                                // (each arm has its own log, if any)
+                                let mut sys = self.sys.clone_with_log(false);
                                 sys.invalidate_max_var_idx_cache();
+                                sys.set_cert_log(logs.next());
                                 sys.set_eq_store(std::sync::Arc::new(store));
                                 SystemBranch { sys, counter }
                             })
@@ -1330,9 +1632,28 @@ impl<'ctx> Reduction<'ctx> {
                 // No split fanout: simp once on the combined store, and
                 // record a deferred split as a goal.
                 self.sys.invalidate_max_var_idx_cache();
-                self.sys
-                    .set_eq_store(std::sync::Arc::new(do_simp(store, &mut self.fresh)?));
-                if self.sys.eq_store().is_false() {
+                let mut trace = cert_detail.then(Vec::new);
+                let store = do_simp(store, &mut self.fresh, trace.as_mut())?;
+                let simp = trace.as_deref().unwrap_or_default();
+                if let (Some(c), Some(log)) = (cert, self.sys.cert_log_mut()) {
+                    if let Some(id) = split
+                        && c.detail
+                    {
+                        log.list_disj(id.0, &c.full);
+                    }
+                    let ev = if store.is_false() {
+                        c.into_dead(split, simp)
+                    } else {
+                        if let Some(id) = split {
+                            log.note_later(id.0);
+                        }
+                        c.into_chosen(split, &store)
+                    };
+                    log.push_equations(ev, applied, simp);
+                }
+                let dead = store.is_false();
+                self.sys.set_eq_store(std::sync::Arc::new(store));
+                if dead {
                     return Ok(SystemOutcome::Contradictory);
                 }
                 if let Some(id) = split {
@@ -1384,6 +1705,13 @@ impl<'ctx> Reduction<'ctx> {
     ) -> Result<SystemOutcome, crate::prove::ProveError> {
         for e in eqs {
             if e.lhs.tag != e.rhs.tag || e.lhs.arity() != e.rhs.arity() {
+                if let Some(log) = self.sys.cert_log_mut() {
+                    log.note_clash(self.ctx, || {
+                        serde_json::json!({
+                            "facts": [super::cert::fact(&e.lhs), super::cert::fact(&e.rhs)],
+                        })
+                    });
+                }
                 // Set eq_store.is_false so the SolveGoal-arm mzero
                 // proxy filter (the SolveGoal-arm eq_store.is_false()
                 // case-drop in `exec_proof_method`, proof_method.rs)
@@ -1417,6 +1745,13 @@ impl<'ctx> Reduction<'ctx> {
                 || e.lhs.premises.len() != e.rhs.premises.len()
                 || e.lhs.actions.len() != e.rhs.actions.len()
             {
+                if let Some(log) = self.sys.cert_log_mut() {
+                    log.note_clash(self.ctx, || {
+                        serde_json::json!({
+                            "rules": [super::cert::rule(&e.lhs), super::cert::rule(&e.rhs)],
+                        })
+                    });
+                }
                 self.set_eq_store_false();
                 return Ok(SystemOutcome::Contradictory);
             }
@@ -1462,6 +1797,53 @@ impl<'ctx> Reduction<'ctx> {
         self.solve_rule_eqs(SplitStrategy::SplitLater, &rule_eqs)
     }
 
+    /// Certificate export: the witnesses of the less atoms by injective
+    /// facts of the instantiated source case `case`, re-derived on the case
+    /// with the nodes of this system that it lacks (the goal's node among
+    /// them), by the pair of nodes ordered.  The order of the case does not
+    /// keep an atom from being derived again (`unguarded`).
+    fn cert_case_injective_witnesses(
+        &self,
+        case: &System,
+    ) -> Result<
+        std::collections::BTreeMap<
+            (
+                crate::constraint::constraints::NodeId,
+                crate::constraint::constraints::NodeId,
+            ),
+            serde_json::Value,
+        >,
+        crate::prove::ProveError,
+    > {
+        let mut view = case.clone();
+        let mut have: std::collections::BTreeSet<_> = view.nodes.iter().map(|(k, _)| *k).collect();
+        for (id, rule) in self.sys.nodes.iter() {
+            if have.insert(*id) {
+                view.add_node(*id, rule.clone());
+            }
+        }
+        if !view.cert_on() {
+            view.set_cert_log(Some(super::cert::CertLog::new(None)));
+        }
+        let red = Reduction::new(self.ctx, view);
+        let mut out = std::collections::BTreeMap::new();
+        for (a, b, w) in super::simplify::non_injective_fact_instances_pairs(&red)? {
+            if !w.is_null() {
+                out.entry((a, b)).or_insert(w);
+            }
+        }
+        if let Some((_, _, lesses)) =
+            super::simplify::simp_injective_fact_eq_mon_derive(&red, true)?
+        {
+            for (a, b, w) in lesses {
+                if !w.is_null() {
+                    out.entry((a, b)).or_insert(w);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// `conjoinSystem` (Reduction.hs): merge `sys`, typically an
     /// instantiated source case, into this system in Haskell's step order.
     pub fn conjoin_system(
@@ -1495,8 +1877,31 @@ impl<'ctx> Reduction<'ctx> {
             }
         }
         // 5. insertLess.
+        // Certificate export: an atom of the case, derived in the case's log
+        // (`fromCase`); one by injective facts has its witness in the names
+        // of the application, where the goal's node is.
+        let case_witnesses = if self.sys.cert_on()
+            && sys
+                .less_atoms
+                .iter()
+                .any(|l| l.reason == crate::constraint::constraints::Reason::InjectiveFacts)
+        {
+            self.cert_case_injective_witnesses(sys)?
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let cert_case_less = |l: &LessAtom| {
+            let mut ev = cert_less_event(l);
+            ev["fromCase"] = true.into();
+            if l.reason == crate::constraint::constraints::Reason::InjectiveFacts
+                && let Some(w) = case_witnesses.get(&(l.smaller, l.larger))
+            {
+                ev["witness"] = w.clone();
+            }
+            ev
+        };
         for l in &sys.less_atoms {
-            self.insert_less(l.clone());
+            self.insert_less_with_event(l.clone(), cert_case_less);
         }
         // 6. insertGoalStatus for every non-split goal (split ids are not
         // valid here), in Goal order as HS's `M.toList`, so new goals are
@@ -1555,6 +1960,18 @@ impl<'ctx> Reduction<'ctx> {
         for disj in &sys.eq_store().conj {
             let id = self.sys.eq_store_mut().add_disj(disj.substs.clone());
             new_split_ids.push(id);
+        }
+        // Certificate export: the ids the case's disjunctions get here.
+        if !new_split_ids.is_empty()
+            && let Some(log) = self.sys.cert_log_mut()
+        {
+            log.import_disj(
+                sys.eq_store()
+                    .conj
+                    .iter()
+                    .zip(&new_split_ids)
+                    .map(|(d, id)| (d.split_id.0, id.0)),
+            );
         }
         // 10. conjoinSubtermStores — HS-faithful (SubtermStore.hs).
         // Mirrors HS `modM sSubtermStore (conjoinSubtermStores (get sSubtermStore sys))`
@@ -1651,13 +2068,28 @@ fn make_fresh_rule(m: tamarin_term::lterm::LNTerm) -> RuleACInst {
 fn subst_stored_formulas(
     store: &mut Vec<std::sync::Arc<Guarded>>,
     subst: &crate::tools::equation_store::LNSubst,
+    mut cert: Option<(&mut Vec<serde_json::Value>, &str)>,
 ) -> bool {
     let mut changed = false;
     for f in store.iter_mut() {
         let Some(cur) = crate::guarded::subst_guarded_cow(f, subst) else {
             continue;
         };
-        let new_f = crate::guarded::normalise_stored_formula_owned(cur);
+        let new_f = match cert.as_mut() {
+            Some((events, name)) => {
+                let new_f = crate::guarded::normalise_stored_formula_owned(cur.clone());
+                if new_f != cur {
+                    events.push(serde_json::json!({
+                        "ev": "formulaNorm",
+                        "store": *name,
+                        "f": super::cert::formula(&cur),
+                        "f2": super::cert::formula(&new_f),
+                    }));
+                }
+                new_f
+            }
+            None => crate::guarded::normalise_stored_formula_owned(cur),
+        };
         if new_f != **f {
             *f = std::sync::Arc::new(new_f);
             changed = true;
@@ -1752,28 +2184,32 @@ fn normalise_node_id(
 /// `forbiddenEdge` — port of the chain-goal forbidden edge shapes.  RS has
 /// no diff-mode proofs, so the HS `isDiffProof` split resolves to the
 /// trace-mode branch (`isNDCRule`): no consecutive deconstruction rules for
-/// NDC functions.
-fn forbidden_edge(c_rule: &RuleACInst, p_rule: &RuleACInst) -> bool {
+/// NDC functions.  Returns the clause that forbids the edge, by its name in
+/// the certificate: `"dExp"` (two `d_exp`), `"dPmult"` (two `d_pmult`),
+/// `"dPmultEmap"` (`d_pmult` then `d_em`), `"lastApplication"` (the same
+/// destructor again with one application left), `"ndc"` (two destructors of
+/// NDC symbols).
+fn forbidden_edge_clause(c_rule: &RuleACInst, p_rule: &RuleACInst) -> Option<&'static str> {
     use crate::rule::{
         get_remaining_rule_applications, is_d_emap_rule, is_d_exp_rule, is_d_pmult_rule,
         is_ndc_rule, rule_name_string,
     };
     if is_d_exp_rule(c_rule) && is_d_exp_rule(p_rule) {
-        return true;
+        return Some("dExp");
     }
     if is_d_pmult_rule(c_rule) && is_d_pmult_rule(p_rule) {
-        return true;
+        return Some("dPmult");
     }
     if is_d_pmult_rule(c_rule) && is_d_emap_rule(p_rule) {
-        return true;
+        return Some("dPmultEmap");
     }
     let cn = rule_name_string(c_rule);
     let pn = rule_name_string(p_rule);
     if !cn.is_empty() && cn == pn && get_remaining_rule_applications(c_rule) == 1 {
-        return true;
+        return Some("lastApplication");
     }
     let c_ndc = is_ndc_rule(c_rule);
-    c_ndc.is_some() && c_ndc == is_ndc_rule(p_rule)
+    (c_ndc.is_some() && c_ndc == is_ndc_rule(p_rule)).then_some("ndc")
 }
 
 /// `illegalCoerce` — port of the chain-goal illegal coerce check
@@ -1781,19 +2217,26 @@ fn forbidden_edge(c_rule: &RuleACInst, p_rule: &RuleACInst) -> bool {
 /// the chain-conclusion's down-K message `mPrem` is a pair / inverse /
 /// product (which N2 forbids).  Haskell tests the bare term `mPrem`
 /// (`= case kFactView faConc of Just (DnK, m') -> m'`); the caller
-/// passes the chain-conc KD fact, whose sole term is `mPrem`.
-fn illegal_coerce(p_rule: &RuleACInst, fa_conc: &crate::fact::LNFact) -> bool {
+/// passes the chain-conc KD fact, whose sole term is `mPrem`.  Returns what
+/// makes it hold: the message is a `"pair"`, an `"inverse"` or a `"product"`.
+fn illegal_coerce_shape(
+    p_rule: &RuleACInst,
+    fa_conc: &crate::fact::LNFact,
+) -> Option<&'static str> {
     use crate::rule::is_coerce_rule_inst;
-    if !is_coerce_rule_inst(p_rule) {
-        return false;
-    }
-    if fa_conc.arity() != 1 {
-        return false;
+    if !is_coerce_rule_inst(p_rule) || fa_conc.arity() != 1 {
+        return None;
     }
     let t = &fa_conc.terms()[0];
-    tamarin_term::term::is_pair(t)
-        || tamarin_term::term::is_inverse(t)
-        || tamarin_term::term::is_product(t)
+    if tamarin_term::term::is_pair(t) {
+        Some("pair")
+    } else if tamarin_term::term::is_inverse(t) {
+        Some("inverse")
+    } else if tamarin_term::term::is_product(t) {
+        Some("product")
+    } else {
+        None
+    }
 }
 
 // Max-free-index walkers over the system's concrete types: HS
@@ -2046,11 +2489,21 @@ fn simp_store(
     checker: Option<&crate::constraint::solver::contradictions::SubstNfChecker>,
     maude: &tamarin_term::maude_proc::MaudeHandle,
     fresh: &mut FastFreshState,
+    trace: Option<&mut Vec<SimpStep>>,
 ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError> {
     Ok(match checker {
-        Some(checker) => store.simp(maude, fresh, |fs, vfs| checker.check(fs, vfs))?,
-        None => store.simp(maude, fresh, |_, _| Ok(false))?,
+        Some(checker) => {
+            store.simp_traced(maude, fresh, |fs, vfs| checker.check(fs, vfs), trace)?
+        }
+        None => store.simp_traced(maude, fresh, |_, _| Ok(false), trace)?,
     })
+}
+
+/// The simplification steps of one arm of a split, for the certificate.
+type ArmTraces = Option<Vec<Vec<SimpStep>>>;
+
+fn cert_arm_trace(traces: &ArmTraces, arm: usize) -> &[SimpStep] {
+    traces.as_ref().map_or(&[], |arms| &arms[arm])
 }
 
 /// Simplify each arm of an equation-store split. The arms fork DisjT below
@@ -2058,21 +2511,358 @@ fn simp_store(
 fn simp_split_arms(
     fresh: &FastFreshState,
     arms: Vec<crate::tools::equation_store::EquationStore>,
+    traced: bool,
     simp: impl Fn(
         crate::tools::equation_store::EquationStore,
         &mut FastFreshState,
+        Option<&mut Vec<SimpStep>>,
     ) -> Result<crate::tools::equation_store::EquationStore, crate::prove::ProveError>,
-) -> Result<Vec<(crate::tools::equation_store::EquationStore, u64)>, crate::prove::ProveError> {
+) -> Result<
+    (
+        Vec<(usize, crate::tools::equation_store::EquationStore, u64)>,
+        ArmTraces,
+    ),
+    crate::prove::ProveError,
+> {
+    // Each live arm with its place among the arms, and with `traced` the
+    // steps of every arm.
     let mut live = Vec::new();
-    for arm in arms {
+    let mut traces = traced.then(|| Vec::with_capacity(arms.len()));
+    for (at, arm) in arms.into_iter().enumerate() {
         let mut branch = fresh.clone();
-        let simped = simp(arm, &mut branch)?;
+        let mut trace = Vec::new();
+        let simped = simp(arm, &mut branch, traced.then_some(&mut trace))?;
+        if let Some(traces) = &mut traces {
+            traces.push(trace);
+        }
         let counter = branch.next_index();
         if !simped.is_false() {
-            live.push((simped, counter));
+            live.push((at, simped, counter));
         }
     }
-    Ok(live)
+    Ok((live, traces))
+}
+
+/// Record a refuted arm without extending the surviving branch's log.
+fn cert_prune_copy(
+    prefix: &super::cert::CertLog,
+    event: serde_json::Value,
+    applied: &[SimpStep],
+    simp: &[SimpStep],
+    why: &str,
+) {
+    let mut log = prefix.clone();
+    log.push_equations(event, applied, simp);
+    log.prune(why);
+}
+
+/// The last step that emptied a disjunction explains the dead branch.
+fn cert_dead_reason(ev: &mut serde_json::Value, simp: &[SimpStep]) {
+    let emptied = simp
+        .iter()
+        .rev()
+        .find(|s| s.rule != "emptyDisj" && !s.removed && s.substs.is_empty());
+    let reason = if let Some(step) = emptied {
+        ev["disj"] = step.id.0.into();
+        if step.dropped.iter().any(|d| d.why == "nonNormal") {
+            "nonNormal"
+        } else {
+            step.dropped.last().map_or("emptyDisj", |d| d.why)
+        }
+    } else if let Some(step) = simp.iter().find(|s| s.rule == "emptyDisj") {
+        ev["disj"] = step.id.0.into();
+        "emptyDisj"
+    } else {
+        "noUnifier"
+    };
+    ev["reason"] = reason.into();
+}
+
+/// Certificate export: the equations of a unification step, and the
+/// `eqs` events that record how it ends.
+struct CertEqs {
+    /// The raw equation pairs, or just their variable domain for Lean.
+    problem: serde_json::Value,
+    /// The variables of `posed`.
+    vars: Vec<tamarin_term::lterm::LVar>,
+    /// The unifier of the part of `posed` without AC symbols.
+    free: serde_json::Value,
+    /// The unifiers of what the free part left, in the order of the store
+    /// (one empty unifier when the free part settles the problem, none
+    /// when the problem has no unifier).
+    full: Vec<tamarin_term::subst_vfresh::LNSubstVFresh>,
+    /// `full` as written; `null` in a log that is outside the fragment.
+    unifiers: serde_json::Value,
+    /// Whether the log has store detail (see
+    /// [`System::cert_store_detail`](crate::constraint::system::System::cert_store_detail)).
+    detail: bool,
+}
+
+impl CertEqs {
+    /// The step that posed `pending`, with `store` after adding them and
+    /// `split` the disjunction they left, if any.
+    fn new(
+        pending: &[tamarin_term::rewriting::Equal<tamarin_term::lterm::LNTerm>],
+        trace: crate::tools::equation_store::EquationTrace,
+        store: &crate::tools::equation_store::EquationStore,
+        split: Option<crate::tools::equation_store::SplitId>,
+        detail: bool,
+        lean: bool,
+    ) -> Self {
+        use tamarin_term::lterm::HasFrees;
+        let mut vars = Vec::new();
+        for eq in &trace.posed {
+            eq.lhs.for_each_free(&mut |v| vars.push(*v));
+            eq.rhs.for_each_free(&mut |v| vars.push(*v));
+        }
+        vars.sort();
+        vars.dedup();
+        let pair = |e: &tamarin_term::rewriting::Equal<tamarin_term::lterm::LNTerm>| {
+            serde_json::Value::Array(vec![super::cert::term(&e.lhs), super::cert::term(&e.rhs)])
+        };
+        let full = match split {
+            Some(id) => cert_disjunction(store, id),
+            None if store.is_false() => Vec::new(),
+            None => vec![tamarin_term::subst_vfresh::LNSubstVFresh::empty()],
+        };
+        let unifiers = match detail {
+            true => super::cert::disjunction(&full, lean),
+            false => serde_json::Value::Null,
+        };
+        // Lean rebuilds the equations from the preceding step. It needs the
+        // domain after the store substitution to tell query variables from
+        // fresh variables introduced by the unifier.
+        let problem = if lean {
+            super::cert::object([("posedVars", vars.iter().map(super::cert::var).collect())])
+        } else {
+            let eqs = if pending == trace.posed {
+                0.into()
+            } else {
+                pending.iter().map(pair).collect()
+            };
+            super::cert::object([
+                ("eqs", eqs),
+                ("posed", trace.posed.iter().map(pair).collect()),
+            ])
+        };
+        Self {
+            problem,
+            vars,
+            free: trace
+                .free
+                .as_ref()
+                .map(super::cert::subst)
+                .unwrap_or_default(),
+            full,
+            unifiers,
+            detail,
+        }
+    }
+
+    /// The `eqs` event of this step, before what the choice adds.
+    fn event(&self) -> serde_json::Value {
+        Self::event_of(
+            self.problem.clone(),
+            self.free.clone(),
+            self.unifiers.clone(),
+        )
+    }
+
+    fn event_of(
+        mut problem: serde_json::Value,
+        free: serde_json::Value,
+        unifiers: serde_json::Value,
+    ) -> serde_json::Value {
+        problem["ev"] = "eqs".into();
+        problem["free"] = free;
+        problem["unifiers"] = unifiers;
+        problem
+    }
+
+    /// What the event of every arm of a split now says after `k`: the
+    /// disjunction `armDisj` of the arms, and the unifiers that no arm has
+    /// (`arm_unifier` gives each arm's), dropped as permutations (by
+    /// `perm_trace`, of `perm_vars`).
+    fn split_fields(
+        &self,
+        arm_disj: i64,
+        arm_unifier: &[Option<usize>],
+        perm_trace: Option<&[crate::tools::equation_store::PermDrop]>,
+        perm_vars: Option<(tamarin_term::lterm::LVar, tamarin_term::lterm::LVar)>,
+    ) -> Vec<(&'static str, serde_json::Value)> {
+        use serde_json::json;
+        let mut fields = vec![("armDisj", arm_disj.into())];
+        let permuted: Vec<usize> = (0..self.full.len())
+            .filter(|k| !arm_unifier.contains(&Some(*k)))
+            .collect();
+        if permuted.is_empty() {
+            return fields;
+        }
+        fields.push(("permuted", json!(permuted)));
+        if let Some(trace) = perm_trace {
+            let at = |s| self.full.iter().position(|f| f == s);
+            let permutes = trace.iter().map(|drop| {
+                let mut x = json!({"k": at(&drop.dropped), "of": at(&drop.of), "by": drop.by});
+                if drop.by != "swap" {
+                    x["renaming"] = drop.renaming.as_ref().map_or(serde_json::Value::Null, |r| {
+                        super::cert::bindings(r.iter().map(|(v, t)| (v, t)))
+                    });
+                }
+                x
+            });
+            fields.push(("permutes", permutes.collect::<Vec<_>>().into()));
+        }
+        if let Some((v1, v2)) = &perm_vars {
+            fields.push(("swap", json!([super::cert::var(v1), super::cert::var(v2)])));
+        }
+        fields
+    }
+
+    /// The event of the arm of a split now with unifier `k`, before what
+    /// its end adds.
+    fn arm(
+        &self,
+        k: Option<usize>,
+        shared: &[(&'static str, serde_json::Value)],
+    ) -> serde_json::Value {
+        let mut ev = self.event();
+        ev["k"] = serde_json::json!(k);
+        for (key, value) in shared {
+            ev[*key] = value.clone();
+        }
+        ev
+    }
+
+    /// The event of the arm with unifier `k` that the store's
+    /// simplification refuted by the events `simp`.
+    fn dead_arm(
+        &self,
+        k: Option<usize>,
+        shared: &[(&'static str, serde_json::Value)],
+        simp: &[SimpStep],
+    ) -> serde_json::Value {
+        let mut ev = self.arm(k, shared);
+        ev["dead"] = true.into();
+        if self.detail {
+            cert_dead_reason(&mut ev, simp);
+        }
+        ev
+    }
+
+    /// The event of the arm with unifier `k` that lives on with `store`.
+    fn live_arm(
+        &self,
+        k: Option<usize>,
+        shared: &[(&'static str, serde_json::Value)],
+        store: &crate::tools::equation_store::EquationStore,
+    ) -> serde_json::Value {
+        let mut ev = self.arm(k, shared);
+        ev["chosen"] = cert_chosen(&self.vars, store);
+        if self.detail {
+            ev["matcher"] = cert_matcher(k.and_then(|k| self.full.get(k)), store);
+        }
+        ev
+    }
+
+    /// The event of a step without a split now whose store the events
+    /// `simp` made false; `split` is the disjunction it left, if any.
+    fn into_dead(
+        self,
+        split: Option<crate::tools::equation_store::SplitId>,
+        simp: &[SimpStep],
+    ) -> serde_json::Value {
+        let (detail, settled) = (self.detail, !self.full.is_empty());
+        let mut ev = Self::event_of(self.problem, self.free, self.unifiers);
+        ev["dead"] = true.into();
+        match split {
+            Some(id) => ev["later"] = id.0.into(),
+            None if !settled => {}
+            None => ev["k"] = 0.into(),
+        }
+        if detail {
+            cert_dead_reason(&mut ev, simp);
+        }
+        ev
+    }
+
+    /// The event of a step without a split now that lives on with `store`;
+    /// with `split`, the choice is left to a split of that disjunction.
+    fn into_chosen(
+        self,
+        split: Option<crate::tools::equation_store::SplitId>,
+        store: &crate::tools::equation_store::EquationStore,
+    ) -> serde_json::Value {
+        let chosen = cert_chosen(&self.vars, store);
+        let matcher =
+            (split.is_none() && self.detail).then(|| cert_matcher(self.full.first(), store));
+        let mut ev = Self::event_of(self.problem, self.free, self.unifiers);
+        ev["chosen"] = chosen;
+        match split {
+            Some(id) => ev["later"] = id.0.into(),
+            None => {
+                ev["k"] = 0.into();
+                if let Some(matcher) = matcher {
+                    ev["matcher"] = matcher;
+                }
+            }
+        }
+        ev
+    }
+}
+
+/// The substitutions of the disjunction `id` in the order of the store; none
+/// if the store has no such disjunction.
+fn cert_disjunction(
+    store: &crate::tools::equation_store::EquationStore,
+    id: crate::tools::equation_store::SplitId,
+) -> Vec<tamarin_term::subst_vfresh::LNSubstVFresh> {
+    store
+        .conj
+        .iter()
+        .find(|d| d.split_id == id)
+        .map(|d| d.substs.to_vec())
+        .unwrap_or_default()
+}
+
+/// Certificate export: the `matcher` of an `eqs` event: the substitution
+/// of the local variables of the unifier chosen under which it gives the
+/// store's substitution (`null` if the search finds none).
+fn cert_matcher(
+    unifier: Option<&tamarin_term::subst_vfresh::LNSubstVFresh>,
+    store: &crate::tools::equation_store::EquationStore,
+) -> serde_json::Value {
+    match unifier.and_then(|u| super::cert::instance_of(u, &store.subst)) {
+        Some(sigma) => super::cert::bindings(sigma.iter().map(|(v, t)| (v, t))),
+        None => serde_json::Value::Null,
+    }
+}
+
+/// Certificate export: for each arm of `store.perform_split(id)`, in that
+/// order, the index in `full` of its unifier.  `perform_split` makes the
+/// arms in the order of `ordered_substs`, which need not be the order in
+/// which the store holds the disjunction (an arm dropped as a permutation
+/// has no index).
+fn cert_arm_unifiers(
+    store: &crate::tools::equation_store::EquationStore,
+    id: crate::tools::equation_store::SplitId,
+    full: &[tamarin_term::subst_vfresh::LNSubstVFresh],
+) -> Vec<Option<usize>> {
+    crate::tools::equation_store::ordered_substs(&cert_disjunction(store, id))
+        .into_iter()
+        .map(|s| full.iter().position(|f| f == s))
+        .collect()
+}
+
+/// What the store's substitution makes of the variables of a problem (those
+/// it changes): the unifier chosen, in the names of the system.
+fn cert_chosen(
+    vars: &[tamarin_term::lterm::LVar],
+    store: &crate::tools::equation_store::EquationStore,
+) -> serde_json::Value {
+    super::cert::bindings(
+        vars.iter()
+            .filter_map(|v| Some((v, store.subst.image_of(v)?))),
+    )
 }
 
 /// Build `closeGuarded Ex [newVar] [EqE l r] gtrue` (HS Goals.hs `closeGuarded`).
@@ -2281,9 +3071,20 @@ impl<'ctx> Reduction<'ctx> {
         disj: &Disj<Guarded>,
     ) -> Result<GoalCases, crate::prove::ProveError> {
         let alts = &disj.0;
+        self.cert_solve_goal(|| Goal::Disj(disj.clone()));
+        let cert_disj_case = |sys: &mut System, i: usize| {
+            sys.cert_emit(|| {
+                serde_json::json!({
+                    "ev": "disjCase",
+                    "f": {"disj": alts.iter().map(super::cert::formula).collect::<Vec<_>>()},
+                    "i": i + 1,
+                })
+            });
+        };
         Ok(match alts.len() {
             0 => GoalCases::Contradictory,
             1 => {
+                cert_disj_case(&mut self.sys, 0);
                 // Route through the decomposing inserter so atomic /
                 // existential / disjunctive alternatives generate their
                 // own sub-goals (Haskell `insertFormula`).  Raw-pushing
@@ -2301,6 +3102,7 @@ impl<'ctx> Reduction<'ctx> {
                 let mut cases = Vec::with_capacity(alts.len());
                 for (i, gfm) in alts.iter().enumerate() {
                     let mut sub = self.fork();
+                    cert_disj_case(&mut sub.sys, i);
                     // Decompose the chosen alternative — see comment in
                     // singleton branch.  Mirrors Haskell `solveDisjunction`
                     // → `insertFormula alt`.
@@ -2363,7 +3165,7 @@ impl<'ctx> Reduction<'ctx> {
                 self.add_isend_supplier_for(i, idx, fa)?;
             }
             FactTag::Ku => {
-                self.add_ku_action_before(i, fa);
+                self.add_ku_action_before(i, idx, fa);
             }
             // Haskell `exploitPrem`'s `otherwise` branch: store the
             // premise goal for later (`insertGoal (PremiseG (i,v) fa)
@@ -2414,8 +3216,14 @@ impl<'ctx> Reduction<'ctx> {
                 _ => false,
             }
         };
-        if !is_fresh_var_or_lit {
-            let n_var = self.fresh_lvar("n", tamarin_term::lterm::LSort::Fresh);
+        let n_var =
+            (!is_fresh_var_or_lit).then(|| self.fresh_lvar("n", tamarin_term::lterm::LSort::Fresh));
+        // Certificate export: written once `~n` is drawn (adding the node and
+        // the edge records nothing), so that the event names it: `new` is the
+        // variable of the following `eqs` that the narrowing introduces.
+        self.sys
+            .cert_emit(|| super::cert::ev::exploit_fr(i, idx.0, &j, n_var.as_ref()));
+        if let Some(n_var) = n_var {
             let n_term = tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(n_var));
             let eq = tamarin_term::rewriting::Equal {
                 lhs: m,
@@ -2454,6 +3262,8 @@ impl<'ctx> Reduction<'ctx> {
             None => return Ok(()),
         };
         let j = self.fresh_lvar("vf", tamarin_term::lterm::LSort::Node);
+        self.sys
+            .cert_emit(|| super::cert::ev::exploit_in(i, idx.0, &j));
         let rule = make_isend_rule(fa, m);
         let ku = rule.premises[0].clone();
         self.sys.add_node(j, rule);
@@ -2466,7 +3276,7 @@ impl<'ctx> Reduction<'ctx> {
         });
         // `exploitPrems j ruKnows`: the ISend rule's (annotated) KU premise
         // becomes a KU action goal before `j`.
-        self.add_ku_action_before(&j, &ku);
+        self.add_ku_action_before(&j, crate::rule::PremIdx(0), &ku);
         self.changed = ChangeIndicator::Changed;
         Ok(())
     }
@@ -2475,9 +3285,12 @@ impl<'ctx> Reduction<'ctx> {
     fn add_ku_action_before(
         &mut self,
         i: &crate::constraint::constraints::NodeId,
+        idx: crate::rule::PremIdx,
         fa: &crate::fact::LNFact,
     ) {
         let j = self.fresh_lvar("vk", tamarin_term::lterm::LSort::Node);
+        self.sys
+            .cert_emit(|| super::cert::ev::exploit_ku(i, idx.0, &j));
         self.insert_less(crate::constraint::constraints::LessAtom::new(
             j,
             *i,
@@ -2535,6 +3348,7 @@ impl<'ctx> Reduction<'ctx> {
         i: &crate::constraint::constraints::NodeId,
         fa: &crate::fact::LNFact,
     ) -> Result<GoalCases, crate::prove::ProveError> {
+        self.cert_solve_goal(|| Goal::Action(*i, fa.clone()));
         let existing = self
             .sys
             .nodes
@@ -2554,9 +3368,14 @@ impl<'ctx> Reduction<'ctx> {
                 // instance, unifying that action with `fa`. All cases
                 // share the same rule name; proof_method.rs dedup will
                 // append `_case_1`/`_case_2`/... if multiple cases.
+                if ru.actions.is_empty() {
+                    self.cert_no_rule(fa, "nodeActions");
+                }
                 let mut cases = Vec::new();
-                for act in &ru.actions {
+                for (act_idx, act) in ru.actions.iter().enumerate() {
                     let mut sub = self.fork();
+                    sub.sys
+                        .cert_emit(|| serde_json::json!({"ev": "actAtCase", "act": act_idx}));
                     let res = sub.solve_fact_eqs(
                         SplitStrategy::SplitNow,
                         &[tamarin_term::rewriting::Equal {
@@ -2595,12 +3414,14 @@ impl<'ctx> Reduction<'ctx> {
                 let matches_goal =
                     |act: &crate::fact::LNFact| act.tag == fa.tag && act.arity() == fa.arity();
                 let mut cases: Vec<GoalBranch> = Vec::new();
+                let mut any_candidate = false;
                 for rule in self.ctx.classified_rules.non_silent() {
                     // A rule with no action of the goal's shape dies in
                     // `solveFactEqs`; skip it before labelling.
                     if !rule.0.actions.iter().any(matches_goal) {
                         continue;
                     }
+                    any_candidate = true;
                     // `annotatePrems`: an annotated goal labels with intruder
                     // rules whose premises and actions carry its annotations.
                     let annotated;
@@ -2613,7 +3434,7 @@ impl<'ctx> Reduction<'ctx> {
                         rule
                     };
                     let Some((renamed, prefix)) =
-                        self.label_node_id(*i, rule, None, avoid_max, |_| true)?
+                        self.label_node_id(*i, false, rule, None, avoid_max, |_| true)?
                     else {
                         continue;
                     };
@@ -2623,8 +3444,20 @@ impl<'ctx> Reduction<'ctx> {
                     } else {
                         IsAcConstructor::OtherRule
                     };
-                    for act in renamed.actions.iter().filter(|act| matches_goal(act)) {
+                    for (act_idx, act) in renamed
+                        .actions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, act)| matches_goal(act))
+                    {
                         let mut sub = prefix.fork();
+                        sub.sys.cert_emit(|| {
+                            serde_json::json!({
+                                "ev": "actCase",
+                                "act": act_idx,
+                                "id": super::cert::var(i),
+                            })
+                        });
                         let res = sub.solve_fact_eqs_ac(
                             SplitStrategy::SplitNow,
                             is_ac,
@@ -2635,6 +3468,9 @@ impl<'ctx> Reduction<'ctx> {
                         )?;
                         cases.extend(named_cases(&case_name, sub.outcome_branches(res)));
                     }
+                }
+                if !any_candidate {
+                    self.cert_no_rule(fa, "actions");
                 }
                 self.finish_goal_cases(cases)
             }
@@ -2649,9 +3485,12 @@ impl<'ctx> Reduction<'ctx> {
     /// `keep` rejects a renamed rule whose branch Haskell kills later.
     /// Returns the labelled rule and the branch, or `None` when the branch
     /// dies (including `noContradictoryEqStore` after the constraints).
+    /// `id_new`: the caller drew `i` for this node (it is no variable of the
+    /// system yet), for the certificate.
     fn label_node_id(
         &self,
         i: crate::constraint::constraints::NodeId,
+        id_new: bool,
         (rule, constrs): &crate::constraint::solver::context::RuleWithConstrs,
         parent: Option<&RuleACInst>,
         avoid_max: u64,
@@ -2672,16 +3511,81 @@ impl<'ctx> Reduction<'ctx> {
         }
         let mut sys = self.sys.clone();
         sys.add_node(i, ru.clone());
+        if sys.cert_on() {
+            // the store before the variants are added
+            sys.cert_sync_disj();
+            let cert_rule = super::cert::rule_index(&self.ctx.classified_rules, rule);
+            cert_node_event(
+                &mut sys,
+                &i,
+                id_new,
+                &ru,
+                cert_rule,
+                constrs.as_deref(),
+                self.ctx.lean_certificate(),
+            );
+        }
         let mut branch = Reduction::new_inheriting(self.ctx, sys, fresh.next_index());
         if branch.solve_rule_constraints(constrs)? {
+            branch.sys.cert_prune("eqStore");
             return Ok(None);
         }
         branch.exploit_prems(&i, &ru)?;
         Ok(Some((ru, branch)))
     }
 
+    /// Certificate export: a candidate of the goal being solved that a
+    /// filter drops before it becomes a case, recorded as a branch of the
+    /// step that the solver dropped, by the filter alone. Lean reconstructs
+    /// the candidates and checks the filters from the goal and the
+    /// preceding log.
+    fn cert_drop_candidate(&self, why: &str) {
+        self.cert_drop_step(why, Vec::new);
+    }
+
+    /// Certificate export: a branch of the step being solved that ends at
+    /// its `solveGoal`, recorded on a copy of the log (the system itself
+    /// goes on to the other candidates).
+    fn cert_drop_step(
+        &self,
+        why: &str,
+        ground: impl FnOnce() -> Vec<(&'static str, serde_json::Value)>,
+    ) {
+        if let Some(log) = self.sys.cert_log() {
+            let mut log = log.clone();
+            log.prune_with(why, ground());
+        }
+    }
+
+    /// Certificate export: a goal that no rule can solve, because none has
+    /// a fact of its tag and arity among the facts that `among` names
+    /// (`"conclusions"` of the protocol and construction rules for a
+    /// premise, `"actions"` of the rules with actions for an action at a
+    /// new node, `"nodeActions"` of the rule of the node for an action at a
+    /// labelled node).  The step has no case, and nothing else records it.
+    fn cert_no_rule(&self, fa: &crate::fact::LNFact, among: &'static str) {
+        self.cert_drop_step("noRule", || {
+            vec![(
+                "witness",
+                serde_json::json!({"fact": super::cert::fact(fa), "among": among}),
+            )]
+        });
+    }
+
     /// `solvePremise` (Goals.hs).
     pub(crate) fn solve_premise_goal(
+        &mut self,
+        p: &crate::constraint::constraints::NodePrem,
+        fa_prem: &crate::fact::LNFact,
+    ) -> Result<GoalCases, crate::prove::ProveError> {
+        self.cert_solve_goal(|| Goal::Premise(*p, fa_prem.clone()));
+        self.solve_premise_goal_inner(p, fa_prem)
+    }
+
+    /// `solve_premise_goal` without the certificate's `solveGoal` event: the
+    /// `Out` premise of the learning node of a `KD` premise is solved as part
+    /// of that premise's step.
+    fn solve_premise_goal_inner(
         &mut self,
         p: &crate::constraint::constraints::NodePrem,
         fa_prem: &crate::fact::LNFact,
@@ -2707,12 +3611,23 @@ impl<'ctx> Reduction<'ctx> {
             self.sys.add_node(i_learn, irecv_rule);
             let c_learn: crate::constraint::constraints::NodeConc =
                 (i_learn, crate::rule::ConcIdx(0));
-            self.insert_goal(Goal::Chain(c_learn, *p));
+            self.sys.cert_emit(|| {
+                serde_json::json!({
+                    "ev": "kdPremise",
+                    "p": super::cert::prem_pos(p),
+                    "vl": super::cert::var(&i_learn),
+                    "t": super::cert::term(&m_learn),
+                    "new": [super::cert::var(&i_learn), super::cert::var(&m_learn_var)],
+                })
+            });
+            let chain = Goal::Chain(c_learn, *p);
+            self.sys.cert_emit(|| super::cert::goal(&chain));
+            self.insert_goal(chain);
             self.changed = ChangeIndicator::Changed;
             let p_learn: crate::constraint::constraints::NodePrem =
                 (i_learn, crate::rule::PremIdx(0));
             let prem_learn = crate::fact::out_fact(m_learn);
-            return self.solve_premise_goal(&p_learn, &prem_learn);
+            return self.solve_premise_goal_inner(&p_learn, &prem_learn);
         }
         // `solvePremise (crProtocol ++ crConstruct)` (Goals.hs) through
         // `insertFreshNodeConc`: `i <- freshLVar "vr"` once, before the
@@ -2724,14 +3639,16 @@ impl<'ctx> Reduction<'ctx> {
         let matches_prem =
             |fc: &crate::fact::LNFact| fc.tag == fa_prem.tag && fc.arity() == fa_prem.arity();
         let mut cases: Vec<GoalBranch> = Vec::new();
+        let mut any_candidate = false;
         for rule in rules.protocol.iter().chain(&rules.construct) {
             // A rule with no conclusion of the premise's shape dies in
             // `solveFactEqs`; skip it before labelling.
             if !rule.0.conclusions.iter().any(matches_prem) {
                 continue;
             }
+            any_candidate = true;
             let Some((renamed, label)) =
-                self.label_node_id(new_node, rule, None, avoid_max, |_| true)?
+                self.label_node_id(new_node, true, rule, None, avoid_max, |_| true)?
             else {
                 continue;
             };
@@ -2741,6 +3658,13 @@ impl<'ctx> Reduction<'ctx> {
                     continue;
                 }
                 let mut sub = label.fork();
+                sub.sys.cert_emit(|| {
+                    serde_json::json!({
+                        "ev": "premCase",
+                        "c": super::cert::conc_pos(&(new_node, c_idx)),
+                        "p": super::cert::prem_pos(p),
+                    })
+                });
                 let res = sub.insert_edge_with_facts(
                     Edge {
                         src: (new_node, c_idx),
@@ -2754,12 +3678,46 @@ impl<'ctx> Reduction<'ctx> {
                 cases.extend(named_cases(&case_name, sub.outcome_branches(res)));
             }
         }
+        if !any_candidate {
+            self.cert_no_rule(fa_prem, "conclusions");
+        }
         // HS FreshT-threading: single-case adoption carries the BRANCH's
         // counter (labelNodeId + insertEdges + per-arm subst draws) forward,
         // not the outer counter that only saw the freshen reservation.  See
         // `solve_action_goal`'s single-case adoption for the full rationale.
         // Case name reaches stdout, hence passed explicitly.
         Ok(self.finish_goal_cases(cases))
+    }
+
+    /// Avoid constructing a node, KU premises and JSON events just to
+    /// discard them for a deadChain marker. Only source replay uses this
+    /// marker. With no variants and only knowledge premises, labelling
+    /// leaves the equation store unchanged. Use the same first phase as
+    /// add_eqs_recording on the freshened rule. Any residual AC problem
+    /// takes the ordinary path. Lean still checks all chain candidates.
+    fn cert_dead_extension(&self, from: &crate::fact::LNFact, rule: &RuleACInst) -> bool {
+        use crate::fact::FactTag;
+        use tamarin_term::rewriting::Equal;
+        use tamarin_term::subst::apply_vterm;
+        if !rule
+            .premises
+            .iter()
+            .all(|f| matches!(f.tag, FactTag::Kd | FactTag::Ku))
+        {
+            return false;
+        }
+        let Some(first) = rule.premises.first() else {
+            return false;
+        };
+        let ([lhs], [rhs]) = (from.terms(), first.terms()) else {
+            return false;
+        };
+        let subst = &self.sys.eq_store().subst;
+        let eq = Equal {
+            lhs: apply_vterm(subst, lhs.clone()),
+            rhs: apply_vterm(subst, rhs.clone()),
+        };
+        tamarin_term::unification::unify_lnterm_factored(vec![eq]).is_none()
     }
 
     /// `solveChain` (Goals.hs), CR-rule *DG2_chain*: close the chain with a
@@ -2771,6 +3729,10 @@ impl<'ctx> Reduction<'ctx> {
         c: &crate::constraint::constraints::NodeConc,
         p: &crate::constraint::constraints::NodePrem,
     ) -> Result<GoalCases, crate::prove::ProveError> {
+        self.cert_solve_goal(|| Goal::Chain(*c, *p));
+        if let Some(log) = self.sys.cert_log_mut() {
+            log.begin_chain();
+        }
         let c_rule = match self.sys.node_rule_safe(&c.0) {
             Some(r) => r.clone(),
             None => return Ok(GoalCases::Contradictory),
@@ -2784,17 +3746,27 @@ impl<'ctx> Reduction<'ctx> {
         let mut all_cases: Vec<GoalBranch> = Vec::new();
         // ---------------- Branch 1: direct edge ----------------
         // `illegalCoerce pRule mPrem` tests the chain conclusion's KD message,
-        // which `illegal_coerce` reads from `fa_conc`.
-        if let Some(p_rule) = &p_rule_opt
+        // which `illegal_coerce_shape` reads from `fa_conc`.
+        // Certificate export: a direct edge that a filter forbids is recorded
+        // as dropped.
+        let direct_dropped = p_rule_opt.as_ref().and_then(|p_rule| {
+            if forbidden_edge_clause(&c_rule, p_rule).is_some() {
+                Some("forbiddenEdge")
+            } else {
+                illegal_coerce_shape(p_rule, &fa_conc).map(|_| "illegalCoerce")
+            }
+        });
+        if let Some(why) = direct_dropped {
+            self.cert_drop_candidate(why);
+        } else if let Some(p_rule) = &p_rule_opt
             && let Some(fa_prem) = p_rule.lookup_premise(p.1)
-            && !forbidden_edge(&c_rule, p_rule)
-            && !illegal_coerce(p_rule, &fa_conc)
         {
             // HS-faithful `insertEdges` (Reduction.hs):
             // route through `insert_edge_with_facts` so unification fires
             // BEFORE the edge enters sEdges.  Mirrors HS's
             // `solveFactEqs SplitNow` + `modM sEdges` order.
             let mut sub = self.fork();
+            sub.sys.cert_emit(|| super::cert::ev::chain_direct(c, p));
             let res = sub.insert_edge_with_facts(
                 crate::constraint::constraints::Edge { src: *c, tgt: *p },
                 &fa_conc,
@@ -2841,7 +3813,7 @@ impl<'ctx> Reduction<'ctx> {
             );
             let mut union_name = b"_".to_vec();
             union_name.extend_from_slice(UNION_SYM_STRING);
-            for arg_i in &args {
+            for (k, arg_i) in args.iter().enumerate() {
                 // Build HS `mkDUnionRule args arg_i`:
                 //   Rule (DestrRule "_union" 0 True False [AC Union])
                 //        [kdFact (Union args)] [kdFact arg_i] [] []
@@ -2868,6 +3840,9 @@ impl<'ctx> Reduction<'ctx> {
                 // AC fanout.
                 let mut sys_clone = self.sys.clone();
                 sys_clone.add_node(new_node, ru_inst.clone());
+                sys_clone.cert_emit(|| {
+                    super::cert::ev::chain_union(c, p, &new_node, k, &args, &ru_inst)
+                });
                 let sub = Reduction::new_inheriting(self.ctx, sys_clone, self.fresh.next_index());
                 let Some(prem0) = ru_inst.premises.first() else {
                     continue;
@@ -2880,7 +3855,9 @@ impl<'ctx> Reduction<'ctx> {
             // generic loop below.
             return Ok(self.finish_goal_cases(all_cases));
         }
-        if !conc_term_is_msg_var {
+        if conc_term_is_msg_var {
+            self.cert_drop_candidate("openChain");
+        } else {
             // `insertFreshNode (crDestruct rules) (Just cRule)` (Goals.hs):
             // `i <- freshLVar "vr"` once, then one labelled fork per
             // destructor, extended from its first premise.
@@ -2888,24 +3865,57 @@ impl<'ctx> Reduction<'ctx> {
             let new_node = self.fresh_lvar("vr", tamarin_term::lterm::LSort::Node);
 
             let ctx = self.ctx;
+            let compact = self
+                .sys
+                .cert_log()
+                .is_some_and(|log| log.compact_chain_goal());
+            let mut dead_marker = false;
             for rule in &ctx.classified_rules.destruct {
                 // `contradictoryIf (forbiddenEdge cRule ru)`, and a first
                 // premise that cannot take `faConc`, kill the branch; check
                 // both before labelling.
+                let mut dropped = false;
                 let keep = |ru: &RuleACInst| {
-                    ru.premises.first().is_some_and(|prem0| {
+                    let shape = ru.premises.first().is_some_and(|prem0| {
                         prem0.tag == fa_conc.tag && prem0.arity() == fa_conc.arity()
-                    }) && !forbidden_edge(&c_rule, ru)
-                        && !ru.conclusions.is_empty()
+                    }) && !ru.conclusions.is_empty();
+                    if !shape {
+                        return false;
+                    }
+                    match forbidden_edge_clause(&c_rule, ru) {
+                        Some(_) => {
+                            dropped = true;
+                            false
+                        }
+                        None if compact
+                            && rule.1.is_none()
+                            && self.cert_dead_extension(&fa_conc, ru) =>
+                        {
+                            // All these branches have the same prefix. The
+                            // source writer emits just one copy of this marker.
+                            if !dead_marker {
+                                self.cert_drop_step("deadChain", Vec::new);
+                                dead_marker = true;
+                            }
+                            false
+                        }
+                        None => true,
+                    }
                 };
-                let Some((ru, sub)) =
-                    self.label_node_id(new_node, rule, Some(&c_rule), avoid_max, keep)?
-                else {
+                let labelled =
+                    self.label_node_id(new_node, true, rule, Some(&c_rule), avoid_max, keep)?;
+                if dropped {
+                    self.cert_drop_candidate("forbiddenEdge");
+                }
+                let Some((ru, mut sub)) = labelled else {
                     continue;
                 };
                 if sub.sys.eq_store().is_false() {
+                    sub.sys.cert_prune("eqStore");
                     continue;
                 }
+                sub.sys
+                    .cert_emit(|| super::cert::ev::chain_ext(c, p, &new_node));
                 // `extendAndMark` (Goals.hs). The chain continuation reads
                 // the raw, unsubstituted conclusion of `ru`, as in Haskell,
                 // where substSystem runs only at the next simplify iteration.
@@ -2937,7 +3947,9 @@ impl<'ctx> Reduction<'ctx> {
         let ctx = self.ctx;
         continue_in_arms(ctx, self.outcome_branches(edge), |arm| {
             arm.mark_goal_as_solved(&Goal::Premise((i, v), fa_prem.clone()));
-            arm.insert_goal(Goal::Chain((i, crate::rule::ConcIdx(0)), *p));
+            let chain = Goal::Chain((i, crate::rule::ConcIdx(0)), *p);
+            arm.sys.cert_emit(|| super::cert::goal(&chain));
+            arm.insert_goal(chain);
             Ok(SystemOutcome::Linear)
         })
     }
@@ -3081,6 +4093,13 @@ impl<'ctx> Reduction<'ctx> {
         &mut self,
         id: crate::tools::equation_store::SplitId,
     ) -> Result<GoalCases, crate::prove::ProveError> {
+        // The disjunction itself has already been recorded in the
+        // preceding store listing.
+        let cert = self.sys.cert_on().then(|| {
+            self.sys.cert_sync_disj();
+            CertSplit::new(self.sys.eq_store(), id, self.sys.cert_store_detail())
+        });
+        let cert_detail = cert.as_ref().is_some_and(|c| c.detail);
         let cases = match self.sys.eq_store().perform_split(id) {
             Some(cs) => cs,
             None => return Ok(GoalCases::Contradictory),
@@ -3100,12 +4119,27 @@ impl<'ctx> Reduction<'ctx> {
         let nf_checker = has_reducible.then(|| {
             crate::constraint::solver::contradictions::SubstNfChecker::new(maude, &self.sys)
         });
-        let simplify_picked = |store, fresh: &mut FastFreshState| {
-            simp_store(store, nf_checker.as_ref(), maude, fresh)
-        };
+        let simplify_picked =
+            |store, fresh: &mut FastFreshState, trace: Option<&mut Vec<SimpStep>>| {
+                simp_store(store, nf_checker.as_ref(), maude, fresh, trace)
+            };
         if cases.len() == 1 {
             self.sys.invalidate_max_var_idx_cache();
-            let store = simplify_picked(cases.into_iter().next().unwrap(), &mut self.fresh)?;
+            let mut trace = cert_detail.then(Vec::new);
+            let store = simplify_picked(
+                cases.into_iter().next().unwrap(),
+                &mut self.fresh,
+                trace.as_mut(),
+            )?;
+            let simp = trace.as_deref().unwrap_or_default();
+            if let (Some(c), Some(log)) = (&cert, self.sys.cert_log_mut()) {
+                log.push(if store.is_false() {
+                    c.dead(0, simp)
+                } else {
+                    c.live(0, &store)
+                });
+                log.push_simp(simp);
+            }
             if store.is_false() {
                 self.mark_contradictory();
                 return Ok(GoalCases::Contradictory);
@@ -3115,20 +4149,268 @@ impl<'ctx> Reduction<'ctx> {
         }
         // `solveSplit` (Goals.hs) returns "split" for every alternative;
         // `distinguish` later numbers the siblings.
-        let out = simp_split_arms(&self.fresh, cases, simplify_picked)?
-            .into_iter()
-            .map(|(store, counter)| {
-                let mut sys = self.sys.clone();
-                sys.invalidate_max_var_idx_cache();
-                sys.set_eq_store(std::sync::Arc::new(store));
-                GoalBranch {
-                    name: "split".to_string(),
-                    sys,
-                    counter,
-                }
-            })
-            .collect();
+        let arm_count = cases.len();
+        let (live, traces) = simp_split_arms(&self.fresh, cases, cert_detail, simplify_picked)?;
+        if let Some(c) = &cert {
+            for arm in (0..arm_count).filter(|arm| !live.iter().any(|(a, _, _)| a == arm)) {
+                let simp = cert_arm_trace(&traces, arm);
+                let ev = c.dead(arm, simp);
+                cert_prune_copy(
+                    self.sys.cert_log().expect("recording split"),
+                    ev,
+                    &[],
+                    simp,
+                    "split",
+                );
+            }
+        }
+        let mut out = Vec::with_capacity(live.len());
+        for (arm, store, counter) in live {
+            let mut sys = self.sys.clone();
+            sys.invalidate_max_var_idx_cache();
+            if let Some(c) = &cert {
+                let log = sys.cert_log_mut().expect("recording split");
+                log.push(c.live(arm, &store));
+                log.push_simp(cert_arm_trace(&traces, arm));
+            }
+            sys.set_eq_store(std::sync::Arc::new(store));
+            out.push(GoalBranch {
+                name: "split".to_string(),
+                sys,
+                counter,
+            });
+        }
         Ok(self.finish_goal_cases(out))
+    }
+}
+
+/// Certificate export: the `split` events of the arms of a deferred split.
+struct CertSplit {
+    id: crate::tools::equation_store::SplitId,
+    /// The index of each arm's unifier among the disjunction's, in the
+    /// order of the store.
+    order: Vec<Option<usize>>,
+    /// `perform_split` gives the alternative of each arm a disjunction of
+    /// its own, under the store's next id.
+    arm_disj: i64,
+    /// The store's substitution before the split.
+    before: crate::tools::equation_store::LNSubst,
+    /// Whether the log has store detail.
+    detail: bool,
+}
+
+impl CertSplit {
+    fn new(
+        store: &crate::tools::equation_store::EquationStore,
+        id: crate::tools::equation_store::SplitId,
+        detail: bool,
+    ) -> Self {
+        Self {
+            id,
+            order: cert_arm_unifiers(store, id, &cert_disjunction(store, id)),
+            arm_disj: store.next_split.0,
+            before: store.subst.clone(),
+            detail,
+        }
+    }
+
+    fn event(&self, arm: usize) -> serde_json::Value {
+        serde_json::json!({
+            "ev": "split",
+            "id": self.id.0,
+            "k": self.order.get(arm).copied().flatten(),
+            "armDisj": self.arm_disj,
+        })
+    }
+
+    /// The event of `arm`, which the store's simplification refuted by the
+    /// events `simp`.
+    fn dead(&self, arm: usize, simp: &[SimpStep]) -> serde_json::Value {
+        let mut ev = self.event(arm);
+        ev["dead"] = true.into();
+        if self.detail {
+            cert_dead_reason(&mut ev, simp);
+        }
+        ev
+    }
+
+    /// The event of `arm`, which lives on with `store`.
+    fn live(
+        &self,
+        arm: usize,
+        store: &crate::tools::equation_store::EquationStore,
+    ) -> serde_json::Value {
+        let mut ev = self.event(arm);
+        ev["subst"] = super::cert::subst_delta(&self.before, &store.subst);
+        ev
+    }
+}
+
+/// The certificate event that records the decomposition of a formula
+/// (`insert_formula_inner`), by the arm that handles it; `None` for an
+/// existential, whose event carries the fresh variables too.
+fn cert_formula_event_kind(g: &Guarded) -> Option<&'static str> {
+    use crate::atom::ProtoAtom;
+    use crate::formula::Quantifier;
+    Some(match g {
+        Guarded::Conj(_) => "fconj",
+        Guarded::Disj(_) => "fdisj",
+        Guarded::Atom(_) => "fatom",
+        Guarded::GGuarded {
+            qua: Quantifier::Ex,
+            ..
+        } => return None,
+        Guarded::GGuarded {
+            qua: Quantifier::All,
+            vars,
+            guards,
+            body,
+        } if vars.is_empty() && guards.len() == 1 && **body == crate::guarded::gfalse() => {
+            match &guards[0] {
+                ProtoAtom::Less(i, j)
+                    if blterm_node_id(i).is_some() && blterm_node_id(j).is_some() =>
+                {
+                    "fnegLess"
+                }
+                ProtoAtom::EqE(i, j)
+                    if blterm_node_id(i).is_some() && blterm_node_id(j).is_some() =>
+                {
+                    "fnegNodeEq"
+                }
+                ProtoAtom::Last(_) => "fnegLast",
+                _ => "fall",
+            }
+        }
+        Guarded::GGuarded { .. } => "fall",
+    })
+}
+
+/// The certificate's notes of a sequence of formulas to insert
+/// ([`Reduction::insert_formula_sequence`]), the note of each in order.
+#[derive(Clone, Copy)]
+enum FormulaNotes<'a> {
+    None,
+    /// The event logged right before a formula is inserted, unless the
+    /// system already has it.
+    Announced(&'a [serde_json::Value]),
+    /// The ground (`{"why", "witness"}`) of the event of a formula.
+    Grounded(&'a [serde_json::Value]),
+}
+
+impl FormulaNotes<'_> {
+    /// The notes of the formulas after the first.
+    fn rest(self) -> Self {
+        match self {
+            FormulaNotes::None => FormulaNotes::None,
+            FormulaNotes::Announced(e) => FormulaNotes::Announced(e.get(1..).unwrap_or(&[])),
+            FormulaNotes::Grounded(g) => FormulaNotes::Grounded(g.get(1..).unwrap_or(&[])),
+        }
+    }
+}
+
+pub(super) fn cert_less_event(l: &LessAtom) -> serde_json::Value {
+    super::cert::object([
+        ("ev", "less".into()),
+        ("i", super::cert::var(&l.smaller)),
+        ("j", super::cert::var(&l.larger)),
+        ("why", super::cert::reason(l.reason).into()),
+    ])
+}
+
+/// Certificate event: a rule instance was added as node `id`.
+fn cert_node_event(
+    sys: &mut System,
+    id: &crate::constraint::constraints::NodeId,
+    id_new: bool,
+    inst: &RuleACInst,
+    rule: serde_json::Value,
+    variants: Option<&[tamarin_term::subst_vfresh::LNSubstVFresh]>,
+    lean: bool,
+) {
+    // The variants of the rule for this instance as the store will hold
+    // them (`add_disj`: a sorted set), under the id it will give them.
+    let has_variants = variants.is_some();
+    // The variables of the instance: the renaming of the rule away from the
+    // system (`someRuleACInst`) gives every one of them a new index.
+    let new = {
+        use tamarin_term::lterm::HasFrees;
+        let mut new = Vec::new();
+        if id_new {
+            new.push(*id);
+        }
+        inst.for_each_free(&mut |v: &tamarin_term::lterm::LVar| new.push(*v));
+        new.sort();
+        new.dedup();
+        new
+    };
+    // Not listed in a log that is outside the fragment.
+    let variants = variants.filter(|_| sys.cert_store_detail()).map(|v| {
+        let mut v = v.to_vec();
+        v.sort();
+        v.dedup();
+        let id = sys.eq_store().next_split.0;
+        if let Some(log) = sys.cert_log_mut() {
+            log.list_disj(id, &v);
+        }
+        (id, v)
+    });
+    sys.cert_emit(|| {
+        use serde_json::Value;
+        super::cert::object([
+            ("ev", "node".into()),
+            ("id", super::cert::var(id)),
+            ("inst", super::cert::rule(inst)),
+            (
+                "new",
+                Value::Array(new.iter().map(super::cert::var).collect()),
+            ),
+            ("rule", rule),
+            ("variants", has_variants.into()),
+            ("variantsId", variants.as_ref().map(|(id, _)| *id).into()),
+            (
+                "variantSubsts",
+                variants
+                    .as_ref()
+                    .map(|(_, v)| super::cert::disjunction(v, lean))
+                    .into(),
+            ),
+        ])
+    });
+}
+
+impl Reduction<'_> {
+    /// Certificate event: the solver starts on a goal (built only when an
+    /// export is recording).
+    fn cert_solve_goal(&mut self, g: impl FnOnce() -> Goal) {
+        self.sys.cert_sync_disj();
+        self.sys.cert_emit(|| {
+            super::cert::object([
+                ("ev", "solveGoal".into()),
+                ("goal", super::cert::goal(&g())),
+            ])
+        });
+    }
+}
+
+impl Reduction<'_> {
+    /// Certificate event: an application of the equation store to the
+    /// system starts (`subst`, with the store's substitution).
+    fn cert_subst_event(&mut self) {
+        if !self.sys.eq_store().subst.is_empty() {
+            self.sys.cert_store_subst_applied(true);
+        }
+    }
+
+    /// Certificate event: `subst` is applied to the system.  Recorded when
+    /// it is not the substitution of the last `subst` event, which happens
+    /// when the store changes within one application (the rule equations of
+    /// merged nodes).
+    fn cert_subst_applied(&mut self, subst: &crate::tools::equation_store::LNSubst) {
+        if !subst.is_empty()
+            && let Some(log) = self.sys.cert_log_mut()
+        {
+            log.subst_applied(subst, false);
+        }
     }
 }
 

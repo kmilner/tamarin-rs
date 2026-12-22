@@ -485,6 +485,8 @@ pub fn validate_cli_heuristic(
 
 #[derive(Clone, Default)]
 struct SourceCache {
+    /// Only paired Lean sessions keep plans for recording source evidence.
+    replay: Option<Arc<ProofContext>>,
     raw: Arc<SourceSlot>,
     refined: Arc<SourceSlot>,
 }
@@ -777,6 +779,31 @@ impl ProverSession {
         &self.template_ctx
     }
 
+    /// Pair search with Lean export before proving any lemmas. Both use the
+    /// same ordered source sets and share derivations requested by recording.
+    pub fn for_lean_replay(&mut self) -> Self {
+        let mut ctx = (*self.template_ctx).clone();
+        ctx.cert = Some(crate::constraint::solver::cert::CertSession::new());
+        ctx.show_saturation_steps = false;
+        let mut replay = Self {
+            template_ctx: Arc::new(ctx),
+            source_cache: SourceCache::default(),
+            ..self.clone()
+        };
+        if !self.source_cache_disabled {
+            let mut template = (*replay.template_ctx).clone();
+            template.use_materialized_sources(template.full_sources.clone());
+            replay.source_cache.replay = Some(Arc::new(template));
+            self.source_cache = replay.source_cache.clone();
+        }
+        replay
+    }
+
+    /// The certificate-export state of the session, when it exports.
+    pub fn cert_session(&self) -> Option<&crate::constraint::solver::cert::CertSession> {
+        self.template_ctx.cert.as_deref()
+    }
+
     /// Prove selected lemmas and replay stored proofs for the rest. A selected
     /// lemma gets the supplied depth bound. Render each completed tree on its
     /// worker and return the rendered results in declaration order.
@@ -850,6 +877,12 @@ impl ProverSession {
 
         let pool = self.template_ctx.maude_pool.clone();
         let primary = self.template_ctx.maude.clone();
+        // A trace discards the whole recording. Use the last finished
+        // universal claim in this batch to predict whether to defer the
+        // next one. Parallel workers need no ordering here: either choice
+        // runs the same search and exports the same evidence.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let last_trace = AtomicBool::new(false);
         let prove = move |job: LemmaJob, maude: &MaudeHandle| {
             let crate::theory::TheoryItem::Lemma(lemma) = &self.theory.items[job.item_index] else {
                 unreachable!("batch jobs refer to lemma items")
@@ -859,9 +892,24 @@ impl ProverSession {
                 &self,
                 (lemma, &self.prepared_lemmas[job.lemma_index]),
                 job.bound.unwrap_or(usize::MAX),
-                job.bound.is_some(),
+                match job.bound {
+                    None => LemmaMode::Check,
+                    Some(_) if last_trace.load(Ordering::Relaxed) => LemmaMode::ProveDeferred,
+                    Some(_) => LemmaMode::Prove,
+                },
                 maude,
             )?;
+            if self.source_cache.replay.is_some()
+                && job.bound.is_some()
+                && lemma.trace_quantifier == crate::theory::TraceQuantifier::AllTraces
+            {
+                use crate::constraint::solver::search::NodeStatus;
+                match proof.status {
+                    NodeStatus::Solved => last_trace.store(true, Ordering::Relaxed),
+                    NodeStatus::Contradictory => last_trace.store(false, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
             Ok::<_, ProveError>(render(lemma, proof))
         };
         // Replay also needs a guarded formula. For malformed theories, visit
@@ -1117,8 +1165,14 @@ impl ProverSession {
             let session = self.clone();
             move || {
                 let mut ctx = session.context_for_process(&maude);
+                // Either partner can reach the slot first. The shared
+                // systems must always be the ordinary search systems.
+                let replay = session.source_cache.replay.as_ref();
+                if replay.is_some() {
+                    ctx.cert = None;
+                }
                 if kind == SourceKind::RawSources {
-                    return ctx.build_raw_sources();
+                    return ctx.build_raw_sources(replay);
                 }
                 let assumptions = session.source_assumptions.as_ref().clone()?;
                 let raw = session.sources(SourceKind::RawSources, &ctx.maude)?;
@@ -1145,7 +1199,7 @@ pub fn prove_lemma_in_session(
         session,
         session.lemma_and_prepared(lemma_name)?,
         proof_bound,
-        true,
+        LemmaMode::Prove,
         &session.template_ctx.maude,
     )
 }
@@ -1168,7 +1222,7 @@ pub fn check_and_extend_lemma_in_session(
         session,
         session.lemma_and_prepared(lemma_name)?,
         proof_bound,
-        false,
+        LemmaMode::Check,
         &session.template_ctx.maude,
     )
 }
@@ -1190,36 +1244,89 @@ pub fn prove_system_in_session_with_options(
     run_proof_search_at_depth(&ctx, sys, options.proof_bound, options.ranking_depth_offset)
 }
 
+/// A stored witness is a hint for allocating logs only. Replay still
+/// validates every stored method, including any stale SOLVED leaves.
+fn mentions_solution(tree: &crate::theory::ProofTree) -> bool {
+    use crate::constraint::solver::proof_method::{ProofMethod, Result as MethodResult};
+    matches!(tree.method, ProofMethod::Finished(MethodResult::Solved))
+        || tree.cases.values().any(mentions_solution)
+}
+
+enum LemmaMode {
+    Check,
+    Prove,
+    /// Prove normally and record evidence at export if the proof closes.
+    ProveDeferred,
+}
+
 fn prove_lemma_in_session_mode(
     session: &ProverSession,
     lemma: (&crate::theory::Lemma, &PreparedLemma),
     proof_bound: usize,
-    auto_prove: bool,
+    mode: LemmaMode,
     maude: &MaudeHandle,
 ) -> Result<ProofNode, ProveError> {
-    let (ctx, sys) = lemma_context_and_system(session, lemma, maude)?;
+    let (mut ctx, mut sys) = lemma_context_and_system(session, lemma, maude)?;
     let (lemma, _) = lemma;
 
-    // Replay the stored skeleton before proving open leaves.
-    if let Some(tree) = &lemma.proof {
-        if auto_prove {
-            return crate::replay::replace_sorry_prove(&ctx, sys, tree, proof_bound);
-        } else {
-            // Non-target lemma: HS close-time check-and-extend
-            // replay, no auto-proving of open leaves.
-            return crate::replay::check_and_extend(&ctx, sys, tree, proof_bound);
-        }
+    // A universal claim usually needs the whole tree. Record its steps as
+    // search (or stored proof checking) executes them. Existential claims
+    // usually need just a trace. Keep recording off the search clock when
+    // a wall-time limit applies and preserve interactive system retention.
+    if matches!(mode, LemmaMode::Prove)
+        && let Some(pair) = &session.source_cache.replay
+        && !ctx.is_exists_trace
+        && !lemma.proof.as_ref().is_some_and(mentions_solution)
+        && matches!(ProofTimeLimit::current(), ProofTimeLimit::Unlimited)
+        && ctx.sys_retention != crate::constraint::solver::search::SysRetention::KeepAll
+    {
+        ctx.cert = pair.cert.clone();
+        sys.set_cert_log(Some(crate::constraint::solver::cert::CertLog::new(None)));
     }
-    if !auto_prove {
-        // Non-target lemma with no stored skeleton: HS keeps the parsed
-        // `unproven ()` single-`sorry` proof (`unproven = sorry Nothing`,
-        // Theory/Proof.hs; used by the lemma constructor at
-        // ProofSkeleton.hs) — an
-        // annotated Sorry at the lemma's start system (the node carries
-        // the start system, so it renders as plain `by sorry`).
-        return Ok(crate::replay::sorry_node(None, sys, []));
+
+    if matches!(mode, LemmaMode::Check) {
+        // Non-target lemmas keep the close-time check of the stored proof,
+        // or a single annotated sorry when no skeleton was supplied.
+        return match &lemma.proof {
+            Some(tree) => crate::replay::check_and_extend(&ctx, sys, tree, proof_bound),
+            None => Ok(crate::replay::sorry_node(None, sys, [])),
+        };
+    }
+    if let Some(tree) = &lemma.proof {
+        return crate::replay::replace_sorry_prove(&ctx, sys, tree, proof_bound);
     }
     run_proof_search_at_depth(&ctx, sys, proof_bound, 0)
+}
+
+/// The certificate's proof tree for a complete proof of a lemma (see
+/// `constraint::solver::cert::export_proof`).
+pub fn export_certificate_tree_in_session(
+    session: &ProverSession,
+    lemma_name: &str,
+    proof: &ProofNode,
+) -> Result<
+    crate::constraint::solver::cert::ExportedProof,
+    crate::constraint::solver::cert::ExportError,
+> {
+    let (ctx, sys) = lemma_context_and_system(
+        session,
+        session.lemma_and_prepared(lemma_name)?,
+        &session.template_ctx.maude,
+    )?;
+    let mut exported = crate::constraint::solver::cert::export_proof(&ctx, sys, proof)?;
+    // The header's `restrictions` (of a proof by induction): each restriction
+    // with whether `formula_to_system` keeps it as a lemma of the system
+    // (a safety formula) or conjoins it into the lemma's formula.
+    let mut restrictions = Vec::new();
+    for r in session.theory.restrictions() {
+        let g = guarded_or_error(&r.formula)?;
+        restrictions.push(serde_json::json!({
+            "name": r.name,
+            "safety": crate::guarded::is_safety_formula(&g),
+        }));
+    }
+    exported.set_restrictions(serde_json::Value::Array(restrictions));
+    Ok(exported)
 }
 
 /// Replay an interactive proof skeleton against a freshly constructed lemma

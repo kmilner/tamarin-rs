@@ -1,0 +1,21 @@
+theory NatSplit
+begin
+
+builtins: natural-numbers
+
+rule Tick:
+  [ Fr(~x), In(%i), In(%j) ] --[ Tick(~x,%i,%j) ]-> []
+
+rule Observe:
+  [ In(i), In(%j) ] --[ Observe(i,%j %+ %1) ]-> []
+
+lemma difference[reuse]:
+  "All x %i %j #t. Tick(x,%i,%j) @t & %i << %j ==> (Ex %k. %j = %i %+ %k)"
+
+lemma refine[reuse,hide_lemma=ALL]:
+  "All i %j #t. Observe(i,%j) @t & i << %j ==> (Ex %y %k. i = %y & %j = %y %+ %k)"
+
+lemma hidden:
+  "All x %i %j #t. Tick(x,%i,%j) @t ==> not (Ex #s. KU(x) @s)"
+
+end

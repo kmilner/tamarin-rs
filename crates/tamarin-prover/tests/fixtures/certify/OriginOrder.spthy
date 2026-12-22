@@ -1,0 +1,18 @@
+theory OriginOrder
+begin
+builtins: hashing, symmetric-encryption, natural-numbers
+
+rule Seed:
+  [ Fr(~x), Fr(~y) ] --[ Allocated(~y) ]-> [ Out(h(~x)) ]
+
+rule Read:
+  [ In(<x,k>) ] --> [ Out(sdec(x,k)) ]
+  variants
+  rule (modulo AC) Read___VARIANT_2:
+    [ In(<senc(z.2,k.1),k.1>) ] --> [ Out(z.2) ],
+  rule (modulo AC) Read___VARIANT_1:
+    [ In(<x.2,k.1>) ] --[ Kept(sdec(x.2,k.1)) ]-> [ Out(sdec(x.2,k.1)) ]
+
+lemma distinct: exists-trace
+  "Ex #i #j m. Kept(m) @j & Allocated(m) @i"
+end

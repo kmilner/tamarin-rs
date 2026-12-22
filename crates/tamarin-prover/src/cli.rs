@@ -183,6 +183,8 @@ pub struct Args {
     pub output_dir: Option<String>,
     pub output_module: Option<String>,
     pub trace_json: Option<String>,
+    /// Generate a Lean certificate for one input file.
+    pub cert: Option<String>,
     pub trace_dot: Option<String>,
     pub graph_simplification: Option<String>,
 
@@ -405,6 +407,14 @@ struct BatchOpts {
     /// Write JSON serializations of every solved constraint system to FILE
     #[arg(long = "output-json", alias = "oj", value_name = "FILE")]
     trace_json: Option<String>,
+
+    /// Prove one theory and write a Lean certificate (implies --prove).
+    /// Verify the file separately with lake env lean.
+    #[arg(long, value_name = "FILE", value_parser = clap::builder::NonEmptyStringValueParser::new(),
+          conflicts_with_all = ["parse_only", "precompute_only", "output_file", "output_dir",
+              "output_module", "trace_json", "trace_dot",
+              "partial_evaluation", "diff"])]
+    cert: Option<String>,
 
     /// Write DOT graphs of every solved constraint system to FILE
     #[arg(long = "output-dot", alias = "od", value_name = "FILE")]
@@ -657,6 +667,17 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
     let cli =
         Cli::try_parse_from(std::iter::once("tamarin-rs".to_string()).chain(raw.iter().cloned()))?;
 
+    if cli.batch.cert.is_some() {
+        let lemmas = cli.load.prove.iter().chain(&cli.load.lemma);
+        if let Err(msg) =
+            crate::certify::check_command_line(cli.cmd.is_some(), cli.files.len(), lemmas)
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("{msg}\n"),
+            ));
+        }
+    }
     let memory_limit = rts.memory_limit.or(cli.tools.memory_limit);
     if memory_limit.is_some_and(|n| n > 0) && cli.cmd.is_some() {
         return Err(clap::Error::raw(
@@ -695,7 +716,7 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
     }
 
     let mut args = Args {
-        prove_mode: !cli.load.prove.is_empty(),
+        prove_mode: cli.batch.cert.is_some() || !cli.load.prove.is_empty(),
         lemma_names: {
             // HS `lemmaNames = findArg "prove" as ++ findArg "lemma" as`
             // (TheoryLoader.hs).  `addArg` PREPENDS each occurrence to
@@ -730,6 +751,7 @@ pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
         output_dir: cli.batch.output_dir,
         output_module: cli.batch.output_module,
         trace_json: cli.batch.trace_json,
+        cert: cli.batch.cert,
         trace_dot: cli.batch.trace_dot,
         graph_simplification: cli.batch.graph_simplification,
         maude_path: cli.tools.maude_path,
@@ -804,18 +826,31 @@ pub(crate) const GIT_REV: &str = env!("TAMARIN_GIT_REV");
 pub(crate) const GIT_BRANCH: &str = env!("TAMARIN_GIT_BRANCH");
 pub(crate) const BUILD_TIMESTAMP: &str = env!("TAMARIN_BUILD_TIMESTAMP");
 
+/// The version and revision lines of `--version`, without the build time.
+macro_rules! provenance {
+    () => {
+        concat!(
+            env!("TAMARIN_RS_VERSION"),
+            " (Rust port of tamarin-prover ",
+            env!("CARGO_PKG_VERSION"),
+            ")",
+            "\ngit revision ",
+            env!("TAMARIN_GIT_REV"),
+            " (branch ",
+            env!("TAMARIN_GIT_BRANCH"),
+            ")",
+        )
+    };
+}
+
+/// What generated a file, reproducibly: `--version` without the build time.
+pub(crate) const PROVENANCE: &str = provenance!();
+
 /// Keep the upstream version on the first line for batch-tamarin's detection,
 /// alongside the Rust revision and the build provenance `build.rs` records.
 const LONG_VERSION: &str = concat!(
-    env!("TAMARIN_RS_VERSION"),
-    " (Rust port of tamarin-prover ",
-    env!("CARGO_PKG_VERSION"),
-    ")",
-    "\ngit revision ",
-    env!("TAMARIN_GIT_REV"),
-    " (branch ",
-    env!("TAMARIN_GIT_BRANCH"),
-    ")\ncompiled at ",
+    provenance!(),
+    "\ncompiled at ",
     env!("TAMARIN_BUILD_TIMESTAMP"),
 );
 

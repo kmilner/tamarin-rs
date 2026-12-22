@@ -1,0 +1,15 @@
+theory RedundantKU begin
+
+rule Emit:
+  [ Fr(~m) ] --[ Event(~m) ]-> []
+
+restriction impossible:
+  "All m #i. Event(m) @ i ==> K(m) @ i"
+restriction annotated:
+  "All m #i. Event(m) @ i ==> KU(m) @ i"
+
+lemma ordinary:
+  "All m #i. Event(m) @ i ==> K(m) @ i"
+lemma internal:
+  "All m #i. Event(m) @ i ==> KU(m) @ i"
+end

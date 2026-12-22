@@ -1,0 +1,6 @@
+theory SubtermEquality
+begin
+functions: box/1
+rule Observe: [In(<x,y>)] --[Seen(x,y)]-> []
+lemma part: "All x y #i. Seen(x,y) @i & x << box(y) & not (x << y) ==> x = y"
+end

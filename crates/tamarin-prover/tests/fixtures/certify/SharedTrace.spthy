@@ -1,0 +1,9 @@
+theory SharedTrace
+begin
+builtins: natural-numbers
+rule Issue: [ Fr(~x), In(%n) ] --[ Issue(~x, %n %+ %1) ]-> []
+lemma hidden [reuse]:
+  "All x %n #i. Issue(x, %n) @i ==> not (Ex #j. KU(x) @j)"
+lemma ordinary:
+  "All x %n #i. Issue(x, %n) @i ==> not (Ex #j. K(x) @j)"
+end

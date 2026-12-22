@@ -16,10 +16,9 @@
 use std::collections::BTreeMap;
 
 use crate::constraint::constraints::Goal;
+use crate::constraint::solver::cert::{Execution, RecordedStep};
 use crate::constraint::solver::context::ProofContext;
-use crate::constraint::solver::proof_method::{
-    exec_proof_method, finished_step_is_valid, ProofMethod,
-};
+use crate::constraint::solver::proof_method::{finished_step_is_valid, ProofMethod};
 use crate::constraint::solver::search::{
     node_status_of, rollup_statuses, run_proof_search_at_depth, NodeStatus, ProofAnnotation,
     ProofNode,
@@ -131,7 +130,7 @@ fn replay_node(
 
 fn replay_node_inner(
     ctx: &ProofContext,
-    sys: System,
+    mut sys: System,
     node: &ProofTree,
     proof_bound: usize,
     auto_prove: bool,
@@ -153,7 +152,8 @@ fn replay_node_inner(
 
     // Re-execute the stored method (`checkAndExecProofMethod`), then merge
     // its cases with the stored children (`mergeMapsWith`, Theory/Proof.hs).
-    let (method, cases) = match exec_method_for(&node.method, &sys, ctx)? {
+    let (method, Execution { cases, record }) = match exec_method_for(&node.method, &mut sys, ctx)?
+    {
         Some(p) => p,
         None => {
             if !auto_prove {
@@ -200,7 +200,9 @@ fn replay_node_inner(
     };
     Ok(ProofNode {
         method,
-        annotation: ProofAnnotation::checked(sys),
+        annotation: record
+            .map(ProofAnnotation::Recorded)
+            .unwrap_or_else(|| ProofAnnotation::checked(sys)),
         children,
         status,
     })
@@ -209,14 +211,20 @@ fn replay_node_inner(
 /// Validate and execute a stored method (HS `checkAndExecProofMethod`).
 fn exec_method_for(
     stored: &ProofMethod,
-    sys: &System,
+    sys: &mut System,
     ctx: &ProofContext,
-) -> Result<Option<(ProofMethod, Vec<(String, System)>)>, ProveError> {
+) -> Result<Option<(ProofMethod, Execution)>, ProveError> {
     let method = match stored {
         ProofMethod::Finished(result) => {
-            return Ok(
-                finished_step_is_valid(ctx, sys, result)?.then(|| (stored.clone(), Vec::new()))
-            );
+            return Ok(finished_step_is_valid(ctx, sys, result)?.then(|| {
+                (
+                    stored.clone(),
+                    Execution {
+                        cases: Vec::new(),
+                        record: RecordedStep::finish(ctx, sys, result),
+                    },
+                )
+            }));
         }
         ProofMethod::SolveGoal(goal) => {
             let Some(live) = match_goal(goal, sys) else {
@@ -226,7 +234,7 @@ fn exec_method_for(
         }
         _ => stored.clone(),
     };
-    Ok(exec_proof_method(ctx, &method, sys)?.map(|cases| (method, cases)))
+    Ok(Execution::run(ctx, &method, sys)?.map(|run| (method, run)))
 }
 
 /// The goal of `sys` equal to the stored one (HS `goal \`M.member\` sGoals`,

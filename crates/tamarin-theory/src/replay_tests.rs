@@ -380,7 +380,7 @@ fn replay_checks_induction_applicability() {
     sys.solved_formulas_mut()
         .push(std::sync::Arc::new(crate::guarded::gtrue()));
 
-    assert!(exec_method_for(&ProofMethod::Induction, &sys, &ctx)
+    assert!(exec_method_for(&ProofMethod::Induction, &mut sys, &ctx)
         .expect("method check")
         .is_none());
 }

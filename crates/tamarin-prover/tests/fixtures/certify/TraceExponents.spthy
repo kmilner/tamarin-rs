@@ -1,0 +1,24 @@
+theory TraceExponents
+begin
+builtins: bilinear-pairing, symmetric-encryption
+
+rule Share: [ Fr(~a) ] --> [ St(~a), Out('g'^~a) ]
+rule Agree: [ St(a), In(Y), Fr(~s) ] --[ Key(Y^a), Sec(~s) ]-> [ Out(senc(~s, Y^a)) ]
+
+/* The graph holds the reduced terms, not the exponents as written. */
+rule Powers:
+  [ Fr(~a), Fr(~b) ] --[ Base('g'^~b), Product(('g'^~a)^~b), Inverse('g'^inv(~b)) ]->
+  [ Out(('g'^~a)^~b), Out(~a) ]
+
+rule Pairing:
+  [ Fr(~a), Fr(~b), Fr(~c), Fr(~s) ] --[ Paired(~s) ]->
+  [ Out(pmult(~a, 'P')), Out(pmult(~b, 'P')), Out(~c),
+    Out(senc(~s, ((em('P', 'P')^~a)^~b)^~c)) ]
+
+lemma agreed: exists-trace "Ex k #i. Key(k) @i"
+lemma agreed_secret: "All s #i #j. Sec(s) @i & K(s) @j ==> F"
+lemma base_secret: "All m #i #j. Base(m) @i & K(m) @j ==> F"
+lemma product_secret: "All m #i #j. Product(m) @i & K(m) @j ==> F"
+lemma inverse_secret: "All m #i #j. Inverse(m) @i & K(m) @j ==> F"
+lemma paired_secret: "All m #i #j. Paired(m) @i & K(m) @j ==> F"
+end

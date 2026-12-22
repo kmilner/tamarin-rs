@@ -1,0 +1,26 @@
+theory TraceInputs
+begin
+builtins: natural-numbers
+
+/* No rule draws a fresh name, so the attacker generates the one received. */
+rule Fresh: [ In(~x) ] --[ Fresh(~x) ]-> []
+/* Free public names and messages that the claim keeps apart. */
+rule Named: [ In(<$A, x>) ] --[ Named($A, x) ]-> []
+
+/* Free numbers under an order restriction must become distinct numerals. */
+rule Compare: [ In(%x), In(%y) ] --[ Lt(%x, %y) ]-> []
+restriction lt: "All x y #i. Lt(x, y) @i ==> y << x"
+
+rule Zero: [] --> [ C(%1) ]
+rule Next: [ C(%n) ] --[ Val(%n) ]-> [ C(%n %+ %1) ]
+
+lemma fresh: exists-trace "Ex x #i. Fresh(x) @i"
+lemma named:
+  exists-trace
+  "Ex a b x y #i #j. Named(a, x) @i & Named(b, y) @j & not (a = b) & not (x = y)"
+lemma compared: exists-trace "Ex x y #i. Lt(x, y) @i"
+lemma compared_twice:
+  exists-trace
+  "Ex %a %b %c %d #i #j. Lt(%a, %b) @i & Lt(%c, %d) @j & not (#i = #j)"
+lemma third: exists-trace "Ex #i. Val(%1 %+ %1 %+ %1) @i"
+end

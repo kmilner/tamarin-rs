@@ -160,6 +160,34 @@ pub fn parse_diff_theory_with_base(
     p.theory()
 }
 
+/// Exact bytes consumed by a successful include, decoded as UTF-8.
+pub struct IncludedFile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// Parse with the usual duplicate-rule check, retaining the active include
+/// texts and the byte offset at which the parser stopped. A generated Lean
+/// file must not interpret the ignored postamble as additional commands.
+pub fn parse_theory_with_includes(
+    input: &str,
+    flags: &[&str],
+    base_dir: Option<PathBuf>,
+    check: Box<dyn RuleConflictCheck>,
+) -> Result<(Theory, Vec<IncludedFile>, usize), ParseError> {
+    let mut p = Parser::new(input, flags, false);
+    p.base_dir = base_dir;
+    p.state.rule_conflict = Some(check);
+    p.state.include_texts = Some(Vec::new());
+    p.staged_file = Some(PathBuf::from("root"));
+    let theory = p.theory()?;
+    Ok((
+        theory,
+        p.state.include_texts.unwrap_or_default(),
+        p.lx.pos().offset,
+    ))
+}
+
 /// One parser-selected source input and the path it must have when staged
 /// beside the root theory. `None` denotes an absolute input outside that tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -577,6 +605,7 @@ struct ParserState {
     flags: HashSet<String>,
     enable_diff: bool,
     input_aliases: Vec<InputAlias>,
+    include_texts: Option<Vec<IncludedFile>>,
     emit_warnings: bool,
     /// Active includes, outermost first, inherited by each sub-parser.
     include_stack: Vec<IncludeFrame>,
@@ -662,6 +691,7 @@ impl<'a> Parser<'a> {
                 enable_diff: is_diff || flags_set.contains("diff"),
                 flags: flags_set,
                 input_aliases: Vec::new(),
+                include_texts: None,
                 emit_warnings: true,
                 ac_fun_syms: Arc::new(Vec::new()),
                 fun_syms: Arc::new(vec![
@@ -1240,6 +1270,12 @@ impl<'a> Parser<'a> {
         // (HS recurses: `takeDirectory filepath`).
         let sub_base = resolved.parent().map(|p| p.to_path_buf());
         let source_name = resolved.display().to_string();
+        if let Some(files) = &mut self.state.include_texts {
+            files.push(IncludedFile {
+                path: staged.clone().unwrap_or_else(|| resolved.clone()),
+                text: content.clone(),
+            });
+        }
         self.state.include_stack.push(frame);
         let result = self.in_context(ParseContext::Include, |p| {
             p.parse_include_fragment(&content, sub_base, resolved, staged)

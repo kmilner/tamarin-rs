@@ -1,0 +1,18 @@
+theory Construction
+begin
+
+builtins: multiset, hashing
+
+lemma repeated_absence: all-traces
+  "All #i. KU(h('a' ++ 'a' ++ 'b')) @ i ==> Ex #j. KU('b' ++ 'b') @ j & #j < #i"
+
+lemma earlier: exists-trace
+  "Ex #i #j. KU('q') @ i & KU(h('q')) @ j & #i < #j"
+
+lemma visible: exists-trace
+  "Ex #i #j. KU('p') @ i & K('p') @ j & #i < #j"
+
+lemma tied: all-traces
+  "All #i. KU(h('r')) @ i ==> K(h('r')) @ i"
+
+end

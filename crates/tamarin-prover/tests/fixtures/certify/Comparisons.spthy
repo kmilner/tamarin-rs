@@ -1,0 +1,22 @@
+theory Comparisons
+begin
+builtins: natural-numbers
+rule R:
+  [ In(%i), In(%j), In(%k) ] --[ Tick(%i,%j,%k) ]-> []
+lemma chain:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t & %i << %j & %j << %k ==> %i << %k"
+lemma positive:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t ==> (%i << %j %+ %i)"
+lemma offset:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t & %i %+ %k << %j %+ %k ==> %i << %j"
+lemma narrow:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t & %i << %j & %j << %i %+ %1 %+ %1 ==> %j = %i %+ %1"
+lemma lower:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t ==> not (%i << %1)"
+lemma inverse:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t & %i << %j ==> not (%j << %i)"
+lemma cancel:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t & %i %+ %k = %j %+ %k ==> %i = %j"
+lemma minimum:
+  "All %i %j %k #t. Tick(%i,%j,%k) @t ==> %1 << %i | %i = %1"
+end

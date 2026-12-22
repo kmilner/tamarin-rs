@@ -1,0 +1,21 @@
+theory Counters
+begin
+
+builtins: natural-numbers, hashing
+
+rule Record:
+  [ In(x), In(%n) ] --[ Sample(x, %n), Ban(x), Digest(h(x), %n) ]-> []
+
+restriction DataOnly:
+  "All %k #i. Ban(%k) @i ==> F"
+
+lemma ordered:
+  "All %a %b #i. Sample(%a, %b) @i ==> (%a << %b | %b << %a | %a = %b)"
+
+lemma non_numeric:
+  "All y %m #i. Sample(y, %m) @i ==> not (y << %m)"
+
+lemma hash:
+  "All z %m #i. Digest(z, %m) @i ==> not (z << %m)"
+
+end

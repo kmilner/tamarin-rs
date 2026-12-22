@@ -5,12 +5,12 @@
 //!
 //! `openGoals` enumerates the list of goals from a `System` that
 //! still need to be solved, with `Usefulness` annotations driving
-//! the heuristic. This port implements the full Haskell `openGoals`
+//! the heuristic. This port follows the Haskell `openGoals`
 //! filter — KU sort/pair/inv/prod/union checks, `chainToEquality`,
-//! `allMsgVarsKnownEarlier`, `splitExists`, and `SubtermG`
+//! `splitExists`, and `SubtermG`
 //! membership — together with the usefulness annotation
 //! (`currentlyDeducible` / `extractible` / `probablyConstructible` /
-//! `hasKUGuards`).
+//! `hasKUGuards`). Union chains stay open even for previously known variables.
 
 use crate::constraint::constraints::Goal;
 use crate::constraint::solver::annotated_goals::{AnnotatedGoal, Usefulness};
@@ -825,8 +825,13 @@ fn rank_by_blocks(
 
     let mut buckets = vec![Vec::new(); blocks.len()];
     for goal in ags {
+        let input = SelectorInput {
+            goal: &goal.goal,
+            sys,
+            text: std::cell::OnceCell::new(),
+        };
         for (block, bucket) in blocks.iter().zip(&mut buckets) {
-            if block_matches(block, goal, sys)? {
+            if block_matches(block, &input)? {
                 bucket.push(goal.clone());
                 break;
             }
@@ -861,16 +866,34 @@ fn block_ordering(name: &str) -> Option<fn(&mut [AnnotatedGoal])> {
     }
 }
 
+/// All selectors in a block list inspect the same goal. Render its text
+/// only if a predicate needs it, then reuse it until the next goal.
+struct SelectorInput<'a> {
+    goal: &'a Goal,
+    sys: &'a System,
+    text: std::cell::OnceCell<String>,
+}
+
+impl SelectorInput<'_> {
+    fn text(&self) -> &str {
+        // HS: concat . lines . render $ prettyGoal agoal (Tactics.hs).
+        self.text.get_or_init(|| {
+            crate::pretty_theory::render_goal_for_oracle(self.goal)
+                .lines()
+                .collect()
+        })
+    }
+}
+
 /// Does block `b` recognise goal `g`? HS `isPrio = or . sequenceA
 /// functionsPrio` (ProofMethod.hs): True iff ANY of the block's
 /// disjunct selector-expressions evaluates True.
 fn block_matches(
     block: &crate::tactic::PrioBlock,
-    goal: &AnnotatedGoal,
-    sys: &System,
+    input: &SelectorInput<'_>,
 ) -> Result<bool, RankingError> {
     for selector in &block.selectors {
-        if eval_selector(selector, goal, sys)? {
+        if eval_selector(selector, input)? {
             return Ok(true);
         }
     }
@@ -882,42 +905,34 @@ fn block_matches(
 /// (Tactics.hs) bottoming out at `nameToFunction`.
 fn eval_selector(
     e: &crate::tactic::SelectorExpr,
-    g: &AnnotatedGoal,
-    sys: &System,
+    input: &SelectorInput<'_>,
 ) -> Result<bool, RankingError> {
     use crate::tactic::SelectorExpr;
     match e {
-        SelectorExpr::Leaf(leaf) => eval_predicate(leaf.predicate(), g, sys),
-        SelectorExpr::Not(inner) => Ok(!eval_selector(inner, g, sys)?),
-        SelectorExpr::And(a, b) => Ok(eval_selector(a, g, sys)? && eval_selector(b, g, sys)?),
-        SelectorExpr::Or(a, b) => Ok(eval_selector(a, g, sys)? || eval_selector(b, g, sys)?),
+        SelectorExpr::Leaf(leaf) => eval_predicate(leaf.predicate(), input),
+        SelectorExpr::Not(inner) => Ok(!eval_selector(inner, input)?),
+        SelectorExpr::And(a, b) => Ok(eval_selector(a, input)? && eval_selector(b, input)?),
+        SelectorExpr::Or(a, b) => Ok(eval_selector(a, input)? || eval_selector(b, input)?),
     }
-}
-
-/// The rendered-goal string HS `regex` matches against:
-/// `pg = concat . lines . render $ prettyGoal agoal` (Tactics.hs).
-fn tactic_pg(g: &AnnotatedGoal) -> String {
-    let s = crate::pretty_theory::render_goal_for_oracle(&g.goal);
-    s.lines().collect::<String>()
 }
 
 /// Evaluate one tactic predicate, forcing its regex only when reached.
 fn eval_predicate(
     predicate: &crate::tactic::SelectorPredicate,
-    g: &AnnotatedGoal,
-    sys: &System,
+    input: &SelectorInput<'_>,
 ) -> Result<bool, RankingError> {
     use crate::constraint::solver::tactic_show as ts;
     use crate::fact::{FactTag, Multiplicity};
     use crate::tactic::SelectorPredicate;
     use tamarin_term::lterm::LNTerm;
+    let sys = input.sys;
     Ok(match predicate {
-        SelectorPredicate::Regex { pattern } => regex_is_match(pattern, &tactic_pg(g))?,
+        SelectorPredicate::Regex { pattern } => regex_is_match(pattern, input.text())?,
 
         // dhreNoise (Tactics.hs): `pg =~ goalPattern`, where the
         // pattern is a DH-product/inverse over a sys-specific nonce class.
         SelectorPredicate::DhreNoise { oracle_type } => {
-            let pg = tactic_pg(g);
+            let pg = input.text();
             // sysPatternDiff = "(~[a-zA-Z0-9.]*)"
             let sys_pattern_diff = "(~[a-zA-Z0-9.]*)";
             // sysPattern: alternation of "~n" + the shown reveal-vars.
@@ -936,7 +951,7 @@ fn eval_predicate(
             } else {
                 format!(".*(\\(({sp}\\*)+{sp}\\)|inv\\({sp}\\))", sp = sys_pattern)
             };
-            regex_is_match(&goal_pattern, &pg)?
+            regex_is_match(&goal_pattern, pg)?
         }
 
         // defaultNoise (Tactics.hs): `or $ map (flip elem sysPattern)
@@ -946,13 +961,13 @@ fn eval_predicate(
             goal_pattern,
             oracle_type,
         } => {
-            let pg = tactic_pg(g);
+            let pg = input.text();
             let reveal = std::cell::LazyCell::new(|| {
                 oracle_type
                     .as_ref()
                     .map(|kind| ts::sys_reveal_shown(kind, &sys.formulas))
             });
-            any_regex_match(goal_pattern, &pg, |matched| match &*reveal {
+            any_regex_match(goal_pattern, pg, |matched| match &*reveal {
                 Some(names) => Ok(names.iter().any(|name| name == matched)),
                 None if sys.formulas.iter().any(|f| ts::has_reveal_guard(f)) => Err(RankingError(
                     "defaultNoise requires a second argument specifying the oracle type".into(),
@@ -965,7 +980,7 @@ fn eval_predicate(
         // sysPattern) nonces`, where nonces = map show (getFactTerms_ goal)
         // and sysPattern = "~n" : shown reveal-vars.
         SelectorPredicate::ReasonableNoncesNoise { oracle_type } => {
-            let fact_terms: &[LNTerm] = match &g.goal {
+            let fact_terms: &[LNTerm] = match input.goal {
                 Goal::Action(_, fa) => fa.terms(),
                 _ => &[],
             };
@@ -979,26 +994,26 @@ fn eval_predicate(
 
         // nonAbsurdConstraint (Tactics.hs): hasSafeNonces && isSubset.
         SelectorPredicate::NonAbsurdConstraint { oracle_type } => {
-            let pg = tactic_pg(g);
+            let pg = input.text();
             let reveal = ts::sys_reveal_shown(oracle_type, &sys.formulas);
             let safe_pattern = format!("(~n|{})(?![.0-9a-zA-Z])", join_alt(&reveal));
             // After the delimiter, a permitted function is exactly Ku( or inv(.
-            !regex_is_match(&safe_pattern, &pg)?
-                && !any_regex_match(r"[^A-Za-z0-9][A-Za-z0-9]+\(", &pg, |matched| {
+            !regex_is_match(&safe_pattern, pg)?
+                && !any_regex_match(r"[^A-Za-z0-9][A-Za-z0-9]+\(", pg, |matched| {
                     let mut chars = matched.chars();
                     chars.next();
                     Ok(!matches!(chars.as_str(), "Ku(" | "inv("))
                 })?
         }
 
-        SelectorPredicate::IsFactName { name } => match &g.goal {
+        SelectorPredicate::IsFactName { name } => match input.goal {
             Goal::Premise(_, fa) => {
                 matches!(&fa.tag, FactTag::Proto(Multiplicity::Linear, fact_name, _) if *fact_name == name)
             }
             Goal::Action(_, fa) => crate::fact::show_fact_tag_derived(&fa.tag) == *name,
             _ => false,
         },
-        SelectorPredicate::IsInFactTerms { pattern } => match &g.goal {
+        SelectorPredicate::IsInFactTerms { pattern } => match input.goal {
             Goal::Action(_, fa) if fa.arity() == 1 => {
                 regex_is_match(pattern, &tamarin_term::term::show_term(&fa.terms()[0]))?
             }
@@ -1018,7 +1033,7 @@ fn join_alt(reveal: &[String]) -> String {
 
 /// Unanchored tactic match (HS `pg =~ regex`). Compiled patterns are cached.
 fn regex_is_match(pattern: &str, haystack: &str) -> Result<bool, RankingError> {
-    compile_regex(pattern)?
+    compile_regex(pattern, MatchKind::Exists)?
         .is_match(haystack)
         .map_err(|e| regex_error(pattern, e))
 }
@@ -1029,7 +1044,7 @@ fn any_regex_match(
     haystack: &str,
     mut accept: impl FnMut(&str) -> Result<bool, RankingError>,
 ) -> Result<bool, RankingError> {
-    for found in compile_regex(pattern)?.find_iter(haystack) {
+    for found in compile_regex(pattern, MatchKind::Span)?.find_iter(haystack) {
         if accept(found.map_err(|e| regex_error(pattern, e))?.as_str())? {
             return Ok(true);
         }
@@ -1091,25 +1106,72 @@ fn pcre_to_fancy(pattern: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Compile + cache a PCRE pattern (`fancy-regex`).  Shared by the
-/// boolean-match and all-matches helpers.
-// static compiled-regex memo cache; keyed lookup only, never iterated;
-// std kept (byte-inert) — iteration order never reaches output.
+enum MatchKind {
+    Exists,
+    Span,
+}
+
+/// In an unanchored existence test the suffix alone suffices if the
+/// leading repetition can match zero times and has no observable effects.
+/// Otherwise a lookahead inside the repetition can scan every suffix of
+/// a long goal. Keep the original for selectors that inspect match spans.
+fn search_pattern(pattern: &str) -> &str {
+    use fancy_regex::Expr;
+    let Some((atom, rest)) = pattern.split_once('*') else {
+        return pattern;
+    };
+    if atom != "." && !(atom.starts_with("(?:") && atom.ends_with(')')) {
+        return pattern;
+    }
+    let Ok(tree) = Expr::parse_tree(pattern) else {
+        return pattern;
+    };
+    if let Expr::Concat(parts) = &tree.expr
+        && let Some(first @ Expr::Repeat { lo: 0, hi: usize::MAX, greedy: true, .. }) = parts.first()
+        // Only cut at a complete expression. A star inside an escape,
+        // character class or nested group is not a usable split point.
+        && (atom == "." || Expr::parse_tree(&pattern[..=atom.len()]).is_ok_and(|p| &p.expr == first))
+        && !first.has_descendant(|e| !matches!(e, Expr::Any { .. } | Expr::Literal { .. }
+            | Expr::Concat(_) | Expr::Alt(_) | Expr::LookAround(..) | Expr::Assertion(_)))
+        && !tree.contains_subroutines
+        && !tree.expr.has_descendant(|e| {
+            matches!(
+                e,
+                Expr::ContinueFromPreviousMatchEnd | Expr::BacktrackingControlVerb(_)
+            )
+        })
+    {
+        return rest;
+    }
+    pattern
+}
+
 #[allow(clippy::disallowed_types)]
-fn compile_regex(pattern: &str) -> Result<std::sync::Arc<fancy_regex::Regex>, RankingError> {
+fn compile_regex(
+    pattern: &str,
+    kind: MatchKind,
+) -> Result<std::sync::Arc<fancy_regex::Regex>, RankingError> {
     use std::collections::HashMap;
-    use std::sync::Mutex;
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<Mutex<HashMap<String, std::sync::Arc<fancy_regex::Regex>>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    use std::sync::{LazyLock, Mutex};
+    type Cache = Mutex<HashMap<String, std::sync::Arc<fancy_regex::Regex>>>;
+    static SEARCH: LazyLock<Cache> = LazyLock::new(Cache::default);
+    static SPANS: LazyLock<Cache> = LazyLock::new(Cache::default);
+    let cache = match kind {
+        MatchKind::Exists => &SEARCH,
+        MatchKind::Span => &SPANS,
+    };
     let mut map = cache.lock().unwrap();
     // Look up before inserting: the hit path (every goal × every prio
     // block of a tactic) must not allocate a key `String`.
     if let Some(hit) = map.get(pattern) {
         return Ok(hit.clone());
     }
-    let compiled = fancy_regex::Regex::new(&pcre_to_fancy(pattern))
+    let translated = pcre_to_fancy(pattern);
+    let query = match kind {
+        MatchKind::Exists => search_pattern(&translated),
+        MatchKind::Span => &translated,
+    };
+    let compiled = fancy_regex::Regex::new(query)
         .map(std::sync::Arc::new)
         .map_err(|e| regex_error(pattern, e))?;
     map.insert(pattern.to_string(), compiled.clone());
@@ -1904,7 +1966,7 @@ fn is_non_solve_last_goal(a: &AnnotatedGoal) -> bool {
 ///        && sortOfLNTerm big == LSortNat`
 /// Non-SubtermG goals are `False`.  Used by `moveNatToEnd` in
 /// smart_ranking to push nat-subterm splits to the back.
-fn is_nat_subterm_split(g: &Goal) -> bool {
+pub(super) fn is_nat_subterm_split(g: &Goal) -> bool {
     use tamarin_term::lterm::{sort_of_lnterm, LSort};
     match g {
         Goal::Subterm((small, big)) => {
@@ -1965,8 +2027,7 @@ fn chain_kd_conc_term(
 }
 
 /// True iff some KU action for `term` is always-before `target`: HS
-/// `allKUActions` filtered by `alwaysBefore` (Goals.hs `chainToEquality`,
-/// `allMsgVarsKnownEarlier`).
+/// `allKUActions` filtered by `alwaysBefore` (Goals.hs `chainToEquality`).
 fn exists_ku_action_before(
     sys: &System,
     ab_adj: &crate::constraint::system::PrebuiltAdj,
@@ -2012,8 +2073,7 @@ fn chain_to_equality(
 /// goal is closed when solved, a message variable at a node not yet in
 /// the system, a public or natural term, decomposable by `insertAction`,
 /// or a nullary public function; an empty disjunction is closed (the
-/// contradiction check reports it); a chain from a union whose message
-/// variables are all known earlier is closed, one from a message variable
+/// contradiction check reports it); a chain from a message variable
 /// is open iff `chainToEquality`; other goals are open unless solved. The
 /// diff-system branch is not ported (no diff mode).
 pub(crate) fn is_open_in_sys(
@@ -2049,29 +2109,16 @@ pub(crate) fn is_open_in_sys(
             }
             true
         }
-        // Haskell parity (Goals.hs):
-        //   ChainG c p →
-        //     case kFactView (nodeConcFact c sys) of
-        //       Just (DnK, FUnion args) → not solved && not (allMsgVarsKnownEarlier c args)
-        //       Just (DnK, m) | isMsgVar m → chainToEquality m c p
-        //                     | otherwise  → True
-        //       _ → True
-        Goal::Chain(c, _p) => {
-            if let Some(m) = chain_kd_conc_term(sys, c) {
-                // FUnion arm: KD chain over a multiset union — auto-closed
-                // when all union args are msg-vars known via earlier KU action
-                // (Haskell Goals.hs).  Without this Rust
-                // treats these as open and explores extension paths Haskell
-                // skips.
-                if let Some(args) = union_args(&m) {
-                    if all_msg_vars_known_earlier(c, args, sys, ab_adj) {
-                        return false;
-                    }
-                    return true;
-                }
-                if is_msg_var(&m) {
-                    return chain_to_equality(&m, c, _p, sys, ab_adj);
-                }
+        // A multiset union remains a chain goal even when all its components
+        // have earlier KU actions. Those actions do not witness a path to
+        // the required KD premise. Let solve_chain_goal check the direct
+        // edge and each projection, including the forbidden-chain test
+        // on a projected variable already known before the projection.
+        Goal::Chain(c, p) => {
+            if let Some(m) = chain_kd_conc_term(sys, c)
+                && is_msg_var(&m)
+            {
+                return chain_to_equality(&m, c, p, sys, ab_adj);
             }
             true
         }
@@ -2092,43 +2139,6 @@ pub(crate) fn is_open_in_sys(
             .any(|c| &c.small == small && &c.big == big),
         _ => true,
     }
-}
-
-/// Extract args if the term is a multiset-union (`FUnion`) — Haskell's
-/// `viewTerm2 → FUnion args`.  Returns None for any other term shape.
-fn union_args(t: &tamarin_term::lterm::LNTerm) -> Option<&[tamarin_term::lterm::LNTerm]> {
-    use tamarin_term::function_symbols::{AcSym, FunSym};
-    use tamarin_term::term::Term;
-    match t {
-        // Multiset union is an AC symbol (`Ac(Union)`), never a `NoEq`
-        // — matching the representation used everywhere else in this
-        // file (e.g. `ku_decomp_args`).  Borrow the existing
-        // Arc-backed child slice; the only caller just iterates it.
-        Term::App(FunSym::Ac(AcSym::Union), args) => Some(args),
-        _ => None,
-    }
-}
-
-/// `allMsgVarsKnownEarlier` (Haskell Goals.hs): all `args` are
-/// msg-vars AND each appears as the term of a KU action at some node
-/// always-before `c.0` (the chain's source node).  When this holds for
-/// an FUnion ChainG conclusion, the chain is auto-handled
-/// (Goals.hs).
-fn all_msg_vars_known_earlier(
-    c: &crate::constraint::constraints::NodeConc,
-    args: &[tamarin_term::lterm::LNTerm],
-    sys: &System,
-    ab_adj: &crate::constraint::system::PrebuiltAdj,
-) -> bool {
-    if !args.iter().all(is_msg_var) {
-        return false;
-    }
-    let i = &c.0;
-    // HS `earlierMsgVars = do (j,_,t) <- allKUActions sys; ...` (Goals.hs):
-    // each arg must appear as a KU action always-before `i` (see
-    // `exists_ku_action_before`).
-    args.iter()
-        .all(|arg| exists_ku_action_before(sys, ab_adj, arg, i))
 }
 
 /// `isNullaryPublicFunction`: 0-arity public function symbols.

@@ -17,9 +17,10 @@ use tamarin_term::maude_proc::OwnedPooledMaude;
 use tamarin_utils::cancellation;
 pub use tamarin_utils::cancellation::CancellationGuard as ProofCancellationGuard;
 
+use super::cert::{Execution, RecordedStep};
 use crate::constraint::solver::context::{CutStrategy, ProofContext};
 use crate::constraint::solver::proof_method::{
-    exec_proof_method, is_finished, is_finished_or_stuck, ProofMethod, Result as MethodResult,
+    is_finished, is_finished_or_stuck, ProofMethod, Result as MethodResult,
 };
 use crate::constraint::system::System;
 use crate::prove::ProveError;
@@ -30,6 +31,7 @@ pub enum ProofAnnotation {
     Unchecked,
     Retained(Box<System>),
     Released,
+    Recorded(std::sync::Arc<RecordedStep>),
 }
 
 impl ProofAnnotation {
@@ -44,7 +46,7 @@ impl ProofAnnotation {
     pub fn system(&self) -> Option<&System> {
         match self {
             Self::Retained(sys) => Some(sys),
-            Self::Released | Self::Unchecked => None,
+            Self::Released | Self::Unchecked | Self::Recorded(_) => None,
         }
     }
 }
@@ -922,7 +924,9 @@ fn finish_expansion(node: &mut ProofNode, retention: SysRetention) -> Result<(),
     check_cancelled()?;
     // Retain systems needed by depth-limited re-expansion or the caller's
     // retention policy; release other completed systems.
-    if drop_sys_after_expand(node, retention) {
+    if drop_sys_after_expand(node, retention)
+        && matches!(node.annotation, ProofAnnotation::Retained(_))
+    {
         node.annotation = ProofAnnotation::Released;
     }
     Ok(())
@@ -991,10 +995,9 @@ fn force_method(
     // Finished steps are recorded, not just SolveGoal dispatch
     // (proof_method.rs). Bound-cut nodes above remain wholly unevaluated,
     // matching HS's `boundProofDepth`.
-    let sys = node
-        .annotation
-        .system()
-        .expect("a search frontier retains its system");
+    let ProofAnnotation::Retained(sys) = &mut node.annotation else {
+        unreachable!("a search frontier retains its system")
+    };
     crate::constraint::solver::trace::trace_state(sys);
     // HS `findSolved` (cutOnSolvedDFS, Theory/Proof.hs) tests `d >= dMax`
     // before the node's method, so a Solved leaf at the limit is not yet a
@@ -1009,6 +1012,9 @@ fn force_method(
     // Already terminal.
     let finished = is_finished(ctx, sys)?;
     if let Some(r) = finished {
+        if let Some(record) = RecordedStep::finish(ctx, sys, &r) {
+            node.annotation = ProofAnnotation::Recorded(record);
+        }
         node.status = node_status_of(&r);
         node.method = ProofMethod::Finished(r);
         return Ok(None);
@@ -1021,7 +1027,8 @@ fn force_method(
     // HS `rankProofMethods` → `execMethods` (ProofMethod.hs): the first
     // ranked method that applies.
     let ranking_depth = depth.saturating_add(search.ranking_depth_offset);
-    let Some((method, cases)) = select_open_method(sys, ctx, ranking_depth)? else {
+    let Some((method, Execution { cases, record })) = select_open_method(sys, ctx, ranking_depth)?
+    else {
         if let Some(result) = is_finished_or_stuck(ctx, sys)? {
             node.status = node_status_of(&result);
             node.method = ProofMethod::Finished(result);
@@ -1038,6 +1045,9 @@ fn force_method(
         }
         return Ok(None);
     };
+    if let Some(record) = record {
+        node.annotation = ProofAnnotation::Recorded(record);
+    }
     node.method = method;
     if cases.is_empty() {
         // An empty case-map after exec normally means contradictory
@@ -1153,14 +1163,14 @@ fn expand_inner(
 }
 
 fn select_open_method(
-    sys: &System,
+    sys: &mut System,
     ctx: &ProofContext,
     depth: usize,
-) -> Result<Option<(ProofMethod, Vec<(String, System)>)>, ProveError> {
+) -> Result<Option<(ProofMethod, Execution)>, ProveError> {
     // The caller has just checked `is_finished`, so skip the stopping method.
     for (method, _) in rank_proof_methods(sys, ctx, depth, false)? {
-        if let Some(cases) = exec_proof_method(ctx, &method, sys)? {
-            return Ok(Some((method, cases)));
+        if let Some(execution) = Execution::run(ctx, &method, sys)? {
+            return Ok(Some((method, execution)));
         }
     }
     Ok(None)

@@ -1,0 +1,29 @@
+theory TraceDestructors
+begin
+builtins: symmetric-encryption, asymmetric-encryption, signing, hashing
+functions: enc3/3, dec3/3, wrap/2, unwrap/2, get/3, box/2, lock/3
+equations: dec3(enc3(m, k1, k2), k1, k2) = m, unwrap(k, wrap(k, m)) = m,
+           get(a, box(lock(m, k, r), a), k) = m
+
+/* Built-in destructors, a persistent fact and an equality restriction. */
+rule Setup: [ Fr(~k), Fr(~sk) ] --> [ !Key(~k), !Sk(~sk), Out(pk(~sk)) ]
+rule Send:
+  [ !Key(k), !Sk(sk), Fr(~m) ] --[ Sent(~m) ]->
+  [ Out(senc(<~m, sign(~m, sk)>, k)), Out(aenc(k, pk(sk))) ]
+rule Leak: [ !Sk(sk) ] --> [ Out(sk) ]
+rule Recv: [ In(<m, sig>), !Sk(sk) ] --[ Got(m), Eq(verify(sig, m, pk(sk)), true) ]-> []
+restriction eq: "All a b #i. Eq(a, b) @i ==> a = b"
+
+/* Destructors with several arguments, in an order other than the term's. */
+rule Nested:
+  [ Fr(~m), Fr(~k1), Fr(~k2), Fr(~k3) ] --[ Nested(~m) ]->
+  [ Out(enc3(wrap(~k3, ~m), ~k1, ~k2)), Out(<~k2, ~k1, ~k3>) ]
+/* The attacker builds the box around the lock before opening it. */
+rule Boxed: [ Fr(~m), Fr(~k), Fr(~r) ] --[ Boxed(~m) ]-> [ Out(lock(~m, ~k, ~r)), Out(~k) ]
+
+lemma sent_secret: "All m #i #j. Sent(m) @i & K(m) @j ==> F"
+lemma got_sent: exists-trace "Ex m #i #j. Got(m) @i & Sent(m) @j"
+lemma hashed: exists-trace "Ex m #i. K(h(m)) @i"
+lemma nested_secret: "All m #i #j. Nested(m) @i & K(m) @j ==> F"
+lemma boxed_secret: "All m #i #j. Boxed(m) @i & K(m) @j ==> F"
+end

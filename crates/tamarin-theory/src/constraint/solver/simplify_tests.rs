@@ -740,12 +740,14 @@ fn merge_candidates_finishes_each_group_before_starting_the_next() {
     let calls = Cell::new(0);
     let outcome = merge_candidates(
         &mut red,
+        "ku",
         vec![
             (0, 10, node(0)),
             (0, 11, node(1)),
             (1, 20, node(2)),
             (1, 21, node(3)),
         ],
+        None,
         |red, eqs| {
             let call = calls.get();
             calls.set(call + 1);
@@ -1950,4 +1952,227 @@ fn empty_rule_variant_disjunction_is_contradictory() {
             tamarin_term::subst_vfresh::LNSubstVFresh::empty()
         ]))
         .unwrap());
+}
+
+/// The search processes actions before equalities, yet the references in
+/// each allInst must use the clause's original order and the current match.
+#[test]
+fn all_inst_tracks_action_matches_in_clause_order() {
+    use crate::atom::ProtoAtom;
+    use crate::constraint::constraints::Goal;
+    use crate::constraint::solver::cert::{var, CertLog};
+    use crate::fact::{proto_fact, Multiplicity};
+    use crate::guarded::{close_guarded, lift_free_atom, Guarded};
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::var_term;
+
+    let Some(ctx) = ctx() else { return };
+    let node = |index| LVar::new("i", LSort::Node, index);
+    let msg = |index| LVar::new("x", LSort::Fresh, index);
+    let fact = |index| proto_fact(Multiplicity::Linear, "A", vec![var_term(msg(index))]);
+    let equal = ProtoAtom::EqE(var_term(msg(0)), var_term(msg(0)));
+    let mut sys = System::empty();
+    sys.insert_lemmas([close_guarded(
+        crate::formula::Quantifier::All,
+        vec![msg(0), node(0)],
+        vec![equal.clone(), ProtoAtom::Action(var_term(node(0)), fact(0))],
+        Guarded::Atom(lift_free_atom(&equal)),
+    )]);
+    for k in [2, 1] {
+        sys.add_goal(Goal::Action(node(k), fact(k)));
+    }
+    // Node actions follow the unsolved goals. The unrelated first action
+    // still counts toward the index of the matching action.
+    sys.add_node(
+        node(3),
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand("Emit"),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            vec![],
+            vec![],
+            vec![proto_fact(Multiplicity::Linear, "B", vec![]), fact(3)],
+        ),
+    );
+    let mut plain = Reduction::new(&ctx, sys.clone());
+    sys.set_cert_log(Some(CertLog::new(None)));
+    let mut recorded = Reduction::new(&ctx, sys);
+    for red in [&mut plain, &mut recorded] {
+        assert!(matches!(
+            insert_implied_formulas_pass(red).unwrap(),
+            SystemOutcome::Linear
+        ));
+    }
+    assert_eq!(plain.sys, recorded.sys);
+    let instances = recorded
+        .sys
+        .cert_log()
+        .unwrap()
+        .events()
+        .iter()
+        .map(|event| serde_json::from_str::<serde_json::Value>(event).unwrap())
+        .filter(|e| e["ev"] == "allInst")
+        .collect::<Vec<_>>();
+    assert_eq!(instances.len(), 3);
+    assert_eq!(
+        instances[2]["guards"],
+        serde_json::json!([null, {"node": var(&node(3)), "act": 1}])
+    );
+    for (ev, k) in instances.iter().zip([1, 2]) {
+        assert_eq!(ev["store"], "lemmas");
+        assert_eq!(
+            ev["guards"],
+            serde_json::json!([null, {"goal": var(&node(k))}])
+        );
+    }
+}
+
+/// Edge groups are visited by target first and then by linear source. The
+/// witness for each equation must follow this order even for shuffled input.
+#[test]
+fn merge_edges_records_the_solver_group_order() {
+    use crate::constraint::constraints::Edge;
+    use crate::constraint::solver::cert::{conc_pos, prem_pos, var, CertLog};
+    use crate::fact::{proto_fact, Multiplicity};
+    use crate::rule::{
+        ConcIdx, PremIdx, ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo,
+    };
+    use tamarin_term::lterm::{LSort, LVar};
+
+    let Some(ctx) = ctx() else { return };
+    let node = |k| LVar::new("i", LSort::Node, k);
+    let edge = |i, j| Edge {
+        src: (node(i), ConcIdx(0)),
+        tgt: (node(j), PremIdx(0)),
+    };
+    let mut sys = System::empty();
+    let fact = proto_fact(Multiplicity::Linear, "A", vec![]);
+    for i in [1, 2, 3, 4, 7, 8] {
+        let (prems, concs) = if i < 7 {
+            (vec![], vec![fact.clone()])
+        } else {
+            (vec![fact.clone()], vec![])
+        };
+        sys.add_node(
+            node(i),
+            Rule::new(
+                RuleInfo::Proto(ProtoRuleACInstInfo {
+                    name: ProtoRuleName::Stand(if i < 7 { "Produce" } else { "Consume" }),
+                    attributes: RuleAttributes::empty(),
+                    loop_breakers: Vec::new(),
+                }),
+                prems,
+                concs,
+                vec![],
+            ),
+        );
+    }
+    for (i, j) in [(3, 8), (4, 7), (2, 7), (1, 8), (1, 7)] {
+        sys.add_edge(edge(i, j));
+    }
+    let mut plain = Reduction::new(&ctx, sys.clone());
+    sys.set_cert_log(Some(CertLog::new(None)));
+    let mut recorded = Reduction::new(&ctx, sys);
+    for red in [&mut plain, &mut recorded] {
+        assert!(matches!(
+            enforce_edge_uniqueness_pass(red).unwrap(),
+            SystemOutcome::Linear
+        ));
+    }
+    assert_eq!(plain.sys, recorded.sys);
+    let log = recorded.sys.cert_log().unwrap();
+    let first: serde_json::Value =
+        serde_json::from_str(log.events().iter().next().unwrap()).unwrap();
+    let v = |i| var(&node(i));
+    let e = |i, j| serde_json::json!([conc_pos(&edge(i, j).src), prem_pos(&edge(i, j).tgt)]);
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "ev": "mergeEdges",
+            "eqs": [[v(1), v(2)], [v(1), v(4)], [v(1), v(3)], [v(7), v(8)]],
+            "edges": [
+                [e(1, 7), e(2, 7)], [e(1, 7), e(4, 7)], [e(1, 8), e(3, 8)], [e(1, 7), e(1, 8)]
+            ],
+        })
+    );
+}
+
+#[test]
+fn fresh_ordering_keeps_node_order_for_direct_and_transitive_uses() {
+    use crate::fact::{fresh_fact, ku_fact};
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::builtin::fst;
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::var_term;
+
+    let Some(ctx) = ctx() else { return };
+    let rule = |name, premises, actions| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(name),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            premises,
+            vec![],
+            actions,
+        )
+    };
+    let node = |n| LVar::new("i", LSort::Node, n);
+    let fresh = var_term(LVar::new("x", LSort::Fresh, 0));
+    let outer = var_term(LVar::new("y", LSort::Msg, 0));
+    let mut sys = System::empty();
+    sys.add_node(
+        node(0),
+        rule("Issue", vec![fresh_fact(fresh.clone())], vec![]),
+    );
+    sys.add_node(
+        node(1),
+        rule("Indirect", vec![ku_fact(outer.clone())], vec![]),
+    );
+    sys.add_node(
+        node(2),
+        rule("UnderDestructor", vec![ku_fact(fst(fresh.clone()))], vec![]),
+    );
+    sys.add_node(
+        node(3),
+        rule(
+            "Both",
+            vec![ku_fact(fresh.clone())],
+            vec![ku_fact(fresh.clone())],
+        ),
+    );
+    sys.add_node(
+        node(4),
+        rule("Action", vec![], vec![ku_fact(fresh.clone())]),
+    );
+
+    for (transitive, expected) in [(false, vec![3, 4]), (true, vec![1, 3, 4])] {
+        let mut red = Reduction::new(&ctx, sys.clone());
+        if transitive {
+            red.sys
+                .subterm_store_mut()
+                .add(fresh.clone(), outer.clone());
+        }
+        assert!(matches!(
+            enforce_fresh_ordering_pass(&mut red).unwrap(),
+            SystemOutcome::Linear
+        ));
+        let edges: Vec<_> = red
+            .sys
+            .less_atoms
+            .iter()
+            .map(|l| (l.smaller, l.larger))
+            .collect();
+        assert_eq!(
+            edges,
+            expected
+                .into_iter()
+                .map(|i| (node(0), node(i)))
+                .collect::<Vec<_>>()
+        );
+    }
 }

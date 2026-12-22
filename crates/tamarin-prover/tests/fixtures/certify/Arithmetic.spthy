@@ -1,0 +1,15 @@
+theory Arithmetic
+begin
+builtins: natural-numbers
+rule Record: [In(%a), In(%b), In(%c)] --[Sample(%a,%b,%c)]-> []
+rule R:
+  [ In(%i), In(%j), Fr(~x) ] --[ Tick(~x,%i,%j) ]-> []
+lemma transitive:
+  "All %a %b %c #t. Sample(%a,%b,%c) @t ==> (%a << %b & %b << %c ==> %a << %c)"
+lemma scaled:
+  "All %a %b %c #t. Sample(%a,%b,%c) @t ==> (%a %+ %a << %b %+ %b | %b << %a | %a = %b)"
+lemma tight [reuse]:
+  "All x %i %j #t. Tick(x,%i,%j) @t & %i << %j %+ %1 & %j << %i %+ %1 ==> %i = %j"
+lemma hidden:
+  "All x %i %j #t. Tick(x,%i,%j) @t ==> not (Ex #s. KU(x) @s)"
+end

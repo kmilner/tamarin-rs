@@ -164,35 +164,66 @@ fn has_non_normal_terms(
     ctx: &ProofContext,
     sys: &System,
 ) -> Result<bool, crate::prove::ProveError> {
+    Ok(first_non_normal(ctx, sys)?.is_some())
+}
+
+/// The first term of a node (in the order of the nodes, then premises,
+/// conclusions, actions and new variables) that is not in normal form,
+/// with the subterm that fails: the test of [`has_non_normal_terms`], and the
+/// certificate's witness of the contradiction.
+fn first_non_normal(
+    ctx: &ProofContext,
+    sys: &System,
+) -> Result<Option<Witness>, crate::prove::ProveError> {
     // Without reducible symbols every term is in normal form.
     let sig = ctx.maude.maude_sig();
     if sig.reducible_fun_syms.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let failed = |error| crate::prove::ProveError::maude("normal-form check", error);
     let irreducible = &sig.irreducible_fun_syms_fast;
     let mut memo = NfMemo::default();
 
-    for (_, rule) in sys.nodes.iter() {
-        for f in rule
-            .premises
-            .iter()
-            .chain(&rule.conclusions)
-            .chain(&rule.actions)
-        {
-            for t in f.terms().iter() {
-                if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
-                    return Ok(true);
+    for (node, rule) in sys.nodes.iter() {
+        let facts = [
+            (0u8, &rule.premises),
+            (1u8, &rule.conclusions),
+            (2u8, &rule.actions),
+        ];
+        for (which, list) in facts {
+            for (fact, f) in list.iter().enumerate() {
+                let terms = f.terms();
+                for (arg, t) in terms.iter().enumerate() {
+                    if let Some(subterm) =
+                        first_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)?
+                    {
+                        let place = match which {
+                            0 => TermPlace::Prem { fact, arg },
+                            1 => TermPlace::Conc { fact, arg },
+                            _ => TermPlace::Act { fact, arg },
+                        };
+                        return Ok(Some(Witness::NonNormal {
+                            node: *node,
+                            place,
+                            subterm,
+                        }));
+                    }
                 }
             }
         }
-        for t in &rule.new_vars {
-            if any_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)? {
-                return Ok(true);
+        for (idx, t) in rule.new_vars.iter().enumerate() {
+            if let Some(subterm) =
+                first_non_nf(&ctx.maude, &sig, irreducible, &mut memo, t).map_err(failed)?
+            {
+                return Ok(Some(Witness::NonNormal {
+                    node: *node,
+                    place: TermPlace::NewVar(idx),
+                    subterm,
+                }));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Candidate-subterm → NF verdict, for ONE [`has_non_normal_terms`] call.
@@ -229,6 +260,36 @@ fn nf_memoized(
     Ok(is_nf)
 }
 
+/// Certificate export: a redex inside a term that is not in normal form.
+/// From `t` it descends into the first argument that is not in normal form
+/// while there is one (`nf'` of Tamarin's `Term.Rewriting.Norm`), so the
+/// term it stops at has every argument (of an AC symbol: every flattened
+/// argument) in normal form.
+pub(crate) fn non_normal_redex(
+    ctx: &ProofContext,
+    t: &tamarin_term::lterm::LNTerm,
+) -> Result<tamarin_term::lterm::LNTerm, crate::prove::ProveError> {
+    use tamarin_term::term::Term;
+    let failed = |error| crate::prove::ProveError::maude("normal-form check", error);
+    let sig = ctx.maude.maude_sig();
+    let mut memo = NfMemo::default();
+    let mut cur = t.clone();
+    while let Term::App(_, args) = &cur {
+        let mut next = None;
+        for a in args.iter() {
+            if !nf_memoized(&sig, &ctx.maude, &mut memo, a).map_err(failed)? {
+                next = Some(a.clone());
+                break;
+            }
+        }
+        match next {
+            Some(a) => cur = a,
+            None => break,
+        }
+    }
+    Ok(cur)
+}
+
 /// Short-circuiting structural walk: the moment a candidate subterm — a
 /// variable or a reducible-headed `App` (the `_` arm of
 /// `maybe_not_nf_subterms`) — fails the NF check, the system has a
@@ -240,6 +301,7 @@ fn nf_memoized(
 /// through `nf_via_haskell_maude` — HS's `nf'` runs in the
 /// `WithMaude` reader, and the handle is what lets `struleApplicable`
 /// AC-match the user-`[AC]` cancellation equations (`xorr(x, x) = zeroo`).
+#[cfg(test)]
 fn any_non_nf(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     msig: &tamarin_term::maude_sig::MaudeSig,
@@ -247,23 +309,7 @@ fn any_non_nf(
     memo: &mut NfMemo,
     t: &tamarin_term::lterm::LNTerm,
 ) -> Result<bool, tamarin_term::maude_proc::MaudeError> {
-    use tamarin_term::term::Term;
-    use tamarin_term::vterm::Lit;
-    match t {
-        Term::Lit(Lit::Con(_)) => Ok(false),
-        // Bare variables are always in normal form (`go_nf` returns true
-        // for every `Lit`), so skip the NF-check call.
-        Term::Lit(Lit::Var(_)) => Ok(false),
-        Term::App(sym, args) if irreducible.contains(sym) => {
-            for a in args.iter() {
-                if any_non_nf(maude, msig, irreducible, memo, a)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        _ => Ok(!nf_memoized(msig, maude, memo, t)?),
-    }
+    Ok(first_non_nf(maude, msig, irreducible, memo, t)?.is_some())
 }
 
 /// `maybeNotNfSubterms` — collect subterms that might not be in
@@ -350,6 +396,18 @@ fn has_impossible_chain<'a>(
     sys: &'a System,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
 ) -> bool {
+    impossible_chain(ctx, sys, node_rules).is_some()
+}
+
+/// The chain that [`has_impossible_chain`] finds.
+fn impossible_chain<'a>(
+    ctx: &ProofContext,
+    sys: &'a System,
+    node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
+) -> Option<(
+    crate::constraint::constraints::NodeConc,
+    crate::constraint::constraints::NodePrem,
+)> {
     for (c, p) in sys.unsolved_chains() {
         // The first unsolved chain goal forces the shared map.
         let node_rule_map = node_rules.get_or_init(|| sys.node_rule_map());
@@ -380,10 +438,10 @@ fn has_impossible_chain<'a>(
             }
         };
         if fires {
-            return true;
+            return Some((c, p));
         }
     }
-    false
+    None
 }
 
 /// Determines the root symbol of a term if it can be statically
@@ -556,13 +614,13 @@ fn possible_root_syms(t: &tamarin_term::lterm::LNTerm) -> Option<Vec<RootSym>> {
 /// Current limitation: `sys.side` is not Haskell's `sDiffSystem` flag.
 /// Trace systems have no side and run this check; implementing diff mode
 /// requires a separate system-mode flag.
-fn has_forbidden_kd(sys: &System) -> bool {
+fn forbidden_kd(sys: &System) -> Option<(NodeId, usize, &tamarin_term::lterm::LNTerm)> {
     use crate::fact::FactTag;
     if sys.side.is_some() {
-        return false;
+        return None;
     }
-    for (_, rule) in sys.nodes.iter() {
-        for fa in &rule.conclusions {
+    for (id, rule) in sys.nodes.iter() {
+        for (ci, fa) in rule.conclusions.iter().enumerate() {
             if !matches!(fa.tag, FactTag::Kd) {
                 continue;
             }
@@ -570,11 +628,15 @@ fn has_forbidden_kd(sys: &System) -> bool {
                 continue;
             };
             if never_contains_fresh_priv(t) {
-                return true;
+                return Some((*id, ci, t));
             }
         }
     }
-    false
+    None
+}
+
+fn has_forbidden_kd(sys: &System) -> bool {
+    forbidden_kd(sys).is_some()
 }
 
 /// True iff no instance of `t` can ever contain fresh names or
@@ -607,10 +669,10 @@ fn never_contains_fresh_priv(t: &tamarin_term::lterm::LNTerm) -> bool {
 /// same AC symbol applied to only msg-vars).  Union-find over the
 /// `LessAtom … Adversary` edges between AC-constructor nodes whose
 /// conclusion feeds the other's premise, run to a fixpoint.
-fn has_forbidden_constr_chain<'a>(
+fn forbidden_constr_chain<'a>(
     sys: &'a System,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
-) -> bool {
+) -> Option<BTreeSet<NodeId>> {
     use crate::constraint::constraints::Reason;
     use crate::rule::is_ac_constr_rule;
 
@@ -623,13 +685,20 @@ fn has_forbidden_constr_chain<'a>(
         .iter()
         .all(|la| la.reason != Reason::Adversary)
     {
-        return false;
+        return None;
     }
     if !sys.nodes.iter().any(|n| is_ac_constr_rule(&n.1).is_some()) {
-        return false;
+        return None;
     }
 
     ac_constr_chain_fixpoint(&extract_ac_constr_pairs(sys, node_rules))
+}
+
+fn has_forbidden_constr_chain<'a>(
+    sys: &'a System,
+    node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
+) -> bool {
+    forbidden_constr_chain(sys, node_rules).is_some()
 }
 
 /// One `extractNodesAndRules` hit: the two linked node ids, each node's
@@ -691,7 +760,7 @@ fn extract_ac_constr_pairs<'a>(
 /// `fixpoint (\x -> foldr updateMap x extractedNodesAndRules) (False, initialMap)`.
 ///
 /// True as soon as one component has accumulated two trivial instances.
-fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
+fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> Option<BTreeSet<NodeId>> {
     use tamarin_term::function_symbols::FunSym;
 
     // A node's union-find entry: its component root, the trivial instances
@@ -718,7 +787,7 @@ fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
     }
 
     // `finalMap = fixpoint (\x -> foldr updateMap x extracted) (False, initialMap)`.
-    let mut found = false;
+    let mut found: Option<BTreeSet<NodeId>> = None;
     loop {
         // Pre-pass value of every entry this pass writes (`None` = key absent).
         // Entries no insert touched cannot differ, so testing just these against
@@ -728,7 +797,7 @@ fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
         let mut before: BTreeMap<NodeId, Option<NodeInfo>> = BTreeMap::new();
         // `foldr` walks the list right-to-left.
         for (a, _, b, _, n) in extracted.iter().rev() {
-            if found {
+            if found.is_some() {
                 break;
             }
             let (Some((_, t1, _)), Some((c, t2, n2))) = (map.get(a).cloned(), map.get(b).cloned())
@@ -745,7 +814,7 @@ fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
             nodes.extend(t1.iter().copied());
             nodes.extend(t2.iter().copied());
             if nodes.len() >= 2 {
-                found = true;
+                found = Some(nodes.clone());
             }
             // HS `M.insert c … $ M.insert b … $ M.insert a … m` applies
             // right-to-left, so when `b == c` (the root itself) the
@@ -757,7 +826,7 @@ fn ac_constr_chain_fixpoint(extracted: &[AcConstrPair]) -> bool {
         }
         // Once `found` is set the loop above breaks on its first statement, so
         // no later pass can touch the map or the verdict.
-        if found || before.iter().all(|(k, v)| map.get(k) == v.as_ref()) {
+        if found.is_some() || before.iter().all(|(k, v)| map.get(k) == v.as_ref()) {
             return found;
         }
     }
@@ -771,6 +840,21 @@ fn has_forbidden_chain<'a>(
     ab_adj: &crate::constraint::system::PrebuiltAdj,
     node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
 ) -> bool {
+    forbidden_chain(sys, ab_adj, node_rules).is_some()
+}
+
+/// The chain that [`has_forbidden_chain`] finds, its start term and the
+/// node of the `KU` action of that term before it.
+fn forbidden_chain<'a>(
+    sys: &'a System,
+    ab_adj: &crate::constraint::system::PrebuiltAdj,
+    node_rules: &std::cell::OnceCell<NodeRuleMap<'a>>,
+) -> Option<(
+    crate::constraint::constraints::NodeConc,
+    crate::constraint::constraints::NodePrem,
+    &'a tamarin_term::lterm::LNTerm,
+    NodeId,
+)> {
     use tamarin_term::lterm::is_msg_var;
 
     // The `alwaysBefore` adjacency (`ab_adj`) is built once by the caller
@@ -795,14 +879,14 @@ fn has_forbidden_chain<'a>(
         // (3) Some KU(t_start) action precedes the chain start (HS
         // `allKUActions`, whose order `any` does not see). Only a KU of
         // exactly `t_start` counts.
-        if sys
+        if let Some((id, _, _)) = sys
             .ku_actions()
-            .any(|(id, _, t)| t == t_start && sys.always_before_with(ab_adj, &id, &c.0))
+            .find(|(id, _, t)| *t == t_start && sys.always_before_with(ab_adj, id, &c.0))
         {
-            return true;
+            return Some((c, p, t_start, id));
         }
     }
-    false
+    None
 }
 
 /// HS-faithful port of `hasForbiddenExp`
@@ -824,6 +908,11 @@ fn has_forbidden_chain<'a>(
 ///       - `g` is simple
 ///       - all `MsgVar` args of `g` are KU-known earlier than `i`
 fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltAdj) -> bool {
+    forbidden_exp(sys, ab_adj).is_some()
+}
+
+/// The node that [`has_forbidden_exp`] finds.
+fn forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltAdj) -> Option<NodeId> {
     use crate::constraint::solver::goals::is_simple_term;
     use crate::rule::{IntrRuleACInfo, RuleInfo};
     use tamarin_term::function_symbols::FunSym;
@@ -938,10 +1027,10 @@ fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltA
         };
 
         if forbidden {
-            return true;
+            return Some(*i);
         }
     }
-    false
+    None
 }
 
 /// `hasForbiddenBP` — port of Haskell's
@@ -959,24 +1048,30 @@ fn has_forbidden_exp(sys: &System, ab_adj: &crate::constraint::system::PrebuiltA
 ///
 /// First found case suffices to flag the system contradictory.
 fn has_forbidden_bp(sys: &System) -> bool {
-    if sys.nodes.iter().any(|(_, ru)| is_forbidden_d_pmult(ru)) {
-        return true;
+    forbidden_bp(sys).is_some()
+}
+
+/// The node that [`has_forbidden_bp`] finds, by the first of its three
+/// tests that finds one.
+fn forbidden_bp(sys: &System) -> Option<NodeId> {
+    if let Some((i, _)) = sys.nodes.iter().find(|(_, ru)| is_forbidden_d_pmult(ru)) {
+        return Some(*i);
     }
-    if sys
+    if let Some((i, _)) = sys
         .nodes
         .iter()
-        .any(|(i, ru)| is_forbidden_d_emap(sys, i, ru))
+        .find(|(i, ru)| is_forbidden_d_emap(sys, i, ru))
     {
-        return true;
+        return Some(*i);
     }
-    if sys
+    if let Some((i, _)) = sys
         .nodes
         .iter()
-        .any(|(i, ru)| is_forbidden_d_emap_order(sys, i, ru))
+        .find(|(i, ru)| is_forbidden_d_emap_order(sys, i, ru))
     {
-        return true;
+        return Some(*i);
     }
-    false
+    None
 }
 
 /// `isForbiddenDPMult` — Contradictions.hs.
@@ -1405,6 +1500,28 @@ fn non_injective_fact_instances<'a>(
     Ok(())
 }
 
+/// Certificate export: whether [`non_injective_fact_instances`] finds the
+/// triple `(_, j, k)` by its second test (`j` not before `k`, `k` the last
+/// node and the rules of `j` and `k` not unifiable) rather than by the
+/// order `j < k`.
+pub(crate) fn non_injective_by_last(
+    ctxt: &ProofContext,
+    sys: &System,
+    j: &NodeId,
+    k: &NodeId,
+) -> Result<bool, crate::prove::ProveError> {
+    if sys.last_atom != Some(*k) {
+        return Ok(false);
+    }
+    let adj = sys.build_always_before_adj();
+    if crate::constraint::solver::goals::reachable_set_adj(adj.map(), j, false).contains(k) {
+        return Ok(false);
+    }
+    let rules = sys.node_rule_map();
+    crate::constraint::solver::simplify::non_unifiable_nodes(&ctxt.maude, &rules, j, k)
+        .map_err(|error| crate::prove::ProveError::maude("last-node unification", error))
+}
+
 /// Upstream aec550a2: identify interference independently of the final-node
 /// contradiction test so simplification can merge compatible final events.
 pub(crate) fn injective_interference_candidates(
@@ -1742,6 +1859,252 @@ impl SubstNfChecker {
             }
         }
         Ok(false)
+    }
+}
+
+/// Certificate export: the evidence of a contradiction of a kind on a
+/// system (see [`witness`]).  Most kinds are read off the same test that
+/// detects the contradiction; a cycle and the path of `NodeAfterLast` are
+/// searched for in the order relation once the contradiction is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Witness {
+    /// A cycle of `rawLessRel`: its steps `(from, to)`, the last ending
+    /// where the first starts.
+    Cycle(Vec<(NodeId, NodeId)>),
+    /// A term of a node that is not in normal form: the node, the place of
+    /// the term (a fact's term, or a variable the rule introduces) and its
+    /// subterm that the normal-form test rejects.
+    NonNormal {
+        node: NodeId,
+        place: TermPlace,
+        subterm: tamarin_term::lterm::LNTerm,
+    },
+    /// A `KD` conclusion the adversary could have built itself.
+    ForbiddenKd {
+        node: NodeId,
+        conc: usize,
+        term: tamarin_term::lterm::LNTerm,
+    },
+    /// An unsolved chain that cannot end in its premise.
+    ImpossibleChain {
+        c: crate::constraint::constraints::NodeConc,
+        p: crate::constraint::constraints::NodePrem,
+    },
+    /// An unsolved chain from a message variable that is a `KU` action
+    /// (of node `ku`) before the chain starts.
+    ForbiddenChain {
+        c: crate::constraint::constraints::NodeConc,
+        p: crate::constraint::constraints::NodePrem,
+        start: tamarin_term::lterm::LNTerm,
+        ku: NodeId,
+    },
+    /// A forbidden rule instance (Exp-down, a bilinear-pairing rule).
+    Node(NodeId),
+    /// The trivial instances in one component of linked instances of an AC
+    /// construction rule.
+    Nodes(Vec<NodeId>),
+    /// An empty disjunction of the equation store.
+    EmptyDisj(i64),
+    /// A node of the trace after the `last` node, with a path of
+    /// `rawLessRel` from the last node to it.
+    AfterLast {
+        last: NodeId,
+        after: NodeId,
+        path: Vec<(NodeId, NodeId)>,
+    },
+}
+
+/// The place of a term in a rule instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermPlace {
+    /// Term `arg` of premise, conclusion or action `fact`.
+    Prem {
+        fact: usize,
+        arg: usize,
+    },
+    Conc {
+        fact: usize,
+        arg: usize,
+    },
+    Act {
+        fact: usize,
+        arg: usize,
+    },
+    /// The `idx`th of the rule's new variables (`new_vars`).
+    NewVar(usize),
+}
+
+/// Certificate export: the witness of `kind` in `sys`, found by the test
+/// that [`contradictions`] runs for it; `None` for a kind that has no
+/// witness of its own (`SubtermCyclic`: the subterm store records only that
+/// it is false; `FormulasFalse`, whose formula the certificate log records
+/// where it enters the store) or whose data is the contradiction's own
+/// (`NonInjectiveFactInstance`, `SuperfluousLearn`).
+pub fn witness(
+    ctx: &ProofContext,
+    sys: &System,
+    kind: &Contradiction,
+) -> Result<Option<Witness>, crate::prove::ProveError> {
+    let node_rules: std::cell::OnceCell<NodeRuleMap<'_>> = std::cell::OnceCell::new();
+    Ok(match kind {
+        Contradiction::Cyclic => {
+            let adj = sys.build_always_before_adj();
+            find_cycle(adj.map()).map(Witness::Cycle)
+        }
+        Contradiction::NonNormalTerms => first_non_normal(ctx, sys)?,
+        Contradiction::ForbiddenKD => {
+            forbidden_kd(sys).map(|(node, conc, t)| Witness::ForbiddenKd {
+                node,
+                conc,
+                term: t.clone(),
+            })
+        }
+        Contradiction::ImpossibleChain => {
+            impossible_chain(ctx, sys, &node_rules).map(|(c, p)| Witness::ImpossibleChain { c, p })
+        }
+        Contradiction::ForbiddenChain => {
+            let adj = sys.build_always_before_adj();
+            forbidden_chain(sys, &adj, &node_rules).map(|(c, p, start, ku)| {
+                Witness::ForbiddenChain {
+                    c,
+                    p,
+                    start: start.clone(),
+                    ku,
+                }
+            })
+        }
+        Contradiction::ForbiddenExp => {
+            let adj = sys.build_always_before_adj();
+            forbidden_exp(sys, &adj).map(Witness::Node)
+        }
+        Contradiction::ForbiddenBP => forbidden_bp(sys).map(Witness::Node),
+        Contradiction::ForbiddenACConstrChain => forbidden_constr_chain(sys, &node_rules)
+            .map(|n| Witness::Nodes(n.into_iter().collect())),
+        Contradiction::IncompatibleEqs => sys
+            .eq_store()
+            .conj
+            .iter()
+            .find(|d| d.substs.is_empty())
+            .map(|d| Witness::EmptyDisj(d.split_id.0)),
+        Contradiction::NodeAfterLast(last, after) => {
+            let adj = sys.build_always_before_adj();
+            find_path(adj.map(), last, after).map(|path| Witness::AfterLast {
+                last: *last,
+                after: *after,
+                path,
+            })
+        }
+        Contradiction::SubtermCyclic
+        | Contradiction::FormulasFalse
+        | Contradiction::NonInjectiveFactInstance(..)
+        | Contradiction::SuperfluousLearn(..) => None,
+    })
+}
+
+/// A cycle of the relation `adj`, as its steps, found by a depth-first
+/// search from the nodes in order (deterministic for a given relation).
+fn find_cycle(adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>) -> Option<Vec<(NodeId, NodeId)>> {
+    let mut starts: Vec<&NodeId> = adj.keys().collect();
+    starts.sort();
+    // 0 unvisited, 1 on the stack, 2 done
+    let mut state: BTreeMap<NodeId, u8> = BTreeMap::new();
+    for start in starts {
+        if state.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        // the path from `start`, each node with the index of its next successor
+        let mut stack: Vec<(NodeId, usize)> = vec![(*start, 0)];
+        state.insert(*start, 1);
+        while let Some((n, k)) = stack.last().copied() {
+            let next = adj.get(&n).and_then(|s| s.get(k)).copied();
+            match next {
+                None => {
+                    state.insert(n, 2);
+                    stack.pop();
+                }
+                Some(m) => {
+                    stack.last_mut().expect("a node").1 += 1;
+                    match state.get(&m).copied().unwrap_or(0) {
+                        0 => {
+                            state.insert(m, 1);
+                            stack.push((m, 0));
+                        }
+                        1 => {
+                            let from = stack
+                                .iter()
+                                .position(|(x, _)| *x == m)
+                                .expect("on the stack");
+                            let nodes: Vec<NodeId> =
+                                stack[from..].iter().map(|(x, _)| *x).collect();
+                            let mut steps: Vec<(NodeId, NodeId)> =
+                                nodes.windows(2).map(|w| (w[0], w[1])).collect();
+                            steps.push((n, m));
+                            return Some(steps);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A shortest path of the relation `adj` from `from` to another node `to`,
+/// as its steps.
+pub(crate) fn find_path(
+    adj: &tamarin_utils::FastMap<NodeId, Vec<NodeId>>,
+    from: &NodeId,
+    to: &NodeId,
+) -> Option<Vec<(NodeId, NodeId)>> {
+    let mut parent: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    let mut frontier = std::collections::VecDeque::from([*from]);
+    while let Some(n) = frontier.pop_front() {
+        for m in adj.get(&n).into_iter().flatten() {
+            if parent.contains_key(m) || m == from {
+                continue;
+            }
+            parent.insert(*m, n);
+            if m == to {
+                let mut steps = vec![(n, *m)];
+                let mut cur = n;
+                while cur != *from {
+                    let p = parent[&cur];
+                    steps.push((p, cur));
+                    cur = p;
+                }
+                steps.reverse();
+                return Some(steps);
+            }
+            frontier.push_back(*m);
+        }
+    }
+    None
+}
+
+/// The first subterm of `t` that is not in normal form, if any: below
+/// irreducible symbols the arguments are searched, any other term is asked.
+fn first_non_nf(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    msig: &tamarin_term::maude_sig::MaudeSig,
+    irreducible: &tamarin_utils::FastSet<tamarin_term::function_symbols::FunSym>,
+    memo: &mut NfMemo,
+    t: &tamarin_term::lterm::LNTerm,
+) -> Result<Option<tamarin_term::lterm::LNTerm>, tamarin_term::maude_proc::MaudeError> {
+    use tamarin_term::term::Term;
+    match t {
+        // Constants and bare variables are always in normal form (`go_nf`
+        // returns true for every `Lit`).
+        Term::Lit(_) => Ok(None),
+        Term::App(sym, args) if irreducible.contains(sym) => {
+            for a in args.iter() {
+                if let Some(found) = first_non_nf(maude, msig, irreducible, memo, a)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok((!nf_memoized(msig, maude, memo, t)?).then(|| t.clone())),
     }
 }
 

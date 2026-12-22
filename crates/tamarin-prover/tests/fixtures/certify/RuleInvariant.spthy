@@ -1,0 +1,18 @@
+theory RuleInvariant
+begin
+builtins: natural-numbers, hashing
+rule Open:
+  [ Fr(~x) ] --[ Started(~x), Entry(~x, %1), Mark(h(~x)), Seen(h(~x)) ]-> [ !Box(~x, h(~x), %1) ]
+rule Read:
+  [ !Box(x, y, %n) ] --[ Read(y), Entry(x, %n %+ %1), Key(x), Seen(h(x)) ]-> []
+lemma digest:
+  "All y #t. Read(y) @ t ==> (Ex z. y = h(z))"
+lemma origin:
+  "All x n #t. Entry(x,n) @ t & Key(x) @ t ==> (Ex #i. Started(x) @ i & Entry(x,%1) @ i)"
+lemma unique:
+  "All x #i #j. Entry(x,%1) @ i & Entry(x,%1) @ j ==> #i = #j"
+lemma history:
+  "All x n y #t. Entry(x,n) @ t & Seen(y) @ t ==>
+      ((Ex #s. Mark(y) @ s & (#s < #t | #s = #t))
+       | (Ex #u. Started(x) @ u & #u < #t))"
+end

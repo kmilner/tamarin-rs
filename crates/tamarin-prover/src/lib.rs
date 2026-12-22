@@ -5,6 +5,7 @@
 //! Everything testable lives here so the CLI surface can be exercised
 //! from integration tests without spawning a subprocess.
 
+mod certify;
 pub mod cli;
 mod probe;
 pub mod run;

@@ -85,6 +85,10 @@ pub(crate) struct ClassifiedRules {
     pub(crate) destruct: Vec<RuleWithConstrs>,
     /// `crConstruct`: constructor rules and `Coerce`.
     pub(crate) construct: Vec<RuleWithConstrs>,
+    /// Certificate export: the rules of `protocol`, `construct` and
+    /// `destruct` without the annotations of their facts
+    /// ([`without_annotations`](Self::without_annotations)).
+    plain: std::sync::OnceLock<[Vec<crate::rule::RuleACInst>; 3]>,
 }
 
 impl ClassifiedRules {
@@ -113,7 +117,21 @@ impl ClassifiedRules {
             protocol,
             destruct: intr(is_destr_rule),
             construct: intr(is_constr_rule),
+            plain: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The rules of `protocol`, `construct` and `destruct` (in this order)
+    /// with the annotations of their facts removed, made once.
+    pub(crate) fn without_annotations(&self) -> &[Vec<crate::rule::RuleACInst>; 3] {
+        self.plain.get_or_init(|| {
+            [&self.protocol, &self.construct, &self.destruct].map(|rules| {
+                rules
+                    .iter()
+                    .map(|(r, _)| crate::constraint::solver::cert::without_annotations(r))
+                    .collect()
+            })
+        })
     }
 
     /// HS `nonSilentRules = filter (not . null . get rActs) . joinAllRules`.
@@ -197,6 +215,8 @@ pub struct ProofContext {
     pub maude_pool: Option<std::sync::Arc<MaudePool>>,
     /// Which expanded proof nodes retain their constraint systems.
     pub(crate) sys_retention: crate::constraint::solver::search::SysRetention,
+    /// Certificate export: set when the session exports proof certificates.
+    pub(crate) cert: Option<std::sync::Arc<crate::constraint::solver::cert::CertSession>>,
     /// Emit Haskell-compatible source-saturation progress messages.
     pub(crate) show_saturation_steps: bool,
     /// Whether the solver should attempt induction at the start of a
@@ -358,6 +378,11 @@ pub enum SourceCaseError {
 }
 
 impl ProofContext {
+    /// The embedded proof format can omit data that Lean reconstructs.
+    pub(in crate::constraint::solver) fn lean_certificate(&self) -> bool {
+        self.cert.is_some()
+    }
+
     /// Materialise this context's sources and return independent working
     /// copies. Source forcing belongs here so a caller cannot accidentally
     /// pair a lazy source cell with a different context.
@@ -512,23 +537,30 @@ impl ProofContext {
     pub(crate) fn build_source_sets(
         mut self,
     ) -> Result<(SharedSources, SharedSources), ProveError> {
-        let raw = self.build_raw_sources()?;
+        let raw = self.build_raw_sources(None)?;
         let refined =
             super::sources::refine_with_source_asms(raw.to_vec(), &self.typing_assumptions, &self)?;
         Ok((raw, Arc::new(refined)))
     }
 
     /// Saturate the raw sources (HS `precomputeSources`).
-    pub(crate) fn build_raw_sources(&mut self) -> Result<SharedSources, ProveError> {
+    pub(crate) fn build_raw_sources(
+        &mut self,
+        replay: Option<&Arc<ProofContext>>,
+    ) -> Result<SharedSources, ProveError> {
         self.sources = ContextSources::Materialized;
         self.full_sources = Arc::new(
             self.full_sources
                 .iter()
-                .map(|s| Source::lazy(s.goal.clone()))
+                .map(|s| Source::lazy(s.goal.clone()).with_replay(replay))
                 .collect(),
         );
         for src in self.full_sources.iter() {
-            src.set_cases(super::sources::initial_source_cases(&src.goal, self)?);
+            let (cases, cert) = super::sources::initial_source_cases(&src.goal, self)?;
+            src.set_cases(cases);
+            if let Some(cert) = cert {
+                src.set_cert(cert);
+            }
         }
         let saturated = super::sources::saturate_sources_with_simp(
             self.full_sources.to_vec(),
@@ -904,6 +936,7 @@ impl ProofContext {
             maude,
             maude_pool,
             sys_retention,
+            cert: None,
             show_saturation_steps,
             use_induction: UseInduction::AvoidInduction,
             is_exists_trace: false,
