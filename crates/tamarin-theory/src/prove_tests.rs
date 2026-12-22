@@ -491,6 +491,209 @@ fn source_cache_disabled() -> bool {
     tamarin_utils::env_gate!("TAM_RS_NO_SOURCE_CACHE")
 }
 
+#[test]
+fn lean_search_and_replay_share_sources_but_only_replay_needs_evidence() {
+    use tamarin_utils::cancellation::{CancellationGuard, CancellationToken};
+
+    if source_cache_disabled() {
+        return;
+    }
+    let theory = "theory Chain begin
+rule Start: [Fr(~x)] --> [F(~x)]
+rule Next: [F(x)] --> [G(x)]
+rule Last: [G(x)] --[A(x)]-> [Out(x)]
+lemma typing [sources]: \"All x #i. A(x) @ #i ==> A(x) @ #i\"
+lemma goal: \"All x #i. A(x) @ #i ==> A(x) @ #i\"
+end";
+    let Some(mut search) = session_from(theory) else {
+        return;
+    };
+    let replay = search.for_lean_replay();
+    assert!(search.cert_session().is_none());
+    for lemma in ["typing", "goal"] {
+        let plain = search.context_for_lemma(lemma).unwrap();
+        let recording = replay.context_for_lemma(lemma).unwrap();
+        let sources = plain.ensure_saturated().unwrap();
+        assert!(Arc::ptr_eq(
+            &sources,
+            &recording.ensure_saturated().unwrap()
+        ));
+        assert!(!sources.is_empty());
+        // A cancelled request must leave both the plain cases and the
+        // still-unrecorded derivations usable by the next request.
+        {
+            let token = CancellationToken::default();
+            token.cancel();
+            let _guard = CancellationGuard::new(Some(token));
+            assert!(matches!(
+                sources[0].for_context(&recording),
+                Err(ProveError::Cancelled)
+            ));
+        }
+        for src in sources.iter() {
+            assert!(std::ptr::eq(src, src.for_context(&plain).unwrap()));
+            let recorded = src.for_context(&recording).unwrap();
+            assert!(recorded.cert().is_some());
+            assert!(std::ptr::eq(recorded, src.for_context(&recording).unwrap()));
+            assert_eq!(src.cases_or_empty(), recorded.cases_or_empty());
+            assert!(src.cert().is_none());
+        }
+    }
+}
+
+#[test]
+fn batch_defers_recording_after_a_universal_trace() {
+    use crate::constraint::solver::search::{proof_status, ProofAnnotation, ProofDeadlineGuard};
+
+    let Some(mut session) = session_from(
+        r#"theory Batch begin
+rule Emit: [Fr(~x)] --[A(~x)]-> []
+lemma first: "not (Ex x #i. A(x) @ #i)"
+lemma possible: exists-trace "Ex x #i. A(x) @ #i"
+lemma next: "not (Ex x #i. A(x) @ #i)"
+lemma closed: "All x #i. A(x) @ #i ==> not (x = 'public')"
+lemma again: "All x #i. A(x) @ #i ==> not (x = 'public')"
+end"#,
+    ) else {
+        return;
+    };
+    if session.source_cache_disabled {
+        return;
+    }
+    let replay = session.for_lean_replay();
+    // A single worker fixes the completion order for the recording hint.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let run = || {
+        pool.install(|| {
+            let _unlimited = ProofDeadlineGuard::unbounded();
+            session
+                .map_lemma_proofs(|_| Some(usize::MAX), |_, proof| proof)
+                .unwrap()
+        })
+    };
+    let proofs = run();
+    let recorded = |p: &ProofNode| matches!(p.annotation, ProofAnnotation::Recorded(_));
+    assert_eq!(
+        proofs.iter().map(recorded).collect::<Vec<_>>(),
+        [true, false, false, false, true]
+    );
+    assert_eq!(proof_status(&proofs[0]), ProofStatus::TraceFound);
+    assert_eq!(proof_status(&proofs[2]), ProofStatus::TraceFound);
+    for (name, proof) in ["closed", "again"].into_iter().zip(&proofs[3..]) {
+        assert_eq!(proof_status(proof), ProofStatus::Complete);
+        export_certificate_tree_in_session(&replay, name, proof).unwrap();
+    }
+}
+
+#[test]
+fn recorded_search_matches_method_replay() {
+    use crate::constraint::solver::cert::certificate;
+    use crate::constraint::solver::search::{proof_status, ProofAnnotation, ProofDeadlineGuard};
+
+    fn recorded(node: &ProofNode) -> bool {
+        matches!(node.annotation, ProofAnnotation::Recorded(_))
+            && node.children.values().all(recorded)
+    }
+
+    let Some(mut search) = session_from(
+        r#"theory Proof begin
+rule Left: [Fr(~x)] --> [F(~x)]
+rule Right: [Fr(~x)] --> [F(~x)]
+rule Use: [F(x)] --[A(x)]-> []
+lemma goal: "All x #i. A(x) @ #i ==> not (x = 'public')"
+lemma saved: "All x #i. A(x) @ #i ==> not (x = 'public')" simplify by sorry
+lemma trace: exists-trace "Ex x #i. A(x) @ #i"
+lemma stale: "All x #i. A(x) @ #i ==> not (x = 'public')" simplify SOLVED
+end"#,
+    ) else {
+        return;
+    };
+    if search.source_cache_disabled {
+        return;
+    }
+    let _unlimited = ProofDeadlineGuard::unbounded();
+    let plain = search.clone();
+    let replay = search.for_lean_replay();
+    let export = |session: &ProverSession, lemma: &str, proof: &ProofNode| {
+        certificate(
+            "Proof",
+            lemma,
+            export_certificate_tree_in_session(session, lemma, proof),
+            session.cert_session().unwrap(),
+        )
+        .unwrap()
+    };
+    for lemma in ["goal", "saved"] {
+        let original = prove_lemma_in_session(&plain, lemma, usize::MAX).unwrap();
+        let direct = prove_lemma_in_session(&search, lemma, usize::MAX).unwrap();
+        assert_eq!(proof_status(&direct), ProofStatus::Complete);
+        assert!(recorded(&direct));
+        assert!(!recorded(&original));
+        assert_eq!(
+            crate::pretty_theory::pretty_proof_body(&direct),
+            crate::pretty_theory::pretty_proof_body(&original)
+        );
+        let expected = export(&replay, lemma, &original);
+        assert_eq!(export(&replay, lemma, &direct), expected);
+        // An independent session must use its own source table.
+        let independent = plain.clone().for_lean_replay();
+        assert_eq!(
+            export(&independent, lemma, &direct),
+            export(&independent, lemma, &original)
+        );
+    }
+    let trace = prove_lemma_in_session(&search, "trace", usize::MAX).unwrap();
+    assert_eq!(proof_status(&trace), ProofStatus::TraceFound);
+    assert!(!recorded(&trace));
+    // A stale stored witness defers recording but cannot select a verdict.
+    let stale = prove_lemma_in_session(&search, "stale", usize::MAX).unwrap();
+    assert_eq!(proof_status(&stale), ProofStatus::Complete);
+    assert!(!recorded(&stale));
+    export(&replay, "stale", &stale);
+    let _bounded = ProofDeadlineGuard::set_ms(30_000);
+    let timed = prove_lemma_in_session(&search, "goal", usize::MAX).unwrap();
+    assert!(!recorded(&timed));
+    assert_eq!(proof_status(&timed), ProofStatus::Complete);
+}
+
+#[test]
+fn independent_replay_sources_are_lazy_and_shared_only_by_replays() {
+    let Some(search) = session_from(RAW_AND_REFINED_LEMMAS) else {
+        return;
+    };
+    let replay = search.clone().for_lean_replay();
+    assert!(search.cert_session().is_none());
+    assert!(replay.cert_session().is_some());
+    for lemma in ["typing", "goal"] {
+        let used = search
+            .context_for_lemma(lemma)
+            .unwrap()
+            .ensure_saturated()
+            .unwrap();
+        assert!(used.iter().all(|s| s.cert().is_none()));
+    }
+    assert!(replay.source_cache.is_empty());
+    for lemma in ["typing", "goal"] {
+        let load = || {
+            replay
+                .context_for_lemma(lemma)
+                .unwrap()
+                .ensure_saturated()
+                .unwrap()
+        };
+        let recorded = load();
+        let ctx = replay.context_for_lemma(lemma).unwrap();
+        // The shared cache holds plain cases until a replay needs their evidence.
+        assert!(recorded
+            .iter()
+            .any(|s| s.for_context(&ctx).unwrap().cert().is_some()));
+        assert_eq!(Arc::ptr_eq(&recorded, &load()), !source_cache_disabled());
+    }
+}
+
 /// A consumer of a session's source cache in a source-cache row.
 type SourceConsumer = Box<dyn Fn(&ProverSession)>;
 

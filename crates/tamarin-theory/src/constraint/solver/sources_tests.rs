@@ -420,7 +420,7 @@ fn rename_system_by_shifts_every_field_including_neg_subterms() {
         .into_iter()
         .map(|v| LVar::new(v.name, v.sort, v.idx + 1000))
         .collect();
-    let out = rename_system_by(sys, 1000);
+    let out = rename_system_by(sys, 1000, None);
     assert_eq!(frees_list(&out), expected);
 
     assert_eq!(
@@ -453,7 +453,7 @@ fn shift_keeps_ac_arg_order() {
     let product = tamarin_term::term::f_app_ac(AcSym::Mult, vec![low, high]);
     let sys = system_with_a_variable_per_field(product);
 
-    let out = rename_system_by(sys.clone(), 1000);
+    let out = rename_system_by(sys.clone(), 1000, None);
     let args = match &out.nodes[0].1.premises[0].terms()[0] {
         Term::App(_, args) => args.to_vec(),
         _ => unreachable!("the fixture stores an AC application"),
@@ -493,7 +493,7 @@ fn some_inst_system_keeps_the_seeded_vars_and_draws_in_hs_field_order() {
     let keep = [nvar(10), mvar(11)];
 
     let mut fresh = FastFreshState::seeded(500);
-    let out = some_inst_system(sys, &keep, &mut fresh);
+    let (out, _) = some_inst_system(sys, &keep, &mut fresh);
 
     let node = |idx: u64| nvar(idx);
     let msg = |idx: u64| mvar(idx);
@@ -879,7 +879,14 @@ fn sortednub_keeps_the_haskell_representative_at_run_boundaries() {
         (2, 'f'),
         (0, 'g'),
     ];
-    let survivors = sortednub_by(&|a: &(u8, char), b| a.0.cmp(&b.0), cases.to_vec());
+    let mut drops = Vec::new();
+    let survivors = sortednub_by(
+        &|a: &(u8, char), b| a.0.cmp(&b.0),
+        cases.to_vec(),
+        |a, b| drops.push((a.1, b.1)),
+    );
+    drops.sort_unstable();
+    assert_eq!(drops, [('a', 'b'), ('d', 'c'), ('f', 'e')]);
     assert_eq!(survivors, [(0, 'g'), (1, 'c'), (2, 'e'), (3, 'b')]);
 }
 

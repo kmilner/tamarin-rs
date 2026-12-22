@@ -928,6 +928,126 @@ fn solve_premise_goal_kd_fact_inserts_irecv_chain() {
 }
 
 #[test]
+fn compact_extension_requires_immediate_unification_failure() {
+    use crate::fact::{fresh_fact, kd_fact};
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::vterm::var_term;
+    let Some(ctx) = ctx() else { return };
+    let r = Reduction::new(&ctx, System::empty());
+    let from = kd_fact(pub_term("a"));
+    let mut rule = crate::rule::Rule::new(
+        crate::rule::RuleInfo::Intr(crate::rule::IntrRuleACInfo::IRecv),
+        vec![kd_fact(pub_term("b"))],
+        vec![from.clone()],
+        vec![],
+    );
+    assert!(r.cert_dead_extension(&from, &rule));
+    rule.premises
+        .push(fresh_fact(var_term(LVar::new("s", LSort::Fresh, 0))));
+    assert!(!r.cert_dead_extension(&from, &rule));
+    rule.premises = vec![kd_fact(var_term(LVar::new("x", LSort::Msg, 0)))];
+    assert!(!r.cert_dead_extension(&from, &rule));
+}
+
+#[test]
+fn compact_chain_replay_preserves_live_systems_and_fresh_counters() {
+    use crate::constraint::solver::cert::{CertLog, CertSink};
+    use crate::fact::kd_fact;
+    use crate::rule::{ConcIdx, IntrRuleACInfo as Intr, PremIdx, Rule, RuleInfo};
+    use tamarin_term::builtin::{pair, union};
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::subst_vfresh::LNSubstVFresh;
+    use tamarin_term::vterm::var_term;
+
+    let Some(path) = require_maude_path() else {
+        return;
+    };
+    let sig = pair_maude_sig().merge(tamarin_term::maude_sig::mset_maude_sig());
+    let mut ctx = ProofContext::new(
+        tamarin_term::maude_proc::MaudeHandle::start(&path, sig).unwrap(),
+        Vec::new(),
+    );
+    let x = LVar::new("x", LSort::Msg, 0);
+    let y = LVar::new("y", LSort::Msg, 0);
+    let z = LVar::new("z", LSort::Msg, 0);
+    let input = |right| pair(union(pub_term("a"), pub_term("b")), right);
+    let destruct = |name: &str, term| {
+        Rule::new(
+            RuleInfo::Intr(Intr::DestrRule {
+                name: name.as_bytes().to_vec(),
+                remaining_applications: 0,
+                rhs_is_proper_subterm: true,
+                rhs_is_constant: false,
+                funs: vec![],
+            }),
+            vec![kd_fact(term)],
+            vec![kd_fact(pub_term("a"))],
+            vec![],
+        )
+    };
+    // The current substitution makes one candidate impossible. The AC
+    // problem and the rule with variants must take the ordinary path.
+    let shared = std::sync::Arc::get_mut(&mut ctx.shared).unwrap();
+    shared.classified_rules.destruct = vec![
+        (destruct("clash", input(pub_term("bad"))), None),
+        (
+            destruct("ac", pair(union(var_term(y), var_term(z)), pub_term("ok"))),
+            None,
+        ),
+        (
+            destruct("variant", input(var_term(y))),
+            Some(vec![LNSubstVFresh::from_list(vec![(y, pub_term("ok"))])]),
+        ),
+        (destruct("dead", pub_term("other")), None),
+    ];
+    let mut sys = System::empty();
+    let i = LVar::new("i", LSort::Node, 0);
+    let j = LVar::new("j", LSort::Node, 1);
+    sys.add_node(
+        i,
+        Rule::new(
+            RuleInfo::Intr(Intr::IRecv),
+            vec![],
+            vec![kd_fact(input(var_term(x)))],
+            vec![],
+        ),
+    );
+    sys.add_node(
+        j,
+        Rule::new(
+            RuleInfo::Intr(Intr::ISend),
+            vec![kd_fact(pub_term("a"))],
+            vec![],
+            vec![],
+        ),
+    );
+    sys.eq_store_mut().subst = tamarin_term::subst::Subst::from_list([(x, pub_term("ok"))]);
+    let (c, p) = ((i, ConcIdx(0)), (j, PremIdx(0)));
+    sys.add_goal(Goal::Chain(c, p));
+    // (`false`: without a log, as the search runs)
+    let replay = |with_log: bool| {
+        let mut sys = sys.clone();
+        sys.set_cert_log(with_log.then(|| CertLog::new(Some(CertSink::for_source()))));
+        let mut r = Reduction::new_inheriting(&ctx, sys, 42);
+        let GoalCases::Cases(live) = r.solve_chain_goal(&c, &p).unwrap() else {
+            panic!("expected both live extensions");
+        };
+        live.into_iter()
+            .map(|b| (b.name, b.counter, b.sys))
+            .collect::<Vec<_>>()
+    };
+    let search = replay(false);
+    // Two ways to match the multiset, followed by the variant. Compare
+    // systems directly so even a change of fresh-variable indices fails.
+    assert_eq!(
+        search.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(),
+        ["d_ac", "d_ac", "d_variant"]
+    );
+    assert_ne!(search[0].2, search[1].2);
+    assert_eq!(replay(true), search);
+}
+
+#[test]
 fn solve_chain_goal_missing_node_is_contradictory() {
     let Some(ctx) = ctx() else { return };
     let mut r = Reduction::new(&ctx, System::empty());
@@ -1098,6 +1218,133 @@ fn insert_atom_last_sets_last_atom() {
         )),
         "`insertLast` stores the atom's own node id, not just some id"
     );
+}
+
+/// The events of a reduction's certificate log, as JSON.
+fn cert_events(r: &Reduction) -> Vec<serde_json::Value> {
+    r.sys
+        .cert_log()
+        .expect("a certificate log")
+        .events()
+        .iter()
+        .map(|e| serde_json::from_str(e).expect("an event is JSON"))
+        .collect()
+}
+
+#[test]
+fn cert_equations_share_the_posed_array_only_when_unchanged() {
+    use crate::tools::equation_store::{EquationStore, EquationTrace};
+    use tamarin_term::lterm::LSort;
+    use tamarin_term::rewriting::Equal;
+    let eq = |name| Equal::new(mkvar_ln(name, LSort::Msg), mkvar_ln("y", LSort::Msg));
+    let event = |name, lean| {
+        let trace = EquationTrace {
+            posed: vec![eq(name)],
+            free: None,
+        };
+        CertEqs::new(&[eq("x")], trace, &EquationStore::empty(), None, true, lean).event()
+    };
+    let same = event("x", false);
+    let changed = event("z", false);
+    assert_eq!(same["eqs"], 0);
+    assert_eq!(changed["eqs"], same["posed"]);
+    assert_ne!(changed["eqs"], changed["posed"]);
+    let compact = event("z", true);
+    assert!(compact.get("posed").is_none() && compact.get("eqs").is_none());
+    let names: Vec<_> = compact["posedVars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["n"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["y", "z"]);
+}
+
+/// Certificate export (`last`): inserting `last(i)` names the last node
+/// before it; a second `last(j)` is followed by the node equation's `eqs`.
+#[test]
+fn insert_last_writes_a_last_event_with_the_last_node_before() {
+    let Some(ctx) = ctx() else { return };
+    use crate::atom::ProtoAtom;
+    use crate::constraint::solver::cert::{var, CertLog};
+    use tamarin_term::lterm::{LSort, LVar};
+    let mut sys = System::empty();
+    sys.set_cert_log(Some(CertLog::new(None)));
+    let mut r = Reduction::new(&ctx, sys);
+    for name in ["i", "j"] {
+        assert!(matches!(
+            r.insert_atom(&ProtoAtom::Last(mkvar_ln(name, LSort::Node)))
+                .expect("atom insertion"),
+            SystemOutcome::Linear
+        ));
+    }
+    let (i, j) = (
+        LVar::new("i", LSort::Node, 0),
+        LVar::new("j", LSort::Node, 0),
+    );
+    let evs = cert_events(&r);
+    assert_eq!(
+        evs[0],
+        serde_json::json!({"ev": "last", "node": var(&i), "was": null})
+    );
+    assert_eq!(
+        evs[1],
+        serde_json::json!({"ev": "last", "node": var(&j), "was": var(&i)})
+    );
+    assert!(
+        evs[2..].iter().any(|e| e["ev"] == "eqs"),
+        "the equation j = i follows: {evs:?}"
+    );
+}
+
+/// Certificate export (`fnegLast`): `¬last(i)` without a last node draws a
+/// fresh one (`fresh`, listed in `new`) and splits on it; a second one
+/// reuses it.
+#[test]
+fn negated_last_names_the_last_node_it_splits_on() {
+    let Some(ctx) = ctx() else { return };
+    use crate::atom::ProtoAtom;
+    use crate::constraint::solver::cert::{var, CertLog};
+    use tamarin_term::lterm::LSort;
+    let neg_last = |n: &str| {
+        crate::guarded::gnot(&crate::guarded::Guarded::Atom(ProtoAtom::Last(
+            tamarin_term::vterm::var_term(tamarin_term::lterm::BVar::Free(
+                tamarin_term::lterm::LVar::new(n, LSort::Node, 0),
+            )),
+        )))
+    };
+    let mut sys = System::empty();
+    sys.set_cert_log(Some(CertLog::new(None)));
+    let mut r = Reduction::new(&ctx, sys);
+    for name in ["i", "k"] {
+        assert!(matches!(
+            r.insert_formula(neg_last(name)).expect("formula insertion"),
+            SystemOutcome::Linear
+        ));
+    }
+    let last = r.sys.last_atom.expect("a fresh last node");
+    let negs: Vec<_> = cert_events(&r)
+        .into_iter()
+        .filter(|e| e["ev"] == "fnegLast")
+        .collect();
+    assert_eq!(negs.len(), 2, "one event per negated last atom");
+    assert_eq!(
+        (&negs[0]["last"], &negs[0]["fresh"], &negs[0]["new"]),
+        (
+            &var(&last),
+            &serde_json::json!(true),
+            &serde_json::json!([var(&last)])
+        )
+    );
+    assert_eq!(
+        (&negs[1]["last"], &negs[1]["fresh"], &negs[1]["new"]),
+        (
+            &var(&last),
+            &serde_json::json!(false),
+            &serde_json::json!([])
+        )
+    );
+    assert_eq!(last.name, "last");
 }
 
 #[test]
@@ -1358,4 +1605,184 @@ fn node_collision_groups_follow_final_ids_and_keep_first_instances() {
             },
         ]
     );
+}
+
+/// Certificate export: `k` of an `eqs` event that splits names the unifier
+/// of its arm, also when the store holds the disjunction in another order
+/// than `perform_split` makes the arms (the order of `ordered_substs`).
+#[test]
+fn cert_arm_unifiers_follow_the_order_of_the_arms() {
+    use crate::tools::equation_store::{EqDisj, EquationStore, SplitId};
+    use tamarin_term::lterm::{LSort, LVar};
+    let subst = |image: u64| {
+        tamarin_term::subst_vfresh::SubstVFresh::from_list([(
+            LVar::new("x", LSort::Msg, 0),
+            tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(LVar::new(
+                "y",
+                LSort::Msg,
+                image,
+            ))),
+        )])
+    };
+    // stored as the unifiers came, not in the order of the arms
+    let full = vec![subst(5), subst(3)];
+    let mut store = EquationStore::empty();
+    store.conj.push(EqDisj {
+        split_id: SplitId(0),
+        substs: full.clone(),
+    });
+    store.next_split = SplitId(1);
+    let arms = store.perform_split(SplitId(0)).expect("split exists");
+    let k = cert_arm_unifiers(&store, SplitId(0), &full);
+    assert_eq!(
+        k,
+        vec![Some(1), Some(0)],
+        "the arms are not in the stored order"
+    );
+    for (arm, k) in arms.iter().zip(&k) {
+        assert_eq!(arm.conj[0].substs[0], full[k.expect("an index")]);
+    }
+}
+
+/// The chain filters name what drops a candidate (certificate: dropped
+/// candidates): `illegalCoerce` by the shape of the message, only into a
+/// `coerce` premise; `forbiddenEdge` by its clause, here the same
+/// destructor with its last application.
+#[test]
+fn chain_filters_name_their_ground() {
+    use crate::fact::{kd_fact, ku_fact};
+    use crate::rule::{IntrRuleAC, IntrRuleACInfo};
+    use tamarin_term::function_symbols::{pair_sym, FunSym};
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::term::Term;
+    use tamarin_term::vterm::Lit;
+    let x = Term::Lit(Lit::Var(LVar::new("x", LSort::Msg, 0)));
+    let y = Term::Lit(Lit::Var(LVar::new("y", LSort::Msg, 0)));
+    let pair = Term::App(FunSym::NoEq(pair_sym()), vec![x.clone(), y.clone()].into());
+    let coerce = intr_rule_to_rule_ac_inst(IntrRuleAC::new(
+        IntrRuleACInfo::Coerce,
+        vec![kd_fact(x.clone())],
+        vec![ku_fact(x.clone())],
+        vec![ku_fact(x.clone())],
+    ));
+    assert_eq!(
+        illegal_coerce_shape(&coerce, &kd_fact(pair.clone())),
+        Some("pair")
+    );
+    assert_eq!(illegal_coerce_shape(&coerce, &kd_fact(x.clone())), None);
+    let destr = |remaining| {
+        intr_rule_to_rule_ac_inst(IntrRuleAC::new(
+            IntrRuleACInfo::DestrRule {
+                name: b"fst".to_vec(),
+                remaining_applications: remaining,
+                rhs_is_proper_subterm: true,
+                rhs_is_constant: false,
+                funs: vec![FunSym::NoEq(pair_sym())],
+            },
+            vec![kd_fact(pair.clone())],
+            vec![kd_fact(x.clone())],
+            vec![],
+        ))
+    };
+    // not a coerce premise
+    assert_eq!(
+        illegal_coerce_shape(&destr(1), &kd_fact(pair.clone())),
+        None
+    );
+    assert_eq!(
+        forbidden_edge_clause(&destr(1), &destr(1)),
+        Some("lastApplication")
+    );
+    assert_eq!(forbidden_edge_clause(&destr(2), &destr(1)), None);
+}
+
+/// Certificate export (`chainUnion`): a chain from `KD(z ++ 'c')` has the
+/// direct case and one case per component, each starting with a
+/// `chainUnion` event that names the component and the new node's facts,
+/// and no `known` (whether a component is known earlier is the checker's
+/// to find).
+#[test]
+fn a_union_chain_has_one_chain_union_case_per_component() {
+    let Some(ctx) = ctx() else { return };
+    use crate::constraint::solver::cert::{fact, term, var, CertLog};
+    use crate::fact::kd_fact;
+    use crate::rule::{IntrRuleACInfo, Rule, RuleInfo};
+    use tamarin_term::function_symbols::AcSym;
+    use tamarin_term::lterm::{pub_term, LSort, LVar};
+    use tamarin_term::term::{f_app_ac, Term};
+    use tamarin_term::vterm::Lit;
+    let node = |n: &str| LVar::new(n, LSort::Node, 0);
+    let msg = |n: &str| -> tamarin_term::lterm::LNTerm {
+        Term::Lit(Lit::Var(LVar::new(n, LSort::Msg, 0)))
+    };
+    let (i, j) = (node("i"), node("j"));
+    let (z, c_pub) = (msg("z"), pub_term("c"));
+    let u = f_app_ac(AcSym::Union, vec![z.clone(), c_pub.clone()]);
+    let args = match &u {
+        Term::App(_, a) => a.to_vec(),
+        _ => unreachable!(),
+    };
+    let mut sys = System::empty();
+    sys.add_node(
+        i,
+        Rule::new(
+            RuleInfo::Intr(IntrRuleACInfo::IRecv),
+            vec![],
+            vec![kd_fact(u.clone())],
+            vec![],
+        ),
+    );
+    sys.add_node(
+        j,
+        Rule::new(
+            RuleInfo::Intr(IntrRuleACInfo::ISend),
+            vec![kd_fact(msg("y"))],
+            vec![],
+            vec![],
+        ),
+    );
+    let (c, p) = ((i, crate::rule::ConcIdx(0)), (j, crate::rule::PremIdx(0)));
+    sys.add_goal(Goal::Chain(c, p));
+    sys.set_cert_log(Some(CertLog::new(None)));
+    let mut r = Reduction::new(&ctx, sys);
+    let out = crate::constraint::solver::goals::solve_goal(&mut r, &Goal::Chain(c, p))
+        .expect("solver operation");
+    let GoalCases::Cases(cases) = out else {
+        panic!("expected cases, got {out:?}")
+    };
+    let mut ks = Vec::new();
+    for b in &cases {
+        let evs: Vec<serde_json::Value> = b
+            .sys
+            .cert_log()
+            .expect("a certificate log")
+            .events()
+            .iter()
+            .map(|e| serde_json::from_str(e).expect("an event is JSON"))
+            .collect();
+        let Some(e) = evs.iter().find(|e| e["ev"] == "chainUnion") else {
+            continue;
+        };
+        let kk = e["k"].as_u64().expect("k") as usize;
+        ks.push(kk);
+        assert_eq!(
+            e["args"],
+            serde_json::json!([term(&args[0]), term(&args[1])])
+        );
+        assert_eq!(e["prems"], serde_json::json!([fact(&kd_fact(u.clone()))]));
+        assert_eq!(
+            e["concs"],
+            serde_json::json!([fact(&kd_fact(args[kk].clone()))])
+        );
+        assert_eq!(e["new"], serde_json::json!([e["j"].clone()]));
+        assert_eq!(e["c"], serde_json::json!([var(&i), 0]));
+        assert_eq!(e["p"], serde_json::json!([var(&j), 0]));
+        assert_eq!(e.get("known"), None);
+        assert!(
+            !evs.iter().any(|e| e["ev"] == "unsupported"),
+            "no unsupported event: {evs:?}"
+        );
+    }
+    ks.sort();
+    assert_eq!(ks, vec![0, 1], "one case per component");
 }

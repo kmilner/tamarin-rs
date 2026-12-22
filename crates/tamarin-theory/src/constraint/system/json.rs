@@ -250,9 +250,10 @@ fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
 /// `jgnParams`.  Terms that are neither a literal nor a `NoEq`/`AC`
 /// application fall into HS's catch-all `Const ("unknown term type: " ++ show
 /// t)`.
-fn json_term(t: &LNTerm, outermost: bool) -> Value {
-    let params =
-        |ts: &[LNTerm]| -> Value { Value::Array(ts.iter().map(|a| json_term(a, false)).collect()) };
+fn json_term<const CERT: bool>(t: &LNTerm, outermost: bool) -> Value {
+    let params = |ts: &[LNTerm]| -> Value {
+        Value::Array(ts.iter().map(|a| json_term::<CERT>(a, false)).collect())
+    };
     let funct = |name: String, ts: &[LNTerm]| -> Value {
         let mut fields = vec![("jgnFunct", Value::String(name)), ("jgnParams", params(ts))];
         if outermost {
@@ -264,6 +265,9 @@ fn json_term(t: &LNTerm, outermost: bool) -> Value {
         Term::Lit(l) => object([("jgnConst", Value::String(show_lit(l)))]),
         Term::App(FunSym::NoEq(s), ts) => funct(plain_show_bytes(s.name), ts),
         Term::App(FunSym::Ac(o), ts) => funct(show_ac_sym(o), ts),
+        // The display format uses a placeholder for a bilinear pairing.
+        // Replay needs its arguments, including those nested below a hash.
+        Term::App(FunSym::C(_), ts) if CERT => funct("em".into(), ts),
         _ => object([(
             "jgnConst",
             Value::String(format!("unknown term type: {}", show_term(t))),
@@ -272,7 +276,7 @@ fn json_term(t: &LNTerm, outermost: bool) -> Value {
 }
 
 /// Port of `itemToJSONGraphNodeFact` (JSON.hs) at `pretty = True`.
-fn json_fact(id: String, f: &LNFact) -> Value {
+fn json_fact<const CERT: bool>(id: String, f: &LNFact) -> Value {
     // `jgnFactTag = if isProtoFact f then "ProtoFact" else show (factTag f)`,
     // the derived `Show FactTag` (Theory/Model/Fact.hs).
     let tag = if is_proto_fact(f) {
@@ -292,7 +296,12 @@ fn json_fact(id: String, f: &LNFact) -> Value {
         ("jgnFactTag", Value::String(tag)),
         (
             "jgnFactTerms",
-            Value::Array(f.terms().iter().map(|t| json_term(t, true)).collect()),
+            Value::Array(
+                f.terms()
+                    .iter()
+                    .map(|t| json_term::<CERT>(t, true))
+                    .collect(),
+            ),
         ),
     ])
 }
@@ -321,14 +330,14 @@ pub fn goal_graph_target(sys: &System, goal: &Goal) -> Option<String> {
     }
 }
 
-fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
+fn json_metadata<const CERT: bool>(n: &NodeId, ru: &RuleACInst) -> Value {
     object([
         (
             "jgnActs",
             Value::Array(
                 ru.actions
                     .iter()
-                    .map(|f| json_fact("action".into(), f))
+                    .map(|f| json_fact::<CERT>("action".into(), f))
                     .collect(),
             ),
         ),
@@ -338,7 +347,7 @@ fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
                 ru.conclusions
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| json_fact(port_id(n, 'c', i), f))
+                    .map(|(i, f)| json_fact::<CERT>(port_id(n, 'c', i), f))
                     .collect(),
             ),
         ),
@@ -348,7 +357,7 @@ fn json_metadata(n: &NodeId, ru: &RuleACInst) -> Value {
                 ru.premises
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| json_fact(port_id(n, 'p', i), f))
+                    .map(|(i, f)| json_fact::<CERT>(port_id(n, 'p', i), f))
                     .collect(),
             ),
         ),
@@ -370,7 +379,7 @@ fn json_stub_fact(id: String) -> Value {
 
 /// Port of `graphNodeToJSONGraphNode` (JSON.hs).  `jgnMetadata` and
 /// `jgnColor` are omitted when absent (JSON.hs).
-fn json_node(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value {
+fn json_node<const CERT: bool>(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value {
     let nid = node.id.to_string();
     match &node.ty {
         NodeType::System(ru) => {
@@ -386,7 +395,19 @@ fn json_node(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
             }
             fields.push(("jgnId", Value::String(nid)));
             fields.push(("jgnLabel", Value::String(rule_name_string(ru))));
-            fields.push(("jgnMetadata", json_metadata(&node.id, ru)));
+            // The printed destructor label joins names with underscores,
+            // which may also occur inside any one of the names.
+            if CERT
+                && let RuleInfo::Intr(crate::rule::IntrRuleACInfo::DestrRule { funs, .. }) =
+                    &ru.info
+            {
+                let names = funs.iter().map(crate::intruder_rules::show_fun_sym_name);
+                fields.push((
+                    "jgnDestrFuns",
+                    Value::Array(names.map(|s| Value::String(s.into_owned())).collect()),
+                ));
+            }
+            fields.push(("jgnMetadata", json_metadata::<CERT>(&node.id, ru)));
             fields.push(("jgnType", Value::String(get_rule_type(ru).to_string())));
             object(fields)
         }
@@ -408,7 +429,10 @@ fn json_node(node: &GNode, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                                 facts
                                     .iter()
                                     .map(|f| {
-                                        json_fact(action_fact_id(graph.system, &node.id, f), f)
+                                        json_fact::<CERT>(
+                                            action_fact_id(graph.system, &node.id, f),
+                                            f,
+                                        )
                                     })
                                     .collect(),
                             ),
@@ -482,7 +506,7 @@ fn json_edge(edge: &GEdge, rules: &NodeRuleMap<'_>) -> Value {
 }
 
 /// Port of `graphClusterToJSONGraphCluster` (JSON.hs).
-fn json_cluster(
+fn json_cluster<const CERT: bool>(
     cluster: &Cluster,
     graph: &Graph<'_>,
     rules: &NodeRuleMap<'_>,
@@ -500,7 +524,7 @@ fn json_cluster(
                 cluster
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, graph, color_map))
+                    .map(|n| json_node::<CERT>(n, graph, color_map))
                     .collect(),
             ),
         ),
@@ -508,7 +532,7 @@ fn json_cluster(
 }
 
 /// Port of `sequentToJSONGraph` (JSON.hs).
-fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value {
+fn json_graph<const CERT: bool>(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value {
     // One index over the original system's nodes for every edge of this graph.
     let rules = graph.system.node_rule_map();
     object([
@@ -520,9 +544,9 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     // `graphAbbrevtoJSONGraphAbbrev` (JSON.hs).
                     .map(|(term, abbrev, expansion)| {
                         object([
-                            ("jgaAbbrev", json_term(abbrev, true)),
-                            ("jgaExpansion", json_term(expansion, true)),
-                            ("jgaTerm", json_term(term, true)),
+                            ("jgaAbbrev", json_term::<CERT>(abbrev, true)),
+                            ("jgaExpansion", json_term::<CERT>(expansion, true)),
+                            ("jgaTerm", json_term::<CERT>(term, true)),
                         ])
                     })
                     .collect(),
@@ -535,7 +559,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .clusters
                     .iter()
-                    .map(|c| json_cluster(c, graph, &rules, color_map))
+                    .map(|c| json_cluster::<CERT>(c, graph, &rules, color_map))
                     .collect(),
             ),
         ),
@@ -559,7 +583,7 @@ fn json_graph(label: &str, graph: &Graph<'_>, color_map: &NodeColorMap) -> Value
                     .repr
                     .nodes
                     .iter()
-                    .map(|n| json_node(n, graph, color_map))
+                    .map(|n| json_node::<CERT>(n, graph, color_map))
                     .collect(),
             ),
         ),
@@ -597,6 +621,42 @@ pub fn sequents_to_json_pretty(
     String::from_utf8(out).expect("the JSON writer emits UTF-8")
 }
 
+/// Replay graph for a single solved sequent. Preserve bilinear arguments
+/// and supply public subterm witnesses without changing the display JSON.
+pub fn certificate_graph(options: &GraphOptions, label: &str, system: &System) -> Value {
+    let graph = system_to_graph(system, options);
+    let mut output = json_graph::<true>(label, &graph, &build_node_color_map(&system.nodes));
+    // `finished_subterms` can accept a residual s << x when x may be
+    // instantiated independently. Realize its witness on the certificate
+    // graph only. The untouched occurrence at the tail of each nested pair
+    // is grounded to the public name replay would otherwise give x.
+    let mut witnesses = std::collections::BTreeMap::new();
+    for st in &system.subterm_store.subterms {
+        if tamarin_term::lterm::is_msg_var(&st.big) {
+            let name = show_term(&st.big);
+            let tail = witnesses.entry(name).or_insert_with(|| st.big.clone());
+            *tail = tamarin_term::builtin::pair(st.small.clone(), tail.clone());
+        }
+    }
+    if !witnesses.is_empty() {
+        let mut todo = vec![&mut output];
+        while let Some(value) = todo.pop() {
+            if let Some(name) = value.get("jgnConst").and_then(Value::as_str)
+                && let Some(term) = witnesses.get(name)
+            {
+                *value = json_term::<true>(term, false);
+                continue;
+            }
+            match value {
+                Value::Object(fields) => todo.extend(fields.values_mut()),
+                Value::Array(children) => todo.extend(children),
+                _ => {}
+            }
+        }
+    }
+    output
+}
+
 /// [`sequents_to_json_pretty`] streamed into a writer, one graph at a time —
 /// the batch `--output-json` path (HS `BL.writeFile`, Batch.hs),
 /// where holding every graph's `Value` tree plus the finished document would
@@ -624,8 +684,7 @@ where
     for (label, system) in systems {
         let system = system.borrow();
         let graph = system_to_graph(system, graph_options);
-        let color_map = build_node_color_map(&system.nodes);
-        let val = json_graph(label.as_ref(), &graph, &color_map);
+        let val = json_graph::<false>(label.as_ref(), &graph, &build_node_color_map(&system.nodes));
         let mut chunk = String::new();
         if !first {
             chunk.push(',');
@@ -835,16 +894,29 @@ mod tests {
         assert_eq!(show_term(&nullary), "g");
     }
 
+    #[test]
+    fn only_certificate_graphs_expand_bilinear_arguments() {
+        let term = tamarin_term::builtin::emap(var("a", LSort::Msg), var("b", LSort::Msg));
+        let display = json_term::<false>(&term, false);
+        assert!(display["jgnConst"]
+            .as_str()
+            .unwrap()
+            .starts_with("unknown term type:"));
+        let replay = json_term::<true>(&term, false);
+        assert_eq!(replay["jgnFunct"], "em");
+        assert_eq!(replay["jgnParams"].as_array().unwrap().len(), 2);
+    }
+
     // `jgnShow` is present on the OUTERMOST term only, and omitted entirely
     // (rather than emitted as "") on nested subterms and on literals.
     #[test]
     fn jgn_show_only_on_outermost_term() {
         let t = f_app_no_eq(sym("pk", 1), vec![var("ltkA", LSort::Fresh)]);
-        let v = json_term(&t, true);
+        let v = json_term::<false>(&t, true);
         assert_eq!(v["jgnShow"], Value::String("pk(~ltkA)".into()));
         assert_eq!(v["jgnParams"][0].get("jgnShow"), None);
         assert_eq!(v["jgnParams"][0]["jgnConst"], Value::String("~ltkA".into()));
-        assert_eq!(json_term(&t, false).get("jgnShow"), None);
+        assert_eq!(json_term::<false>(&t, false).get("jgnShow"), None);
     }
 
     // The document reaches the wire as its own UTF-8, so the `⊕` an xor term's

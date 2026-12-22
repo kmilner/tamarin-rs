@@ -1904,7 +1904,7 @@ fn is_non_solve_last_goal(a: &AnnotatedGoal) -> bool {
 ///        && sortOfLNTerm big == LSortNat`
 /// Non-SubtermG goals are `False`.  Used by `moveNatToEnd` in
 /// smart_ranking to push nat-subterm splits to the back.
-fn is_nat_subterm_split(g: &Goal) -> bool {
+pub(super) fn is_nat_subterm_split(g: &Goal) -> bool {
     use tamarin_term::lterm::{sort_of_lnterm, LSort};
     match g {
         Goal::Subterm((small, big)) => {

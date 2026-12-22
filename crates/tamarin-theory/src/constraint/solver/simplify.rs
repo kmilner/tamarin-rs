@@ -47,20 +47,81 @@ fn merge_last_injective_fact_nodes(
         return Ok(SystemOutcome::Linear);
     }
     let mut equations = Vec::new();
-    for (_, j, k) in candidates {
-        if reachable_set_adj(adj.map(), &j, false).contains(&k)
-            || reachable_set_adj(adj.map(), &k, false).contains(&j)
-        {
-            red.mark_contradictory();
-            return Ok(SystemOutcome::Contradictory);
+    let mut ordered = None;
+    for &(_, j, k) in &candidates {
+        if reachable_set_adj(adj.map(), &j, false).contains(&k) {
+            ordered = Some((j, k));
+            break;
+        }
+        if reachable_set_adj(adj.map(), &k, false).contains(&j) {
+            ordered = Some((k, j));
+            break;
         }
         let eq = Equal { lhs: j, rhs: k };
         if !equations.contains(&eq) {
             equations.push(eq);
         }
     }
+    if red.sys.cert_on() {
+        let ev = cert_last_inj_merge(red.ctx, &red.sys, &adj, &candidates, ordered, &equations);
+        red.sys.cert_emit(|| ev);
+    }
+    if ordered.is_some() {
+        red.mark_contradictory();
+        return Ok(SystemOutcome::Contradictory);
+    }
     let result = red.solve_node_id_eqs(&equations);
     complete_solve(red, result)
+}
+
+/// The certificate's `lastInjMerge` event (`docs/certificate-format.md`):
+/// each candidate `(i, j, k)` with the edge `i -> k` of its injective fact
+/// and the place of `j` with that fact (that `j` comes after `i` holds in
+/// the system, for the consumer to find); the order path between `j` and `k`
+/// if one candidate is ordered (the contradiction), and the equations that
+/// the merge solves otherwise, in their order (`[j, k]`).
+fn cert_last_inj_merge(
+    ctx: &crate::constraint::solver::context::ProofContext,
+    sys: &crate::constraint::system::System,
+    adj: &crate::constraint::system::PrebuiltAdj,
+    candidates: &[(
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+    )],
+    ordered: Option<(
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+    )>,
+    equations: &[tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>],
+) -> serde_json::Value {
+    use crate::constraint::solver::cert;
+    use serde_json::{json, Value};
+    let rules = sys.node_rule_map();
+    let cand = |&(i, j, k): &(
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+    )| {
+        let (edge, at) = cert::injective_edge_at(ctx, sys, &rules, &i, &j, &k);
+        json!({
+            "i": cert::var(&i), "j": cert::var(&j), "k": cert::var(&k),
+            "edge": edge, "at": at,
+        })
+    };
+    json!({
+        "ev": "lastInjMerge",
+        "cands": candidates.iter().map(cand).collect::<Vec<_>>(),
+        "ordered": ordered.map_or(Value::Null, |(a, b)| cert::order_path(sys, adj, &a, &b)),
+        "eqs": if ordered.is_some() {
+            Value::Null
+        } else {
+            equations
+                .iter()
+                .map(|e| json!([cert::var(&e.lhs), cert::var(&e.rhs)]))
+                .collect::<Value>()
+        },
+    })
 }
 
 /// The non-diff tail of HS `simplifySystem` (Simplify.hs), run once after
@@ -178,7 +239,15 @@ fn continue_simplify_branches(
 ) -> Result<Vec<SystemBranch>, crate::prove::ProveError> {
     let arms = arms
         .into_iter()
-        .filter(|arm| !arm.sys.eq_store().is_false())
+        .filter_map(|mut arm| {
+            if arm.sys.eq_store().is_false() {
+                // Certificate export: the arm is dropped here.
+                arm.sys.cert_prune("eqStore");
+                None
+            } else {
+                Some(arm)
+            }
+        })
         .collect();
     continue_in_arms(ctx, arms, |branch| {
         branch.changed = changed;
@@ -234,8 +303,8 @@ pub(crate) fn add_non_injective_fact_instances(
 ) -> Result<(), crate::prove::ProveError> {
     use crate::constraint::constraints::{LessAtom, Reason};
     let pairs = non_injective_fact_instances_pairs(red)?;
-    for (a, b) in pairs {
-        red.insert_less(LessAtom::new(a, b, Reason::InjectiveFacts));
+    for (a, b, witness) in pairs {
+        red.insert_less_witnessed(LessAtom::new(a, b, Reason::InjectiveFacts), || witness);
     }
     Ok(())
 }
@@ -247,20 +316,33 @@ pub(crate) fn add_non_injective_fact_instances(
 /// `Contradictions.nonInjectiveFactInstances` (used in our
 /// `contradictions::contradictions` to detect the *contradiction*
 /// case): the simplify variant infers a less-relation Haskell can
-/// use to make progress without contradicting yet.
-fn non_injective_fact_instances_pairs(
+/// use to make progress without contradicting yet.  With each pair, the
+/// certificate's witness of it (`null` when not exporting).
+pub(crate) fn non_injective_fact_instances_pairs(
     red: &Reduction,
 ) -> Result<
     Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
+        serde_json::Value,
     )>,
     crate::prove::ProveError,
 > {
     use crate::constraint::constraints::NodeId;
     let sys = &red.sys;
     let ctxt = red.ctx;
-    let mut out: Vec<(NodeId, NodeId)> = Vec::new();
+    let mut out: Vec<(NodeId, NodeId, serde_json::Value)> = Vec::new();
+    let witness = |case: &str,
+                   e: &crate::constraint::constraints::Edge,
+                   j: &NodeId,
+                   j_rule: &crate::rule::RuleACInst,
+                   conflicting: &dyn Fn(&crate::fact::LNFact) -> bool| {
+        if sys.cert_on() {
+            crate::constraint::solver::cert::injective_witness(case, e, j, j_rule, conflicting)
+        } else {
+            serde_json::Value::Null
+        }
+    };
     if ctxt.injective_fact_insts.is_empty() {
         return Ok(out);
     }
@@ -319,14 +401,16 @@ fn non_injective_fact_instances_pairs(
             }
             // checkRuleJK: j<k and nonUnifiable(j, i) — return (j, i)
             if non_unifiable_nodes(j, &i)? {
-                out.push((*j, i));
+                let w = witness("jk", e, j, j_rule, &conflicting);
+                out.push((*j, i, w));
                 continue;
             }
             // checkRuleIJ: i<j and nonUnifiable(k, j) — return (k, j)
             // Haskell's IJ branch uses `D.reachableSet [i] less`; we
             // mirror that with `i < j`.
             if sys.always_before_with(&ab_adj, &i, j) && non_unifiable_nodes(&k, j)? {
-                out.push((k, *j));
+                let w = witness("ij", e, j, j_rule, &conflicting);
+                out.push((k, *j, w));
             }
         }
     }
@@ -348,24 +432,38 @@ fn exploit_unique_msg_order(red: &mut Reduction) {
         .sys
         .all_kd_concs()
         .into_iter()
-        .map(|(i, _, m)| (m.clone(), i))
+        .map(|(i, c, m)| (m.clone(), (i, c)))
         .collect();
     let ku_actions: BTreeMap<_, _> = red
         .sys
         .all_ku_actions()
         .into_iter()
-        .map(|(i, _, m)| (m.clone(), i))
+        .map(|(j, _, m)| (m.clone(), j))
         .collect();
-    let lesses: Vec<LessAtom> = kd_concs
-        .iter()
-        .filter_map(|(m, i)| {
-            ku_actions
-                .get(m)
-                .map(|j| LessAtom::new(*i, *j, Reason::NormalForm))
+    let record = red.sys.cert_on();
+    let lesses: Vec<_> = kd_concs
+        .into_iter()
+        .filter_map(|(m, (i, rule))| {
+            let j = *ku_actions.get(&m)?;
+            let conc = if record {
+                rule.conclusions
+                    .iter()
+                    .position(|fa| fa.is_kd() && fa.terms().first() == Some(&m))
+            } else {
+                None
+            };
+            Some((i, j, m, conc))
         })
         .collect();
-    for less in lesses {
-        red.insert_less(less);
+    for (i, j, m, conc) in lesses {
+        red.insert_less_witnessed(LessAtom::new(i, j, Reason::NormalForm), || {
+            use crate::constraint::solver::cert;
+            serde_json::json!({
+                "term": cert::term(&m),
+                "kd": [cert::var(&i), conc],
+                "ku": cert::var(&j),
+            })
+        });
     }
 }
 
@@ -382,7 +480,7 @@ pub(crate) fn eval_formula_atoms_pass(
     let formulas = crate::constraint::system::formulas_in_set_order(&red.sys.formulas);
     // `applyChangeList`: every change is computed against the pre-pass
     // `valuation`, then applied in order.
-    let mut change_list: Vec<(Guarded, Guarded)> = Vec::new();
+    let mut change_list: Vec<(Guarded, Guarded, bool)> = Vec::new();
     {
         let maude = red.ctx.maude.clone();
         let ab_adj = red.sys.build_always_before_adj();
@@ -390,15 +488,35 @@ pub(crate) fn eval_formula_atoms_pass(
         let reducible = maude.maude_sig().reducible_fun_syms_fast.clone();
         let subterms =
             crate::tools::subterm_store::StoreValuation::new(&reducible, &red.sys.subterm_store);
+        // Lean recomputes the valuation. The exported event needs just
+        // one bit recording whether any decision relied on the last node.
+        let cert_on = red.sys.cert_on();
+        let by_last = std::cell::Cell::new(false);
+        let sys = &red.sys;
         let val = |a: &crate::atom::Atom<tamarin_term::lterm::LNTerm>| {
-            partial_atom_valuation_with(&red.sys, &maude, &ab_adj, &node_rule_map, &subterms, a)
+            if !cert_on {
+                return partial_atom_valuation_with(
+                    sys,
+                    &maude,
+                    &ab_adj,
+                    &node_rule_map,
+                    &subterms,
+                    a,
+                );
+            }
+            let r = atom_valuation_why(sys, &maude, &ab_adj, &node_rule_map, &subterms, a)?;
+            if let Some((_, ValuationWhy::Last)) = r {
+                by_last.set(true);
+            }
+            Ok(r.map(|(b, _)| b))
         };
         for fm in formulas.into_iter() {
+            by_last.set(false);
             let simp = simplify_guarded_with(fm, &val)?;
             if &simp == fm {
                 continue;
             }
-            change_list.push((fm.clone(), simp));
+            change_list.push((fm.clone(), simp, by_last.get()));
         }
     }
     apply_formula_atom_changes(red, &change_list)
@@ -409,10 +527,10 @@ pub(crate) fn eval_formula_atoms_pass(
 /// substSystem, reopening knowledge goals under an intermediate substitution.
 fn apply_formula_atom_changes(
     red: &mut Reduction,
-    mut changes: &[(crate::guarded::Guarded, crate::guarded::Guarded)],
+    mut changes: &[(crate::guarded::Guarded, crate::guarded::Guarded, bool)],
 ) -> Result<SystemOutcome, crate::prove::ProveError> {
     use crate::guarded::Guarded;
-    while let Some(((fm, simp), rest)) = changes.split_first() {
+    while let Some(((fm, simp, by_last), rest)) = changes.split_first() {
         // Mark a disjunction's split goal solved before moving the original
         // formula to solved_formulas and inserting its simplified replacement.
         if let Guarded::Disj(items) = &fm {
@@ -445,6 +563,18 @@ fn apply_formula_atom_changes(
         // This includes gtrue: `insertFormula` records the empty conjunction
         // as solved, so later passes recognize the completed formula.
         red.changed = ChangeIndicator::Changed;
+        red.sys.cert_emit(|| {
+            use super::cert;
+            let mut event = cert::object([
+                ("ev", "evalAtoms".into()),
+                ("f", cert::formula(fm)),
+                ("f2", cert::formula(simp)),
+            ]);
+            if *by_last {
+                event["byLast"] = true.into();
+            }
+            event
+        });
         match red.insert_formula(simp.clone())? {
             SystemOutcome::Linear => changes = rest,
             SystemOutcome::Contradictory => return Ok(SystemOutcome::Contradictory),
@@ -472,7 +602,31 @@ fn partial_atom_valuation_with(
     subterms: &crate::tools::subterm_store::StoreValuation<'_>,
     atom: &crate::atom::Atom<tamarin_term::lterm::LNTerm>,
 ) -> Result<Option<bool>, crate::prove::ProveError> {
+    Ok(atom_valuation_why(sys, maude, ab_adj, node_rule, subterms, atom)?.map(|(b, _)| b))
+}
+
+/// The ground on which [`atom_valuation_why`] decided an atom, for the
+/// certificate.
+#[derive(Debug, Clone, Copy)]
+enum ValuationWhy {
+    Ordinary,
+    Last,
+}
+
+/// [`partial_atom_valuation_with`] with the ground of each decision.
+fn atom_valuation_why(
+    sys: &crate::constraint::system::System,
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    ab_adj: &crate::constraint::system::PrebuiltAdj,
+    node_rule: &tamarin_utils::FastMap<
+        &crate::constraint::constraints::NodeId,
+        &crate::rule::RuleACInst,
+    >,
+    subterms: &crate::tools::subterm_store::StoreValuation<'_>,
+    atom: &crate::atom::Atom<tamarin_term::lterm::LNTerm>,
+) -> Result<Option<(bool, ValuationWhy)>, crate::prove::ProveError> {
     use crate::atom::ProtoAtom;
+    use ValuationWhy as W;
     let failed = |error| crate::prove::ProveError::maude("atom valuation unification", error);
     let non_unifiable_nodes =
         |i: &crate::constraint::constraints::NodeId, j: &crate::constraint::constraints::NodeId| {
@@ -485,25 +639,25 @@ fn partial_atom_valuation_with(
             };
             // HS guard order: `j before i` wins over `i before j` on a cycle.
             if ni == nj {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Ordinary)));
             }
             if sys.always_before_with(ab_adj, &nj, &ni) {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Ordinary)));
             }
             if sys.always_before_with(ab_adj, &ni, &nj) {
-                return Ok(Some(true));
+                return Ok(Some((true, W::Ordinary)));
             }
             if sys.is_last(&ni) && sys.is_in_trace(&nj) {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Last)));
             }
             if sys.is_last(&nj) && sys.is_in_trace(&ni) && non_unifiable_nodes(&ni, &nj)? {
-                return Ok(Some(true));
+                return Ok(Some((true, W::Last)));
             }
             None
         }
         ProtoAtom::EqE(x, y) => {
             if x == y {
-                return Ok(Some(true));
+                return Ok(Some((true, W::Ordinary)));
             }
             // HS asks `unifiableLNTerms` before reading node ids.
             let unifiers = maude
@@ -513,17 +667,20 @@ fn partial_atom_valuation_with(
                 }])
                 .map_err(failed)?;
             if unifiers.is_empty() {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Ordinary)));
             }
             use tamarin_term::lterm::lterm_node_id;
             let (Some(ni), Some(nj)) = (lterm_node_id(x), lterm_node_id(y)) else {
                 return Ok(None);
             };
-            if sys.always_before_with(ab_adj, &ni, &nj)
-                || sys.always_before_with(ab_adj, &nj, &ni)
-                || non_unifiable_nodes(&ni, &nj)?
-            {
-                return Ok(Some(false));
+            if sys.always_before_with(ab_adj, &ni, &nj) {
+                return Ok(Some((false, W::Ordinary)));
+            }
+            if sys.always_before_with(ab_adj, &nj, &ni) {
+                return Ok(Some((false, W::Ordinary)));
+            }
+            if non_unifiable_nodes(&ni, &nj)? {
+                return Ok(Some((false, W::Ordinary)));
             }
             None
         }
@@ -532,19 +689,19 @@ fn partial_atom_valuation_with(
                 return Ok(None);
             };
             // `ActionG i fa` membership counts solved goals too.
-            for (g, _st) in sys.goals.iter() {
+            for (g, _) in sys.goals.iter() {
                 if let crate::constraint::constraints::Goal::Action(gi, gfa) = g
                     && gi == &n
                     && gfa == lnfa
                 {
-                    return Ok(Some(true));
+                    return Ok(Some((true, W::Ordinary)));
                 }
             }
             let Some(rule) = node_rule.get(&n).copied() else {
                 return Ok(None);
             };
-            if rule.actions.iter().any(|a| a == lnfa) {
-                return Ok(Some(true));
+            if rule.actions.contains(lnfa) {
+                return Ok(Some((true, W::Ordinary)));
             }
             // False when no action unifies with `fa`.
             for a in &rule.actions {
@@ -552,7 +709,7 @@ fn partial_atom_valuation_with(
                     return Ok(None);
                 }
             }
-            Some(false)
+            Some((false, W::Ordinary))
         }
         ProtoAtom::Last(t) => {
             let Some(n) = eq_node_id(t) else {
@@ -561,26 +718,28 @@ fn partial_atom_valuation_with(
             // HS `Last i` (Simplify.hs); `nodesAfter` walks `rawLessRel`,
             // which includes unsolved chains.
             if sys.is_last(&n) {
-                return Ok(Some(true));
+                return Ok(Some((true, W::Last)));
             }
             if crate::constraint::solver::goals::reachable_set_adj(ab_adj.map(), &n, false)
                 .iter()
                 .any(|j| sys.is_in_trace(j))
             {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Last)));
             }
             // Final fallback: if there's a recorded last_atom and it's
             // non-unifiable with n, then n cannot be last.
             if let Some(la) = &sys.last_atom
                 && non_unifiable_nodes(&n, la)?
             {
-                return Ok(Some(false));
+                return Ok(Some((false, W::Last)));
             }
             None
         }
         // HS `Subterm small big -> isTrueFalse reducible (Just sst) (small, big)`
         // (Simplify.hs).
-        ProtoAtom::Subterm(small, big) => subterms.is_true_false(small, big),
+        ProtoAtom::Subterm(small, big) => {
+            subterms.is_true_false(small, big).map(|b| (b, W::Ordinary))
+        }
         _ => None,
     })
 }
@@ -617,7 +776,7 @@ fn insert_implied_formulas_pass(
     use crate::atom::ProtoAtom;
     use crate::formula::Quantifier;
     use crate::guarded::Guarded;
-    use tamarin_term::lterm::{LNTerm, LVar};
+    use tamarin_term::lterm::LNTerm;
 
     fn has_existential(formula: &Guarded) -> bool {
         match formula {
@@ -640,31 +799,35 @@ fn insert_implied_formulas_pass(
     ));
     // `Stored.toList sFormulas ++ Stored.toList sLemmas`.
     use crate::constraint::system::formulas_in_set_order;
-    let universals: Vec<(Vec<LVar>, Vec<AAtom<LNTerm>>, Guarded)> =
-        formulas_in_set_order(&red.sys.formulas)
-            .into_iter()
-            .chain(formulas_in_set_order(&red.sys.lemmas))
-            .filter(|formula| stable || !has_existential(formula))
-            .filter_map(|f| match f {
-                Guarded::GGuarded {
-                    qua: Quantifier::All,
-                    ..
-                } => {
-                    let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
-                        .expect("the arm matched a universal GGuarded");
-                    Some((xs, new_guards, new_body))
-                }
-                // Upstream #958: non-universal safety assumptions (including
-                // false and ground Boolean formulas) still require reduction.
-                // An empty matching prefix emits the formula itself through the
-                // same dedup/insertion path. Existential reuse lemmas are not
-                // assumptions that may be forced into every proof state.
-                _ if crate::guarded::is_safety_formula(f) => {
-                    Some((Vec::new(), Vec::new(), f.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+    let universals: Vec<_> = formulas_in_set_order(&red.sys.formulas)
+        .into_iter()
+        .map(|f| ("formulas", f))
+        .chain(
+            formulas_in_set_order(&red.sys.lemmas)
+                .into_iter()
+                .map(|f| ("lemmas", f)),
+        )
+        .filter(|(_, formula)| stable || !has_existential(formula))
+        .filter_map(|(store, f)| match f {
+            Guarded::GGuarded {
+                qua: Quantifier::All,
+                ..
+            } => {
+                let (_, xs, new_guards, new_body) = crate::guarded::open_guarded(f, &mut fresh)
+                    .expect("the arm matched a universal GGuarded");
+                Some((store, f, xs, new_guards, new_body))
+            }
+            // Upstream #958: non-universal safety assumptions (including
+            // false and ground Boolean formulas) still require reduction.
+            // An empty matching prefix emits the formula itself through the
+            // same dedup/insertion path. Existential reuse lemmas are not
+            // assumptions that may be forced into every proof state.
+            _ if crate::guarded::is_safety_formula(f) => {
+                Some((store, f, Vec::new(), Vec::new(), f.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     let mut results = GuardResults {
         formulas: Vec::new(),
         ku: (stable && ku::needed(&red.sys)).then(ku::Demands::default),
@@ -673,8 +836,14 @@ fn insert_implied_formulas_pass(
         return Ok(SystemOutcome::Linear);
     }
 
-    // HS `allActions` (System.hs).
-    let sys_actions = red.sys.all_actions();
+    // Record positions during the same traversal as matching. Only actions
+    // used by a new clause instance need a JSON reference.
+    let cert_on = red.sys.cert_on();
+    let (sys_actions, positions): (Vec<_>, Vec<_>) = if cert_on {
+        red.sys.actions_with_positions().unzip()
+    } else {
+        (red.sys.all_actions(), Vec::new())
+    };
 
     // Lookup-only index of `sys_actions` by fact tag (HS `matchFact` compares
     // whole tags, so `!Mark` never matches `Mark`), ascending within a tag,
@@ -694,7 +863,14 @@ fn insert_implied_formulas_pass(
         .iter()
         .chain(red.sys.solved_formulas.iter())
         .all(|f| crate::guarded::normalise_stored_formula_cow(f).is_none()));
-    for (vars, guards, body) in &universals {
+    // Certificate export: for each implied formula, the clause it is an
+    // instance of.
+    let mut cert_events = Vec::new();
+    for (store, closed, vars, guards, body) in &universals {
+        // HS `prepare` / `sortGAtoms` (System.hs, Guarded.hs): actions, then
+        // equalities, drive matching in that order; the remaining atoms
+        // become preconditions of the instance.
+        // (with the place of each in the clause)
         let mut driving = Vec::new();
         let mut other_guards = Vec::new();
         for a in guards {
@@ -726,9 +902,20 @@ fn insert_implied_formulas_pass(
         } else {
             driving.sort_by_key(|a| matches!(a, ProtoAtom::EqE(..)));
         }
+
+        // Keep the proof record in the original guard order, including
+        // distinct occurrences of equal guards after scheduling.
+        let driving_idx: Vec<_> = if cert_on {
+            driving
+                .iter()
+                .map(|a| guards.iter().position(|g| std::ptr::eq(g, *a)).unwrap())
+                .collect()
+        } else {
+            Vec::new()
+        };
         // With no driving guards this emits the single empty-substitution
         // instance `gall [] otherAtoms succedent`.
-        try_match_all_guards(
+        try_match_all_guards_traced(
             &maude,
             vars,
             &driving,
@@ -738,13 +925,21 @@ fn insert_implied_formulas_pass(
             &red.sys,
             &other_guards,
             &mut results,
+            cert_on.then(|| CertWalk {
+                events: &mut cert_events,
+                clause: closed,
+                store,
+                positions: &positions,
+                driving_idx: &driving_idx,
+                picked: vec![None; guards.len()],
+            }),
         )?;
     }
     // An implication can itself supply a requested KU action. Let the
     // ordinary fixpoint settle before adding any missing witnesses.
     if !results.formulas.is_empty() {
         red.changed = ChangeIndicator::Changed;
-        return red.insert_formulas(results.formulas);
+        return red.insert_formulas_announced(results.formulas, &cert_events);
     }
     if let Some(demands) = results.ku {
         demands.apply(red, fresh.next_index())?;
@@ -752,10 +947,50 @@ fn insert_implied_formulas_pass(
     Ok(SystemOutcome::Linear)
 }
 
+/// The proof tests exercise the same walk without a recording.
+#[cfg(test)]
+pub(crate) fn try_match_all_guards(
+    maude: &tamarin_term::maude_proc::MaudeHandle,
+    vars: &[tamarin_term::lterm::LVar],
+    action_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    sys_actions: &[(crate::constraint::constraints::NodeId, &crate::fact::LNFact)],
+    actions_by_tag: &tamarin_utils::FastMap<crate::fact::FactTag, Vec<u32>>,
+    body: &crate::guarded::Guarded,
+    sys: &crate::constraint::system::System,
+    other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
+    out: &mut GuardResults,
+) -> Result<(), crate::prove::ProveError> {
+    try_match_all_guards_traced(
+        maude,
+        vars,
+        action_guards,
+        sys_actions,
+        actions_by_tag,
+        body,
+        sys,
+        other_guards,
+        out,
+        None,
+    )
+}
+
+/// References for universal clause instances emitted by the guard walk.
+struct CertWalk<'a> {
+    events: &'a mut Vec<serde_json::Value>,
+    clause: &'a crate::guarded::Guarded,
+    store: &'static str,
+    positions: &'a [Option<usize>],
+    /// Original position of each driving guard, before sorting.
+    driving_idx: &'a [usize],
+    /// The system action matched at each guard in clause order. Every
+    /// complete assignment fills every action slot. Other slots stay empty.
+    picked: Vec<Option<u32>>,
+}
+
 /// Try every assignment of system actions to the universal's action
 /// guards. For each consistent assignment that binds all universal
-/// vars, instantiate the body and add to `out.formulas`.
-pub(crate) fn try_match_all_guards(
+/// vars, instantiate the body and add to `new_formulas`.
+fn try_match_all_guards_traced(
     maude: &tamarin_term::maude_proc::MaudeHandle,
     vars: &[tamarin_term::lterm::LVar],
     action_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
@@ -768,6 +1003,7 @@ pub(crate) fn try_match_all_guards(
     sys: &crate::constraint::system::System,
     other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
     out: &mut GuardResults,
+    mut cert: Option<CertWalk<'_>>,
 ) -> Result<(), crate::prove::ProveError> {
     use crate::atom::ProtoAtom;
     use crate::guarded::subst_guarded;
@@ -789,6 +1025,7 @@ pub(crate) fn try_match_all_guards(
         sys: &crate::constraint::system::System,
         other_guards: &[&crate::atom::Atom<tamarin_term::lterm::LNTerm>],
         out: &mut GuardResults,
+        cert: &mut Option<CertWalk<'_>>,
     ) -> Result<(), crate::prove::ProveError> {
         if guard_idx == guards.len() {
             // Every driving guard matched: the instance is
@@ -805,15 +1042,56 @@ pub(crate) fn try_match_all_guards(
             let body_subst = subst_guarded(body, acc);
             // HS `insertImpliedFormulas` normalises each instance before its
             // membership test against both stores (150f5eba).
-            let implied = crate::guarded::normalise_stored_formula_owned(crate::guarded::gall(
-                Vec::new(),
-                surviving_gatoms,
-                body_subst,
-            ));
+            let raw = crate::guarded::gall(Vec::new(), surviving_gatoms, body_subst);
+            let (implied, raw) = if cert.is_some() {
+                (
+                    crate::guarded::normalise_stored_formula_owned(raw.clone()),
+                    Some(raw),
+                )
+            } else {
+                (crate::guarded::normalise_stored_formula_owned(raw), None)
+            };
             if !crate::guarded::stores_contains(&sys.formulas, &implied)
                 && !crate::guarded::stores_contains(&sys.solved_formulas, &implied)
                 && !out.formulas.contains(&implied)
             {
+                if let Some(cw) = cert.as_mut() {
+                    use crate::constraint::solver::cert;
+                    let inst: Vec<serde_json::Value> = vars
+                        .iter()
+                        .map(|v| {
+                            cert::term(&tamarin_term::apply::Apply::apply(
+                                tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(*v)),
+                                acc,
+                            ))
+                        })
+                        .collect();
+                    let guards = cw
+                        .picked
+                        .iter()
+                        .map(|chosen| {
+                            let Some(ai) = *chosen else {
+                                return serde_json::Value::Null;
+                            };
+                            let node = cert::var(&sys_actions[ai as usize].0);
+                            match cw.positions[ai as usize] {
+                                None => cert::object([("goal", node)]),
+                                Some(k) => cert::object([("node", node), ("act", k.into())]),
+                            }
+                        })
+                        .collect();
+                    let mut ev = cert::object([
+                        ("ev", "allInst".into()),
+                        ("clause", cert::formula(cw.clause)),
+                        ("store", cw.store.into()),
+                        ("inst", serde_json::Value::Array(inst)),
+                        ("guards", serde_json::Value::Array(guards)),
+                    ]);
+                    if let Some(raw) = raw.as_ref().filter(|raw| **raw != implied) {
+                        ev["instance"] = cert::formula(raw);
+                    }
+                    cw.events.push(ev);
+                }
                 out.formulas.push(implied);
             }
             return Ok(());
@@ -851,6 +1129,9 @@ pub(crate) fn try_match_all_guards(
                         let Some(combined) = combine_substs(acc, &subst_here) else {
                             continue;
                         };
+                        if let Some(cw) = cert.as_mut() {
+                            cw.picked[cw.driving_idx[guard_idx]] = Some(ai);
+                        }
                         rec(
                             maude,
                             vars,
@@ -864,6 +1145,7 @@ pub(crate) fn try_match_all_guards(
                             sys,
                             other_guards,
                             out,
+                            cert,
                         )?;
                     }
                 }
@@ -901,6 +1183,7 @@ pub(crate) fn try_match_all_guards(
                         sys,
                         other_guards,
                         out,
+                        cert,
                     )?;
                 }
             }
@@ -922,6 +1205,7 @@ pub(crate) fn try_match_all_guards(
         sys,
         other_guards,
         out,
+        &mut cert,
     )?;
     Ok(())
 }
@@ -1056,10 +1340,13 @@ fn match_skolemized(
 /// HS `merge solver candidates` (Simplify.hs) over `(key, payload, node)`
 /// candidates: group by key (ascending, stable), keep each group's first
 /// entry, and solve the payload equalities with `solve_payload_eqs` and the
-/// node-id equalities in every resulting branch.
+/// node-id equalities in every resulting branch.  `key_json` gives the
+/// certificate's `merge` event the key the group shares (its `term`).
 fn merge_candidates<K, P, F>(
     red: &mut Reduction,
+    why: &'static str,
     candidates: Vec<(K, P, crate::constraint::constraints::NodeId)>,
+    key_json: Option<&dyn Fn(&K) -> serde_json::Value>,
     solve_payload_eqs: F,
 ) -> Result<SystemOutcome, crate::prove::ProveError>
 where
@@ -1080,7 +1367,8 @@ where
         by_key.entry(key).or_default().push((i, payload));
     }
     let mut groups = Vec::new();
-    for (_key, group) in by_key {
+    let cert_on = red.sys.cert_on();
+    for (key, group) in by_key {
         if group.len() < 2 {
             continue;
         }
@@ -1102,22 +1390,28 @@ where
             }
         }
         if !node_eqs.is_empty() || !payload_eqs.is_empty() {
-            groups.push((payload_eqs, node_eqs));
+            let key = match key_json {
+                Some(f) if cert_on => f(&key),
+                _ => serde_json::Value::Null,
+            };
+            groups.push((payload_eqs, node_eqs, key));
         }
     }
     if groups.is_empty() {
         return Ok(SystemOutcome::Linear);
     }
-    merge_candidate_groups(red, &groups, &solve_payload_eqs)
+    merge_candidate_groups(red, why, &groups, &solve_payload_eqs)
 }
 
 type MergeGroup<P> = (
     Vec<tamarin_term::rewriting::Equal<P>>,
     Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>>,
+    serde_json::Value,
 );
 
 fn merge_candidate_groups<P, F>(
     red: &mut Reduction,
+    why: &'static str,
     mut groups: &[MergeGroup<P>],
     solve_payload_eqs: &F,
 ) -> Result<SystemOutcome, crate::prove::ProveError>
@@ -1128,13 +1422,13 @@ where
         &[tamarin_term::rewriting::Equal<P>],
     ) -> std::result::Result<SystemOutcome, crate::prove::ProveError>,
 {
-    while let Some(((payload_eqs, node_eqs), rest)) = groups.split_first() {
-        match merge_candidate_group(red, payload_eqs, node_eqs, solve_payload_eqs)? {
+    while let Some(((payload_eqs, node_eqs, key), rest)) = groups.split_first() {
+        match merge_candidate_group(red, why, payload_eqs, node_eqs, key, solve_payload_eqs)? {
             SystemOutcome::Linear => groups = rest,
             SystemOutcome::Contradictory => return Ok(SystemOutcome::Contradictory),
             SystemOutcome::Cases(arms) => {
                 return red.continue_in_arms(arms, |branch| {
-                    merge_candidate_groups(branch, rest, solve_payload_eqs)
+                    merge_candidate_groups(branch, why, rest, solve_payload_eqs)
                 });
             }
         }
@@ -1144,8 +1438,10 @@ where
 
 fn merge_candidate_group<P, F>(
     red: &mut Reduction,
+    why: &'static str,
     payload_eqs: &[tamarin_term::rewriting::Equal<P>],
     node_eqs: &[tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>],
+    key: &serde_json::Value,
     solve_payload_eqs: &F,
 ) -> Result<SystemOutcome, crate::prove::ProveError>
 where
@@ -1155,6 +1451,15 @@ where
         &[tamarin_term::rewriting::Equal<P>],
     ) -> std::result::Result<SystemOutcome, crate::prove::ProveError>,
 {
+    if !node_eqs.is_empty() {
+        cert_merge(
+            red,
+            &node_eqs[0].lhs,
+            node_eqs.iter().map(|e| &e.rhs),
+            why,
+            key,
+        );
+    }
     if payload_eqs.is_empty() {
         return merge_candidate_node_eqs(red, node_eqs);
     }
@@ -1216,6 +1521,13 @@ fn enforce_fresh_node_uniqueness_pass(
             .skip(1)
             .map(|i| tamarin_term::rewriting::Equal { lhs: keep, rhs: i })
             .collect();
+        cert_merge(
+            red,
+            &keep,
+            eqs.iter().map(|e| &e.rhs),
+            "fresh",
+            &serde_json::Value::Null,
+        );
         let res = red.solve_node_id_eqs(&eqs);
         match complete_solve(red, res)? {
             SystemOutcome::Linear => {}
@@ -1244,7 +1556,8 @@ fn enforce_ku_action_uniqueness_pass(
         .collect();
     // Haskell's `enforceFreshAndKuNodeUniqueness` merges the KU actions with
     // `solveFactEqs SplitNow` as the `merge` solver.
-    merge_candidates(red, acts, |red, eqs| {
+    let term = |m: &LNTerm| crate::constraint::solver::cert::term(m);
+    merge_candidates(red, "ku", acts, Some(&term), |red, eqs| {
         red.solve_fact_eqs(
             crate::constraint::solver::reduction::SplitStrategy::SplitNow,
             eqs,
@@ -1402,7 +1715,8 @@ fn enforce_kd_fact_uniqueness_pass(
         .into_iter()
         .map(|(i, ru, m)| (m.clone(), ru.clone(), i))
         .collect();
-    merge_candidates(red, kd_concs, |red, eqs| {
+    let term = |m: &LNTerm| crate::constraint::solver::cert::term(m);
+    merge_candidates(red, "kd", kd_concs, Some(&term), |red, eqs| {
         red.solve_rule_eqs(
             crate::constraint::solver::reduction::SplitStrategy::SplitNow,
             eqs,
@@ -1553,6 +1867,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
     let mut new_lesses: Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
+        &LVar,
     )> = Vec::new();
 
     // Containment is `elemNotBelowReducible`, through the `floodFill` of the
@@ -1620,7 +1935,7 @@ pub(crate) fn enforce_fresh_ordering_pass(
     let mut less_idx: Option<crate::constraint::system::LessIndex> = None;
 
     for (sup_id, fresh_var) in &suppliers {
-        for (idx, (other_id, _)) in nodes_snapshot.iter().enumerate() {
+        for (idx, (other_id, other_rule)) in nodes_snapshot.iter().enumerate() {
             if other_id == sup_id {
                 continue;
             }
@@ -1648,20 +1963,58 @@ pub(crate) fn enforce_fresh_ordering_pass(
             if less_idx.is_none() {
                 less_idx = Some(red.sys.build_less_index());
             }
+            // Certificate export, when the insertion changes the system: the
+            // witness is the fresh variable, the node with its `Fr` premise,
+            // and where `other_id` holds it (or a term the subterm store says
+            // contains it) outside a reducible symbol.
+            let cert_new = red.sys.cert_on()
+                && red.sys.less_insert_changes(
+                    &LessAtom::new(*sup_id, *other_id, Reason::Fresh),
+                    less_idx.as_ref(),
+                );
+            let compact = cert_new && direct && red.ctx.lean_certificate();
+            cert_less(red, cert_new, sup_id, other_id, Reason::Fresh, || {
+                use crate::constraint::solver::cert;
+                // The ordering already names both nodes. Lean checks the
+                // presence of the fresh variable at the second node.
+                if compact {
+                    return cert::var(fresh_var);
+                }
+                let mut found = serde_json::Value::Null;
+                let fresh_term = Term::Lit(Lit::Var(*fresh_var));
+                let via = containing_by_fresh
+                    .get(fresh_var)
+                    .into_iter()
+                    .flat_map(|c| c.iter());
+                for v in std::iter::once(&fresh_term).chain(via) {
+                    let place = cert::find_place(other_rule, |outer| {
+                        crate::tools::subterm_store::elem_not_below_reducible(reducible, v, outer)
+                    });
+                    if !place.is_null() {
+                        found = serde_json::json!({"place": place, "contains": cert::term(v)});
+                        break;
+                    }
+                }
+                serde_json::json!({
+                    "fresh": cert::var(fresh_var),
+                    "supplier": cert::var(sup_id),
+                    "at": found,
+                })
+            });
             if red.sys.add_less_indexed(
                 LessAtom::new(*sup_id, *other_id, Reason::Fresh),
                 less_idx.as_mut().unwrap(),
             ) {
                 red.changed = ChangeIndicator::Changed;
             }
-            new_lesses.push((*sup_id, *other_id));
+            new_lesses.push((*sup_id, *other_id, fresh_var));
         }
     }
 
     // `enhancedLesses`: `last (route i) < j` when the whole route tail is
     // non-unifiable with `j` (csf23-subterms FreshOrderingTest::Order2).
     let supplier_ids: std::collections::BTreeSet<_> = suppliers.iter().map(|(id, _)| *id).collect();
-    for (i, j) in &new_lesses {
+    for (i, j, fresh_var) in &new_lesses {
         if !supplier_ids.contains(i) {
             continue;
         } // i must be a frI
@@ -1689,6 +2042,20 @@ pub(crate) fn enforce_fresh_ordering_pass(
         if less_idx.is_none() {
             less_idx = Some(red.sys.build_less_index());
         }
+        // the witness: the ordering of the supplier `i` before `j` above, and
+        // the route from `i` whose tail is non-unifiable with `j`
+        let cert_new = red.sys.cert_on()
+            && red
+                .sys
+                .less_insert_changes(&LessAtom::new(last, *j, Reason::Fresh), less_idx.as_ref());
+        cert_less(red, cert_new, &last, j, Reason::Fresh, || {
+            use crate::constraint::solver::cert;
+            serde_json::json!({
+                "route": rs.iter().map(cert::var).collect::<Vec<_>>(),
+                "supplier": cert::var(i),
+                "fresh": cert::var(fresh_var),
+            })
+        });
         if red.sys.add_less_indexed(
             LessAtom::new(last, *j, Reason::Fresh),
             less_idx.as_mut().unwrap(),
@@ -1724,71 +2091,123 @@ fn enforce_edge_uniqueness_pass(
     // equates the node ids; `substSystem` merges the nodes later.
     let mut by_tgt: std::collections::BTreeMap<
         crate::constraint::constraints::NodePrem,
-        Vec<crate::constraint::constraints::NodeConc>,
+        Vec<&crate::constraint::constraints::Edge>,
     > = std::collections::BTreeMap::new();
     let mut by_src: std::collections::BTreeMap<
         crate::constraint::constraints::NodeConc,
-        Vec<crate::constraint::constraints::NodePrem>,
+        Vec<&crate::constraint::constraints::Edge>,
     > = std::collections::BTreeMap::new();
     // HS groups `S.toList sEdges`.
     for e in red.sys.edges_in_set_order() {
-        by_tgt.entry(e.tgt).or_default().push(e.src);
-        by_src.entry(e.src).or_default().push(e.tgt);
+        by_tgt.entry(e.tgt).or_default().push(e);
+        by_src.entry(e.src).or_default().push(e);
     }
     let mut node_eqs: Vec<tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>> =
         Vec::new();
-    let mut conc_idx_clash = false;
-    let mut prem_idx_clash = false;
+    let cert_on = red.sys.cert_on();
+    let mut behind = Vec::new();
+    let mut clash = Vec::new();
     for (_tgt, srcs) in by_tgt {
         if srcs.len() < 2 {
             continue;
         }
         let keep = &srcs[0];
         for other in srcs.iter().skip(1) {
-            if keep.1 != other.1 {
-                conc_idx_clash = true;
+            if keep.src.1 != other.src.1 {
+                clash.push(((*keep).clone(), (*other).clone()));
                 continue;
             }
+            if keep.src.0 == other.src.0 {
+                continue;
+            }
+            if cert_on {
+                behind.push(((*keep).clone(), (*other).clone()));
+            }
             node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
+                lhs: keep.src.0,
+                rhs: other.src.0,
             });
         }
     }
-    if conc_idx_clash {
-        red.mark_contradictory();
-        return Ok(SystemOutcome::Contradictory);
-    }
-    for (src, prems) in by_src {
-        if prems.len() < 2 {
-            continue;
-        }
-        if !linear_concs.contains(&src) {
-            continue;
-        }
-        let keep = &prems[0];
-        for other in prems.iter().skip(1) {
-            if keep.1 != other.1 {
-                prem_idx_clash = true;
+    if clash.is_empty() {
+        for (src, prems) in by_src {
+            if prems.len() < 2 {
                 continue;
             }
-            node_eqs.push(tamarin_term::rewriting::Equal {
-                lhs: keep.0,
-                rhs: other.0,
-            });
+            if !linear_concs.contains(&src) {
+                continue;
+            }
+            let keep = &prems[0];
+            for other in prems.iter().skip(1) {
+                if keep.tgt.1 != other.tgt.1 {
+                    clash.push(((*keep).clone(), (*other).clone()));
+                    continue;
+                }
+                if keep.tgt.0 == other.tgt.0 {
+                    continue;
+                }
+                if cert_on {
+                    behind.push(((*keep).clone(), (*other).clone()));
+                }
+                node_eqs.push(tamarin_term::rewriting::Equal {
+                    lhs: keep.tgt.0,
+                    rhs: other.tgt.0,
+                });
+            }
         }
     }
-    if prem_idx_clash {
+    if !clash.is_empty() {
+        // Certificate export: the nodes merged so far and those whose edges
+        // clash, which closes the branch.
+        cert_merge_edges(red, &node_eqs, &behind, &clash);
+        red.sys.cert_prune_with("edgeIndex", || {
+            use crate::constraint::solver::cert::{conc_pos, prem_pos};
+            let (a, b) = &clash[0];
+            vec![(
+                "witness",
+                serde_json::json!([
+                    [conc_pos(&a.src), prem_pos(&a.tgt)],
+                    [conc_pos(&b.src), prem_pos(&b.tgt)]
+                ]),
+            )]
+        });
         red.mark_contradictory();
         return Ok(SystemOutcome::Contradictory);
     }
-    node_eqs.retain(|e| e.lhs != e.rhs);
     if node_eqs.is_empty() {
         return Ok(SystemOutcome::Linear);
     }
+    cert_merge_edges(red, &node_eqs, &behind, &[]);
     let res = red.solve_node_id_eqs(&node_eqs);
     red.changed = ChangeIndicator::Changed;
     complete_solve(red, res)
+}
+
+/// The ground of a formula of [`simp_injective_fact_eq_mon_pass`] (`null`
+/// without a witness, that is, without a certificate).
+fn injective_ground(witness: serde_json::Value) -> serde_json::Value {
+    if witness.is_null() {
+        return witness;
+    }
+    serde_json::json!({"why": "injective facts", "witness": witness})
+}
+
+/// Where position `pos` of `trimmedPairTerms` is in the fact, for the
+/// behaviours of its tag (one list per argument after the first): the
+/// argument (0 is the first term) and the number of leaves of the
+/// right-nested pair that the behaviour gives that argument.
+fn trimmed_place(
+    behaviours: &[Vec<crate::tools::injective_fact_instances::MonotonicBehaviour>],
+    pos: usize,
+) -> (usize, usize) {
+    let mut at = pos;
+    for (k, b) in behaviours.iter().enumerate() {
+        if at < b.len() {
+            return (k + 1, b.len());
+        }
+        at -= b.len();
+    }
+    (0, 0)
 }
 
 /// Lift a `NodeId` (an `LVar` of sort Node) to an `LNTerm` variable —
@@ -1797,17 +2216,22 @@ fn node_id_to_lnterm(n: &crate::constraint::constraints::NodeId) -> tamarin_term
     tamarin_term::term::Term::Lit(tamarin_term::vterm::Lit::Var(*n))
 }
 
-/// HS `simpInjectiveFactEqMon` (Simplify.hs): for two nodes using the same
-/// injective fact instance, emit the cases (1)-(5) equalities, inequalities
-/// and orderings implied by each position's monotonic behaviour. Cases (6)
-/// and (6.1) are commented out upstream.
-fn simp_injective_fact_eq_mon_pass(
-    red: &mut Reduction,
-) -> Result<SystemOutcome, crate::prove::ProveError> {
+/// What [`simp_injective_fact_eq_mon_pass`] derives in `red`, without
+/// changing it: the formulas of cases (1), (2) and (4) with the
+/// certificate's ground of each, and the less atoms of cases (3) and (5)
+/// with their witnesses; `None` when no pair of nodes can contribute.
+///
+/// With `unguarded`, the less atoms are derived also where the system
+/// already orders the two nodes (the certificate's witnesses of atoms that
+/// a source case brings, re-derived at the application).
+pub(crate) fn simp_injective_fact_eq_mon_derive(
+    red: &Reduction,
+    unguarded: bool,
+) -> Result<Option<InjectiveMonDerived>, crate::prove::ProveError> {
     use crate::tools::injective_fact_instances::MonotonicBehaviour;
 
     if red.ctx.injective_fact_insts.is_empty() {
-        return Ok(SystemOutcome::Linear);
+        return Ok(None);
     }
     // HS `getPairs`: per injective tag (in set order), `behaviourTerms` maps
     // each node, in `M.toList` order, to its `trimmedPairTerms` premises
@@ -1816,7 +2240,9 @@ fn simp_injective_fact_eq_mon_pass(
     // So is a premise whose leaves are all `Unstable` or `Unspecified`:
     // `simpSingle` yields nothing for those, and both sides of a pair share
     // the tag's behaviours, so none of its pairs can contribute.
+    // (with the index of the premise, for the certificate)
     type BehaviourTerms = Vec<(
+        usize,
         tamarin_term::lterm::LNTerm,
         Vec<(MonotonicBehaviour, tamarin_term::lterm::LNTerm)>,
     )>;
@@ -1832,13 +2258,15 @@ fn simp_injective_fact_eq_mon_pass(
                     let terms: BehaviourTerms = rule
                         .premises
                         .iter()
-                        .filter(|prem| prem.tag == *tag)
-                        .filter_map(|prem| {
+                        .enumerate()
+                        .filter(|(_, prem)| prem.tag == *tag)
+                        .filter_map(|(idx, prem)| {
                             crate::tools::injective_fact_instances::trimmed_pair_terms(
                                 prem, behaviours,
                             )
+                            .map(|(first, pairs)| (idx, first, pairs))
                         })
-                        .filter(|(_, pairs)| {
+                        .filter(|(_, _, pairs)| {
                             pairs.iter().any(|(bh, _)| {
                                 !matches!(
                                     bh,
@@ -1854,7 +2282,7 @@ fn simp_injective_fact_eq_mon_pass(
         .collect();
     // Pairs need two distinct nodes of the same tag.
     if per_tag.iter().all(|nodes| nodes.len() < 2) {
-        return Ok(SystemOutcome::Linear);
+        return Ok(None);
     }
 
     // HS `inequalities`: the stored `¬(s = t)` formulas, probed in both
@@ -1899,26 +2327,14 @@ fn simp_injective_fact_eq_mon_pass(
         }
         set
     };
-    // HS `oldFormulas = sFormulas ∪ sSolvedFormulas`, for change detection.
-    let formula_set = |red: &Reduction| -> Vec<std::sync::Arc<crate::guarded::Guarded>> {
-        let mut v: Vec<std::sync::Arc<crate::guarded::Guarded>> = red
-            .sys
-            .formulas
-            .iter()
-            .chain(red.sys.solved_formulas.iter())
-            .cloned()
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    };
-    let old_formulas = formula_set(red);
     // Cases (1), (2) and (4) become formulas, (3) and (5) less atoms.
     let mut new_formulas: Vec<crate::guarded::Guarded> = Vec::new();
     let mut new_lesses: Vec<(
         crate::constraint::constraints::NodeId,
         crate::constraint::constraints::NodeId,
+        serde_json::Value,
     )> = Vec::new();
+    let cert_on = red.sys.cert_on();
     let reducible = red.ctx.maude.maude_sig().reducible_fun_syms_fast.clone();
     // HS `triviallySmaller` / `triviallyNotSmaller`.
     let valuation =
@@ -1933,25 +2349,56 @@ fn simp_injective_fact_eq_mon_pass(
     // HS `paired`: premises with the same first term on different nodes,
     // `((b, s), (_, t)) <- zip ss tt`.
     let ab_adj = red.sys.build_always_before_adj();
-    let paired = per_tag.iter().flat_map(|nodes| {
-        nodes.iter().flat_map(move |(i, l1)| {
-            nodes
-                .iter()
-                .filter(move |(j, _)| j != i)
-                .flat_map(move |(j, l2)| {
-                    l1.iter().flat_map(move |(first_i, ss)| {
-                        l2.iter()
-                            .filter(move |(first_j, _)| first_j == first_i)
-                            .flat_map(move |(_, tt)| {
-                                ss.iter()
-                                    .zip(tt)
-                                    .map(move |((bh, s), (_, t))| (bh, (i, s), (j, t)))
-                            })
+    let paired = per_tag
+        .iter()
+        .zip(red.ctx.injective_fact_insts.iter())
+        .flat_map(|(nodes, (_, behaviours))| {
+            nodes.iter().flat_map(move |(i, l1)| {
+                nodes
+                    .iter()
+                    .filter(move |(j, _)| j != i)
+                    .flat_map(move |(j, l2)| {
+                        l1.iter().flat_map(move |(pi, first_i, ss)| {
+                            l2.iter()
+                                .filter(move |(_, first_j, _)| first_j == first_i)
+                                .flat_map(move |(pj, _, tt)| {
+                                    ss.iter().zip(tt).enumerate().map(
+                                        move |(pos, ((bh, s), (_, t)))| {
+                                            ((behaviours, pos), bh, (i, *pi, s), (j, *pj, t))
+                                        },
+                                    )
+                                })
+                        })
                     })
-                })
-        })
-    });
-    for (bh, (i, s), (j, t)) in paired {
+            })
+        });
+    // Cases (1), (2) and (4): the certificate's ground of each formula, in
+    // the order of `new_formulas`.
+    let mut formula_grounds: Vec<serde_json::Value> = Vec::new();
+    for ((behaviours, pos), bh, (i, pi, s), (j, pj, t)) in paired {
+        // Certificate export: the witness of a formula of case (1), (2) or
+        // (4) or a less atom of case (3) or (5): the case (for (3) and (5)
+        // the subterm relation the store decides, `smaller`: `s` is a
+        // strict subterm of `t`, `notSmaller`: it is not, together with the
+        // stored `s != t`), the behaviour at the place `pos` among the
+        // trimmed position terms (`trimmedPairTerms`), the two nodes and
+        // their premises, and where `pos` is: in the right-nested pair of
+        // `width` leaves at argument `arg` of the fact.
+        let cert_w = |case: &str| {
+            use crate::constraint::solver::cert;
+            if !cert_on {
+                return serde_json::Value::Null;
+            }
+            let (arg, width) = trimmed_place(behaviours, pos);
+            serde_json::json!({
+                "case": case,
+                "behaviour": format!("{bh:?}"),
+                "nodes": [cert::var(i), cert::var(j)],
+                "prems": [pi, pj],
+                "arg": arg,
+                "width": width,
+            })
+        };
         // `simpSingle` turns decreasing positions into increasing
         // ones with the node ids swapped.
         let (eff_bh, ii, jj) = match bh {
@@ -1968,6 +2415,7 @@ fn simp_injective_fact_eq_mon_pass(
                     crate::formula::lift_free(s),
                     crate::formula::lift_free(t),
                 )));
+                formula_grounds.push(injective_ground(cert_w("constant")));
             }
             // Each case has its own guard, so several can fire
             // together; e.g. (2) and (5) with a stale `s ≠ t` give
@@ -1976,11 +2424,13 @@ fn simp_injective_fact_eq_mon_pass(
                 let ab_ij = red.sys.always_before_with(&ab_adj, ii, jj);
                 let ab_ji = red.sys.always_before_with(&ab_adj, jj, ii);
                 // (2)
-                if s == t && ii != jj {
+                let same_term = s == t && ii != jj;
+                if same_term {
                     new_formulas.push(crate::guarded::Guarded::Atom(crate::atom::ProtoAtom::EqE(
                         crate::formula::lift_free(&node_id_to_lnterm(ii)),
                         crate::formula::lift_free(&node_id_to_lnterm(jj)),
                     )));
+                    formula_grounds.push(injective_ground(cert_w("sameTerm")));
                 }
                 // (4)
                 let comparable = ab_ij || ab_ji;
@@ -1996,48 +2446,104 @@ fn simp_injective_fact_eq_mon_pass(
                         crate::guarded::gfalse(),
                     );
                     new_formulas.push(neg);
+                    formula_grounds.push(injective_ground(cert_w("comparable")));
+                    // Both facts follow from the same two premises. Lean
+                    // merges the nodes as soon as it sees the equation,
+                    // which can lose one of the premise indices. In Lean
+                    // replay store the message inequality before that merge.
+                    if same_term && red.ctx.lean_certificate() {
+                        let n = new_formulas.len();
+                        new_formulas.swap(n - 2, n - 1);
+                        formula_grounds.swap(n - 2, n - 1);
+                    }
                 }
                 // (3)
-                if trivially_smaller(s, t) && !ab_ij {
-                    new_lesses.push((*ii, *jj));
+                if trivially_smaller(s, t) && (unguarded || !ab_ij) {
+                    new_lesses.push((*ii, *jj, cert_w("smaller")));
                 }
                 // (5)
                 if trivially_not_smaller(s, t)
-                    && !ab_ji
+                    && (unguarded || !ab_ji)
                     && (inequalities.contains(&(s.clone(), t.clone()))
                         || inequalities.contains(&(t.clone(), s.clone())))
                 {
-                    new_lesses.push((*jj, *ii));
+                    new_lesses.push((*jj, *ii, cert_w("notSmaller")));
                 }
             }
             // Only the less atoms (3) and (5) of the strict case.
             MonotonicBehaviour::Increasing => {
-                if trivially_smaller(s, t) && !red.sys.always_before_with(&ab_adj, ii, jj) {
-                    new_lesses.push((*ii, *jj));
+                if trivially_smaller(s, t)
+                    && (unguarded || !red.sys.always_before_with(&ab_adj, ii, jj))
+                {
+                    new_lesses.push((*ii, *jj, cert_w("smaller")));
                 }
                 if trivially_not_smaller(s, t)
-                    && !red.sys.always_before_with(&ab_adj, jj, ii)
+                    && (unguarded || !red.sys.always_before_with(&ab_adj, jj, ii))
                     && (inequalities.contains(&(s.clone(), t.clone()))
                         || inequalities.contains(&(t.clone(), s.clone())))
                 {
-                    new_lesses.push((*jj, *ii));
+                    new_lesses.push((*jj, *ii, cert_w("notSmaller")));
                 }
             }
             _ => {}
         }
     }
+    Ok(Some((new_formulas, formula_grounds, new_lesses)))
+}
+
+/// The formulas with their grounds and the less atoms with their witnesses
+/// that [`simp_injective_fact_eq_mon_derive`] gives.
+pub(crate) type InjectiveMonDerived = (
+    Vec<crate::guarded::Guarded>,
+    Vec<serde_json::Value>,
+    Vec<(
+        crate::constraint::constraints::NodeId,
+        crate::constraint::constraints::NodeId,
+        serde_json::Value,
+    )>,
+);
+
+/// HS `simpInjectiveFactEqMon` (Simplify.hs): for two nodes using the same
+/// injective fact instance, emit the cases (1)-(5) equalities, inequalities
+/// and orderings implied by each position's monotonic behaviour. Cases (6)
+/// and (6.1) are commented out upstream.
+fn simp_injective_fact_eq_mon_pass(
+    red: &mut Reduction,
+) -> Result<SystemOutcome, crate::prove::ProveError> {
+    let Some((new_formulas, formula_grounds, new_lesses)) =
+        simp_injective_fact_eq_mon_derive(red, false)?
+    else {
+        return Ok(SystemOutcome::Linear);
+    };
+    // HS `oldFormulas = sFormulas ∪ sSolvedFormulas`, for change detection.
+    let formula_set = |red: &Reduction| -> Vec<std::sync::Arc<crate::guarded::Guarded>> {
+        let mut v: Vec<std::sync::Arc<crate::guarded::Guarded>> = red
+            .sys
+            .formulas
+            .iter()
+            .chain(red.sys.solved_formulas.iter())
+            .cloned()
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let old_formulas = formula_set(red);
     // `mapM_ insertFormula newFormulas`, then `mapM_ insertLess newLesses`.
     let any_new_lesses = !new_lesses.is_empty();
     let insert_lesses = |red: &mut Reduction| {
-        for &(sm, lg) in &new_lesses {
-            red.insert_less(crate::constraint::constraints::LessAtom::new(
-                sm,
-                lg,
-                crate::constraint::constraints::Reason::InjectiveFacts,
-            ));
+        for (sm, lg, witness) in &new_lesses {
+            red.insert_less_witnessed(
+                crate::constraint::constraints::LessAtom::new(
+                    *sm,
+                    *lg,
+                    crate::constraint::constraints::Reason::InjectiveFacts,
+                ),
+                || witness.clone(),
+            );
         }
     };
-    match red.insert_formulas(new_formulas)? {
+    match red.insert_formulas_grounded(new_formulas, formula_grounds)? {
         SystemOutcome::Linear => insert_lesses(red),
         SystemOutcome::Contradictory => return Ok(SystemOutcome::Contradictory),
         SystemOutcome::Cases(arms) => {
@@ -2420,8 +2926,102 @@ fn propagate_subterm_obvious(
     if changed_store || changed_goals || changed_formulas {
         red.changed = ChangeIndicator::Changed;
     }
+    if changed_formulas {
+        red.sys
+            .cert_emit(|| crate::constraint::solver::cert::subterm_inferences(&new_formulas));
+    }
     // `forM_ formulas insertFormula`, in derivation order.
     red.insert_formulas(new_formulas)
+}
+
+/// Certificate event: the nodes `remove` merge into `keep`, for `why`;
+/// `term` is the term the merged facts share (`null`: none recorded).
+fn cert_merge<'a>(
+    red: &mut Reduction,
+    keep: &crate::constraint::constraints::NodeId,
+    remove: impl Iterator<Item = &'a crate::constraint::constraints::NodeId>,
+    why: &str,
+    term: &serde_json::Value,
+) {
+    red.sys.cert_emit(|| {
+        let mut ev = serde_json::json!({
+            "ev": "merge",
+            "keep": crate::constraint::solver::cert::var(keep),
+            "remove": remove.map(crate::constraint::solver::cert::var).collect::<Vec<_>>(),
+            "why": why,
+        });
+        if !term.is_null() {
+            ev["term"] = term.clone();
+        }
+        ev
+    });
+}
+
+/// Certificate event for an ordering that a pass adds without going through
+/// `Reduction::insert_less`.
+fn cert_less(
+    red: &mut Reduction,
+    new: bool,
+    i: &crate::constraint::constraints::NodeId,
+    j: &crate::constraint::constraints::NodeId,
+    reason: crate::constraint::constraints::Reason,
+    witness: impl FnOnce() -> serde_json::Value,
+) {
+    if !new {
+        return;
+    }
+    red.sys.cert_emit(|| {
+        let mut ev = super::reduction::cert_less_event(
+            &crate::constraint::constraints::LessAtom::new(*i, *j, reason),
+        );
+        ev["witness"] = witness();
+        ev
+    });
+}
+
+/// Certificate event: nodes that the uniqueness of edges makes equal, and
+/// those whose edges clash (which closes the branch); `behind[k]` is the
+/// pair of edges behind `node_eqs[k]`.
+fn cert_merge_edges(
+    red: &mut Reduction,
+    node_eqs: &[tamarin_term::rewriting::Equal<crate::constraint::constraints::NodeId>],
+    behind: &[(
+        crate::constraint::constraints::Edge,
+        crate::constraint::constraints::Edge,
+    )],
+    clash: &[(
+        crate::constraint::constraints::Edge,
+        crate::constraint::constraints::Edge,
+    )],
+) {
+    // the nodes of a clash: the sources of two edges into one premise, the
+    // targets of two edges out of one conclusion
+    let clash_nodes = clash.iter().map(|(a, b)| {
+        if a.tgt == b.tgt {
+            (&a.src.0, &b.src.0)
+        } else {
+            (&a.tgt.0, &b.tgt.0)
+        }
+    });
+    red.sys.cert_emit(|| {
+        use crate::constraint::solver::cert::{conc_pos, prem_pos};
+        let edge = |e: &crate::constraint::constraints::Edge| {
+            serde_json::json!([conc_pos(&e.src), prem_pos(&e.tgt)])
+        };
+        serde_json::json!({
+            "ev": "mergeEdges",
+            // (no equation of `node_eqs` is trivial)
+            "eqs": crate::constraint::solver::cert::var_pairs(
+                node_eqs.iter().map(|e| (&e.lhs, &e.rhs)).chain(clash_nodes)
+            ),
+            // the two edges behind each pair of `eqs`, in its order
+            "edges": behind
+                .iter()
+                .chain(clash)
+                .map(|(a, b)| serde_json::json!([edge(a), edge(b)]))
+                .collect::<Vec<_>>(),
+        })
+    });
 }
 
 #[cfg(test)]

@@ -326,3 +326,26 @@ fn forbidden_constr_chain_fires_on_two_trivial_xor_instances() {
         &std::cell::OnceCell::new()
     ));
 }
+
+/// The certificate's witness of `Cyclic`: a cycle of the relation, each step
+/// an edge, closing on its first node; a path for `NodeAfterLast`.
+#[test]
+fn find_cycle_and_find_path_follow_edges() {
+    let mut adj: tamarin_utils::FastMap<NodeId, Vec<NodeId>> = Default::default();
+    adj.insert(n("a"), vec![n("b")]);
+    adj.insert(n("b"), vec![n("c"), n("d")]);
+    adj.insert(n("c"), vec![n("a")]);
+    let cycle = find_cycle(&adj).expect("a cycle");
+    assert!(!cycle.is_empty());
+    for (k, (from, to)) in cycle.iter().enumerate() {
+        assert!(adj[from].contains(to), "a step is an edge");
+        assert_eq!(*to, cycle[(k + 1) % cycle.len()].0, "the steps close");
+    }
+    let path = find_path(&adj, &n("a"), &n("d")).expect("a path");
+    assert_eq!(path.first().unwrap().0, n("a"));
+    assert_eq!(path.last().unwrap().1, n("d"));
+    assert!(path.windows(2).all(|w| w[0].1 == w[1].0));
+    // without the back edge there is no cycle
+    adj.insert(n("c"), vec![]);
+    assert!(find_cycle(&adj).is_none());
+}
