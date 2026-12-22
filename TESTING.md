@@ -420,6 +420,55 @@ false results in both directions. The mismatch identities stay the same.
 The probe prints all of these lines to stderr, so the command line includes
 `--nocapture`.
 
+### Lean certificates
+
+The Rust tests never run Lean. `crates/tamarin-prover/tests/certificate.rs`
+and the unit tests under `crates/tamarin-prover/src/certify/` check the
+exported text, the exit codes and the files left behind. They cannot tell
+whether Lean accepts a module.
+
+`lean_scaffold_matches_the_golden_files` exports the fixtures listed in `GOLDEN`
+and compares each module with the corresponding `<Name>.lean.golden` in
+`crates/tamarin-prover/tests/fixtures/certify/`. The header's version lines
+(the output of `--version` without the build time) become `<version>`, and
+each embedded raw string (the JSON proof records and theory file) is
+replaced by its length and SHA-256. The exporter orders theory records
+by dependency and digest, so the test hashes the exact embedded bytes.
+After an intentional change, regenerate the files and review the diff.
+
+```bash
+UPDATE_GOLDEN=1 cargo test -p tamarin-prover --test certificate lean_scaffold
+git diff crates/tamarin-prover/tests/fixtures/certify/
+```
+
+#### Lean certificate integration
+
+The [CI workflow](.github/workflows/ci.yml) pins the matching Lean revision
+of the public `cascremers/tamarin-lean` repository and runs the integration
+check on every pull request and on pushes to main.
+
+Install Maude and [elan](https://github.com/leanprover/elan). Set `CHECKER` to
+the root of the [paired Lean checkout](README.md#lean-certificates). From the
+Rust repository, build the joint Lean package and run the integration check
+with Maude on `PATH`.
+
+```bash
+cargo build --locked --profile ci --bin tamarin-rs
+(
+  cd "$CHECKER/tests" &&
+  lake build MethodTests TamarinCert TamarinCertCore TamarinShared.DSL.Sources \
+    TamarinDyLean.Replay.Semantics TamarinDyLean.Cert.NatOrder \
+    TamarinDyLean.Cert.RuleInvariant TamarinDyLean.Cert.GraphReplay
+) &&
+  python3 scripts/test_certificates.py target/ci/tamarin-rs "$CHECKER/tests"
+```
+
+The test compares the verdicts and proof lengths of `--prove` and `--cert`,
+checks the expected declarations in Lean and allows only Lean's standard
+axioms and the generated `native_decide` dependencies. It checks that Lean
+rejects a changed claim and that Rust refuses to certify an unfinished
+search.
+
 ## Wellformedness fixtures (oracle-differential)
 
 ```bash
