@@ -118,6 +118,55 @@ fn regex_unanchored_and_pcre_features() -> Result<(), RankingError> {
     Ok(())
 }
 
+#[test]
+fn unanchored_lookahead_scans_long_goals_without_losing_match_spans() -> Result<(), RankingError> {
+    let pattern = r".*item\((?!hidden).*";
+    let text = "item(hidden) ".repeat(4096);
+    assert!(!regex_is_match(pattern, &text)?);
+    assert!(regex_is_match(pattern, &(text + "item(public)"))?);
+
+    let guarded = r"(?:(?!stop).)*end";
+    assert!(!regex_is_match(guarded, &"a".repeat(4096))?);
+    assert!(regex_is_match(guarded, "stop end")?);
+    assert!(any_regex_match(guarded, "abcend", |span| Ok(
+        span == "abcend"
+    ))?);
+
+    let goal = "before item(public)";
+    assert!(any_regex_match(pattern, goal, |span| Ok(span == goal))?);
+    Ok(())
+}
+
+#[test]
+fn boolean_tactic_matches_agree_with_full_patterns() -> Result<(), RankingError> {
+    for pattern in [
+        r".*a(?!b)",
+        r"(?:(?!b).)*a",
+        r"(?:ab|b)*a",
+        r"(?:a(b))*\1",
+        r"(?:a)*+a",
+        r"(?:(?:x)*a)*b",
+        r"(?:a)*\Ga",
+        r"(?:a)*b|^a",
+        r".*?(?<=b)a",
+        r".*+a",
+        r".*a|^b",
+        r".*\Ga",
+        r".*(a)\1",
+        r".*^a",
+    ] {
+        let original = fancy_regex::Regex::new(pattern).unwrap();
+        for text in ["", "a", "ab", "ba", "aa", "b\na", "ξa"] {
+            assert_eq!(
+                regex_is_match(pattern, text)?,
+                original.is_match(text).unwrap(),
+                "{pattern:?} on {text:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// PCRE (`regex-pcre-builtin`, the HS engine) has NO `\<` / `\>`
 /// word-boundary assertions — they are the escaped LITERAL chars `<`/`>`.
 /// `fancy-regex` would otherwise treat them as word boundaries, which

@@ -2099,3 +2099,80 @@ fn merge_edges_records_the_solver_group_order() {
         })
     );
 }
+
+#[test]
+fn fresh_ordering_keeps_node_order_for_direct_and_transitive_uses() {
+    use crate::fact::{fresh_fact, ku_fact};
+    use crate::rule::{ProtoRuleACInstInfo, ProtoRuleName, Rule, RuleAttributes, RuleInfo};
+    use tamarin_term::builtin::fst;
+    use tamarin_term::lterm::{LSort, LVar};
+    use tamarin_term::vterm::var_term;
+
+    let Some(ctx) = ctx() else { return };
+    let rule = |name, premises, actions| {
+        Rule::new(
+            RuleInfo::Proto(ProtoRuleACInstInfo {
+                name: ProtoRuleName::Stand(name),
+                attributes: RuleAttributes::empty(),
+                loop_breakers: Vec::new(),
+            }),
+            premises,
+            vec![],
+            actions,
+        )
+    };
+    let node = |n| LVar::new("i", LSort::Node, n);
+    let fresh = var_term(LVar::new("x", LSort::Fresh, 0));
+    let outer = var_term(LVar::new("y", LSort::Msg, 0));
+    let mut sys = System::empty();
+    sys.add_node(
+        node(0),
+        rule("Issue", vec![fresh_fact(fresh.clone())], vec![]),
+    );
+    sys.add_node(
+        node(1),
+        rule("Indirect", vec![ku_fact(outer.clone())], vec![]),
+    );
+    sys.add_node(
+        node(2),
+        rule("UnderDestructor", vec![ku_fact(fst(fresh.clone()))], vec![]),
+    );
+    sys.add_node(
+        node(3),
+        rule(
+            "Both",
+            vec![ku_fact(fresh.clone())],
+            vec![ku_fact(fresh.clone())],
+        ),
+    );
+    sys.add_node(
+        node(4),
+        rule("Action", vec![], vec![ku_fact(fresh.clone())]),
+    );
+
+    for (transitive, expected) in [(false, vec![3, 4]), (true, vec![1, 3, 4])] {
+        let mut red = Reduction::new(&ctx, sys.clone());
+        if transitive {
+            red.sys
+                .subterm_store_mut()
+                .add(fresh.clone(), outer.clone());
+        }
+        assert!(matches!(
+            enforce_fresh_ordering_pass(&mut red).unwrap(),
+            SystemOutcome::Linear
+        ));
+        let edges: Vec<_> = red
+            .sys
+            .less_atoms
+            .iter()
+            .map(|l| (l.smaller, l.larger))
+            .collect();
+        assert_eq!(
+            edges,
+            expected
+                .into_iter()
+                .map(|i| (node(0), node(i)))
+                .collect::<Vec<_>>()
+        );
+    }
+}

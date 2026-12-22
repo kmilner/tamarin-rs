@@ -1900,61 +1900,54 @@ pub(crate) fn enforce_fresh_ordering_pass(
             });
         }
     }
-    // Index direct fresh-variable occurrences for O(1) probes. Only a supplier
-    // whose flood-fill reaches additional terms needs the general term checks.
-    let node_fresh_vars: Vec<tamarin_utils::FastSet<LVar>> = nodes_snapshot
-        .iter()
-        .map(|(_, rule)| {
-            let mut out = tamarin_utils::FastSet::default();
-            for fact in rule.premises.iter().chain(rule.actions.iter()) {
-                for term in fact.terms().iter() {
-                    crate::tools::subterm_store::collect_fresh_vars_not_below_reducible(
-                        reducible, term, &mut out,
-                    );
+    // Append uses in node order. A variable can occur in several facts of
+    // the same node, so a check against the last index suffices to deduplicate.
+    let mut uses: tamarin_utils::FastMap<LVar, Vec<usize>> =
+        suppliers.iter().map(|(_, v)| (*v, Vec::new())).collect();
+    for (idx, (_, rule)) in nodes_snapshot.iter().enumerate() {
+        let mut record = |v: &LVar| {
+            if let Some(nodes) = uses.get_mut(v)
+                && nodes.last() != Some(&idx)
+            {
+                nodes.push(idx);
+            }
+        };
+        for fact in rule.premises.iter().chain(&rule.actions) {
+            for term in fact.terms() {
+                crate::tools::subterm_store::visit_visible_fresh(reducible, term, &mut record);
+            }
+        }
+    }
+
+    let mut less_idx: Option<crate::constraint::system::LessIndex> = None;
+    let mut expanded = Vec::new();
+    for (sup_id, fresh_var) in &suppliers {
+        let direct = uses[fresh_var].as_slice();
+        // Only a positive subterm path can introduce uses outside the index.
+        // Scan in node order in that case to preserve the first witness.
+        let via = containing_by_fresh.get(fresh_var).filter(|ts| ts.len() > 1);
+        let candidates = if let Some(terms) = via {
+            expanded.clear();
+            for (idx, (_, rule)) in nodes_snapshot.iter().enumerate() {
+                if rule.premises.iter().chain(&rule.actions).any(|fact| {
+                    fact.terms().iter().any(|outer| {
+                        terms.iter().any(|term| {
+                            crate::tools::subterm_store::elem_not_below_reducible(
+                                reducible, term, outer,
+                            )
+                        })
+                    })
+                }) {
+                    expanded.push(idx);
                 }
             }
-            out
-        })
-        .collect();
-    let node_terms: Vec<Vec<&tamarin_term::lterm::LNTerm>> = if raw_subterms.is_empty() {
-        Vec::new()
-    } else {
-        nodes_snapshot
-            .iter()
-            .map(|(_, rule)| {
-                rule.premises
-                    .iter()
-                    .chain(rule.actions.iter())
-                    .flat_map(|fact| fact.terms().iter())
-                    .collect()
-            })
-            .collect()
-    };
-
-    // Lazily built dedup index for the less-atom inserts below.
-    let mut less_idx: Option<crate::constraint::system::LessIndex> = None;
-
-    for (sup_id, fresh_var) in &suppliers {
-        for (idx, (other_id, other_rule)) in nodes_snapshot.iter().enumerate() {
+            expanded.as_slice()
+        } else {
+            direct
+        };
+        for &idx in candidates {
+            let (other_id, other_rule) = &nodes_snapshot[idx];
             if other_id == sup_id {
-                continue;
-            }
-            let direct = node_fresh_vars[idx].contains(fresh_var);
-            let transitive = || {
-                containing_by_fresh
-                    .get(fresh_var)
-                    .is_some_and(|containing| {
-                        containing.len() > 1
-                            && containing.iter().any(|term| {
-                                node_terms[idx].iter().any(|outer| {
-                                    crate::tools::subterm_store::elem_not_below_reducible(
-                                        reducible, term, outer,
-                                    )
-                                })
-                            })
-                    })
-            };
-            if !direct && !transitive() {
                 continue;
             }
             if !non_unifiable(sup_id, other_id)? {
@@ -1972,7 +1965,9 @@ pub(crate) fn enforce_fresh_ordering_pass(
                     &LessAtom::new(*sup_id, *other_id, Reason::Fresh),
                     less_idx.as_ref(),
                 );
-            let compact = cert_new && direct && red.ctx.lean_certificate();
+            let compact = cert_new
+                && red.ctx.lean_certificate()
+                && (via.is_none() || direct.binary_search(&idx).is_ok());
             cert_less(red, cert_new, sup_id, other_id, Reason::Fresh, || {
                 use crate::constraint::solver::cert;
                 // The ordering already names both nodes. Lean checks the
