@@ -98,14 +98,6 @@ jobs:
           cargo build --profile ci --bin tamarin-rs
           # Absolute: check.sh runs the binary from the fixture directory.
           RS_PATH="$PWD/target/ci/tamarin-rs" scripts/divergence_fixtures/check.sh
-      - name: Check out the matching Lean checker
-        id: lean
-        uses: actions/checkout@v7
-        with:
-          repository: cascremers/tamarin-lean
-          ref: ddcab332c818e567e4f84b880dd4e4b3d70ed591
-          path: lean-checker
-          persist-credentials: false
       - name: Install elan
         run: |
           cd "$RUNNER_TEMP"
@@ -117,28 +109,22 @@ jobs:
       - name: Cache Lean dependencies and build outputs
         uses: actions/cache@v6
         with:
-          path: lean-checker/*/.lake
-          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean.outputs.commit }}
+          path: .lean-checker
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lean_checker.rev', 'scripts/lean_checker.sh') }}
+          # An older build moves to the pin and rebuilds only what changed.
+          restore-keys: lean-${{ runner.os }}-${{ runner.arch }}-
       - name: Build the Lean checker
         timeout-minutes: 30
         env:
           LEAN_NUM_THREADS: 2
-        run: |
-          grep -Fq "/tamarin-lean/tree/$(git -C lean-checker rev-parse HEAD)" README.md || {
-            echo "Update the Lean checkout link in README.md to match the checker used by CI."
-            exit 1
-          }
-          cd lean-checker/tests
-          lake build MethodTests TamarinCert TamarinCertCore TamarinShared.DSL.Sources \
-            TamarinDyLean.Replay.Semantics TamarinDyLean.Cert.NatOrder \
-            TamarinDyLean.Cert.RuleInvariant TamarinDyLean.Cert.GraphReplay
+        run: scripts/lean_checker.sh setup
       - name: Check generated certificates with Lean
         timeout-minutes: 30
         env:
           LEAN_NUM_THREADS: 2
         run: |
           export PATH="/opt/maude:$PATH"
-          python3 scripts/test_certificates.py target/ci/tamarin-rs "$PWD/lean-checker/tests"
+          python3 -u scripts/test_certificates.py target/ci/tamarin-rs
 
   rs-parity:
     runs-on: ubuntu-latest

@@ -35,20 +35,19 @@ paths, frontend development, and the Haskell test build.
 
 ## Lean certificates
 
-Use `--cert FILE` to prove a theory and write a Lean certificate. To try the
-example below, install [elan](https://github.com/leanprover/elan) and check out
-[the matching tamarin-lean revision](https://github.com/cascremers/tamarin-lean/tree/ddcab332c818e567e4f84b880dd4e4b3d70ed591)
-in `../tamarin-lean`. From the root of tamarin-rs, run
+Use `--cert FILE` to prove a theory and write a certificate for
+[tamarin-lean](https://github.com/cascremers/tamarin-lean). To check it,
+install [elan](https://github.com/leanprover/elan) and run these commands
+from the repository root.
 
 ```bash
-proof="$PWD/DHExp.lean"
-tamarin-rs --cert "$proof" crates/tamarin-prover/tests/fixtures/certify/DHExp.spthy &&
-  (cd ../tamarin-lean/tamarin-cert && lake build CertNative && lake env lean "$proof")
+./setup.sh lean  # fetch and build the matching checker once
+tamarin-rs --cert DHExp.lean crates/tamarin-prover/tests/fixtures/certify/DHExp.spthy &&
+  scripts/lean_checker.sh check DHExp.lean
 ```
 
-A successful export can still fail in Lean. Check the whole file and review
-the [theorem statements and axioms](docs/certificate-lean-module.md).
 Inspect unfamiliar Lean files before running them, as they can execute code.
+After checking, review the [theorem statements and axioms](docs/certificate-lean-module.md).
 
 Certification excludes SAPIC, diff mode, XOR and user-defined AC operators.
 The [proof record format](docs/certificate-format.md) describes the evidence in the module.

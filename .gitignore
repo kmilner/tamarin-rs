@@ -9,6 +9,9 @@ patches/*.rejected
 /target
 target-agent/
 
+# Lean checker checkout and build (created by scripts/lean_checker.sh setup)
+/.lean-checker/
+
 # Gate/sweep artifacts — never commit (HS-output caches are GB-scale and
 # host-local; result TSVs are per-host measurement snapshots; regenerate
 # via scripts/*.sh).  Gate scripts default their RESULTS_TSV into

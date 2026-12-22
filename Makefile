@@ -7,7 +7,7 @@ CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
 CARGO_BUILD = $(CARGO) build --locked --bin tamarin-rs --target-dir "$(CARGO_TARGET_DIR)"
 
-.PHONY: all tamarin install setup frontend build debug check test clean
+.PHONY: all tamarin install setup frontend build debug check test clean cert-test
 all tamarin: build
 
 setup:
@@ -39,6 +39,12 @@ check:
 
 test:
 	$(CARGO) test --profile ci --workspace --target-dir "$(CARGO_TARGET_DIR)"
+
+# Check the certificate fixtures in Lean (needs elan, Python 3 and Maude).
+cert-test:
+	scripts/lean_checker.sh setup
+	$(CARGO) build --locked --profile ci --bin tamarin-rs --target-dir "$(CARGO_TARGET_DIR)"
+	python3 scripts/test_certificates.py "$(CARGO_TARGET_DIR)/ci/tamarin-rs"
 
 clean:
 	$(CARGO) clean --target-dir "$(CARGO_TARGET_DIR)"

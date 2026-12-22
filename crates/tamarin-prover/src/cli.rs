@@ -409,7 +409,7 @@ struct BatchOpts {
     trace_json: Option<String>,
 
     /// Prove one theory and write a Lean certificate (implies --prove).
-    /// Verify the file separately with lake env lean.
+    /// From the tamarin-rs checkout, run scripts/lean_checker.sh check FILE.
     #[arg(long, value_name = "FILE", value_parser = clap::builder::NonEmptyStringValueParser::new(),
           conflicts_with_all = ["parse_only", "precompute_only", "output_file", "output_dir",
               "output_module", "trace_json", "trace_dot",

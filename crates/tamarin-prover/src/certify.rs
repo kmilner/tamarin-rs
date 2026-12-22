@@ -434,7 +434,7 @@ pub(super) fn publish(
         .map_err(error)?;
     crate::run::replace(temp, &dest).map_err(error)?;
     eprintln!(
-        "Wrote {}. Verify with lake env lean in the Lean checker project.",
+        "Wrote {}. Verify from the tamarin-rs checkout with scripts/lean_checker.sh check FILE.",
         dest.display()
     );
     eprint!("{}", plan.summary());

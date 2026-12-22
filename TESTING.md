@@ -443,31 +443,21 @@ git diff crates/tamarin-prover/tests/fixtures/certify/
 
 #### Lean certificate integration
 
-The [CI workflow](.github/workflows/ci.yml) pins the matching Lean revision
-of the public `cascremers/tamarin-lean` repository and runs the integration
-check on every pull request and on pushes to main.
+With [elan](https://github.com/leanprover/elan), Python 3 and Maude on
+`PATH`, run `make cert-test` to build both tools and run the
+[CI](.github/workflows/ci.yml) fixtures. These compare verdicts and proof
+lengths between `--prove` and `--cert`, check the expected declarations in
+Lean and test rejection of altered certificates and unfinished searches.
 
-Install Maude and [elan](https://github.com/leanprover/elan). Set `CHECKER` to
-the root of the [paired Lean checkout](README.md#lean-certificates). From the
-Rust repository, build the joint Lean package and run the integration check
-with Maude on `PATH`.
+[Checker setup](README.md#lean-certificates) installs the Lean toolchain
+under `~/.elan` (about 3 GB) and builds the revision in
+[scripts/lean_checker.rev](scripts/lean_checker.rev) under `.lean-checker/`
+(about 1 GB). You can delete that directory and rerun `./setup.sh lean`
+to recreate it. Rerun setup after changing the pin.
 
-```bash
-cargo build --locked --profile ci --bin tamarin-rs
-(
-  cd "$CHECKER/tests" &&
-  lake build MethodTests TamarinCert TamarinCertCore TamarinShared.DSL.Sources \
-    TamarinDyLean.Replay.Semantics TamarinDyLean.Cert.NatOrder \
-    TamarinDyLean.Cert.RuleInvariant TamarinDyLean.Cert.GraphReplay
-) &&
-  python3 scripts/test_certificates.py target/ci/tamarin-rs "$CHECKER/tests"
-```
-
-The test compares the verdicts and proof lengths of `--prove` and `--cert`,
-checks the expected declarations in Lean and allows only Lean's standard
-axioms and the generated `native_decide` dependencies. It checks that Lean
-rejects a changed claim and that Rust refuses to certify an unfinished
-search.
+The managed checkout must be clean. For development, set
+`TAMARIN_LEAN_DIR` to your own tamarin-lean checkout. The helper builds
+your sources in place and warns if the revision differs from the pin.
 
 ## Wellformedness fixtures (oracle-differential)
 
