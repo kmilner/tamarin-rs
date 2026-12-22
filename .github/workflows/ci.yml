@@ -99,6 +99,7 @@ jobs:
           # Absolute: check.sh runs the binary from the fixture directory.
           RS_PATH="$PWD/target/ci/tamarin-rs" scripts/divergence_fixtures/check.sh
       - name: Check out the matching Lean checker
+        id: lean
         uses: actions/checkout@v7
         with:
           repository: cascremers/tamarin-lean
@@ -113,7 +114,12 @@ jobs:
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Check generated certificates with Lean
+      - name: Cache Lean dependencies and build outputs
+        uses: actions/cache@v6
+        with:
+          path: lean-checker/*/.lake
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean.outputs.commit }}
+      - name: Build the Lean checker
         timeout-minutes: 30
         env:
           LEAN_NUM_THREADS: 2
@@ -122,15 +128,17 @@ jobs:
             echo "Update the Lean checkout link in README.md to match the checker used by CI."
             exit 1
           }
-          checker="$PWD/lean-checker/tests"
-          (
-            cd "$checker"
-            lake build MethodTests TamarinCert TamarinCertCore TamarinShared.DSL.Sources \
-              TamarinDyLean.Replay.Semantics TamarinDyLean.Cert.NatOrder \
-              TamarinDyLean.Cert.RuleInvariant TamarinDyLean.Cert.GraphReplay
-          )
+          cd lean-checker/tests
+          lake build MethodTests TamarinCert TamarinCertCore TamarinShared.DSL.Sources \
+            TamarinDyLean.Replay.Semantics TamarinDyLean.Cert.NatOrder \
+            TamarinDyLean.Cert.RuleInvariant TamarinDyLean.Cert.GraphReplay
+      - name: Check generated certificates with Lean
+        timeout-minutes: 30
+        env:
+          LEAN_NUM_THREADS: 2
+        run: |
           export PATH="/opt/maude:$PATH"
-          python3 scripts/test_certificates.py target/ci/tamarin-rs "$checker"
+          python3 scripts/test_certificates.py target/ci/tamarin-rs "$PWD/lean-checker/tests"
 
   rs-parity:
     runs-on: ubuntu-latest
