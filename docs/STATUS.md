@@ -140,6 +140,21 @@ all other text is ignored, including incomplete declarations, quotes, and bracke
   U+24D0), treats U+0085 and U+2028/2029 as whitespace, and uses full rather
   than single-character case mappings (`İ` lowercases to `i` plus U+0307).
   ASCII input is unaffected.
+- **Multiset union chains.** Haskell's `openGoals` (`Goals.hs`) treats a
+  chain goal whose `KD` conclusion is a multiset union as solved when every
+  component is a message variable with an earlier `KU` action
+  (`allMsgVarsKnownEarlier`). Knowing the components does not give a
+  deduction path to the required `KD` premise, so Haskell can report false
+  attacks and false exists-trace results. In
+  `tests/fixtures/union_hidden_name.spthy`, Haskell 1.12 verifies that a
+  never-sent name leaks and falsifies its secrecy. The port keeps such chains
+  open and lets the chain solver try the direct edge and each projection. It
+  reports the name as secret in ordinary proof search.
+  `cli_port.rs` (`union_chain_stays_open`) pins the verdicts. Resolving
+  these chains during precomputation can change source cases and their
+  names. With `--auto-sources`, Rust can omit an `AUTO_typing` lemma that
+  Haskell generates. Searches that Haskell ends with a spurious trace can
+  take longer in Rust or run indefinitely.
 - **Constructor KU annotations.** On a normal dependency graph, KU of a
   pair or inverse requires earlier KU of its arguments. For multiset
   union and Diffie–Hellman products, each nonempty proper group of
