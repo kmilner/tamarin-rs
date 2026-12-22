@@ -16,6 +16,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -26,8 +27,8 @@ use tamarin_theory::constraint::system::System;
 use tamarin_theory::module::ModuleType;
 
 use tamarin_server::theory_loader::{
-    close_theory, lemma_matches, load_theory, translate_and_check_theory, ClosedTheoryLoad,
-    LoadError, TheoryLoadOptions, TranslateModule,
+    close_theory_with_source, lemma_matches, load_theory, translate_and_check_theory,
+    ClosedTheoryLoad, LoadError, TheoryLoadOptions, TranslateModule,
 };
 
 use crate::cli::{Args, Subcommand};
@@ -85,16 +86,20 @@ impl RunError {
     }
 }
 
+fn warning_report(report: &tamarin_theory::wellformedness::WfReport) -> String {
+    let details = tamarin_theory::pretty_theory::render_wf_error_report(report);
+    format!(
+        "\nWARNING: the following wellformedness checks failed!\n\n{}\n",
+        details.trim_end_matches('\n')
+    )
+}
+
 /// Batch.hs `handleError (WarningError report)`: the report block on stdout,
 /// then `die`.
 pub fn print_quit_on_warning(report: &tamarin_theory::wellformedness::WfReport) {
-    let report = tamarin_theory::pretty_theory::render_wf_error_report(report);
-    // `putStrLn . renderDoc $ vcat` of: blank, the WARNING header, blank,
-    // the report, blank.
-    println!(
-        "\nWARNING: the following wellformedness checks failed!\n\n{}\n",
-        report.trim_end_matches('\n')
-    );
+    // A closed stdout must not let the broken-pipe panic hook turn an
+    // existing failure into exit status 0. Error reports are best effort.
+    let _ = writeln!(std::io::stdout().lock(), "{}", warning_report(report));
     eprintln!("quit-on-warning mode selected - aborting on wellformedness errors.");
 }
 
@@ -102,7 +107,8 @@ pub fn print_quit_on_warning(report: &tamarin_theory::wellformedness::WfReport) 
 /// stdout; only the abort message goes to stderr. No theory or summary follows.
 pub fn print_unsupported_input(in_file: &str, report: &tamarin_theory::wellformedness::WfReport) {
     let report = tamarin_theory::pretty_theory::render_console_wf_error_report(report);
-    println!(
+    let _ = writeln!(
+        std::io::stdout().lock(),
         "\nERROR: unsupported rule semantics in {in_file}:\n\n{}\n",
         report.trim_end_matches('\n')
     );
@@ -130,7 +136,7 @@ impl From<tamarin_theory::tools::rule_variants::VariantsError> for RunError {
 
 /// HS `showProofStatus` (Theory/Proof.hs). An all-traces lemma is the
 /// `ExistsNoTrace` system quantifier, an exists-trace lemma `ExistsSomeTrace`.
-fn show_proof_status(exists_trace: bool, status: ProofStatus) -> &'static str {
+pub(crate) fn show_proof_status(exists_trace: bool, status: ProofStatus) -> &'static str {
     match (exists_trace, status) {
         (false, ProofStatus::TraceFound) => "falsified - found trace",
         (false, ProofStatus::Complete) => "verified",
@@ -192,6 +198,10 @@ pub(crate) struct FileResult {
 /// inside `parse_args`' error path.
 pub fn run(args: &Args) -> Result<i32, RunError> {
     match args.subcommand {
+        Subcommand::Batch if args.cert.is_some() => {
+            crate::certify::check_request(args).map_err(RunError::Regular)?;
+            run_batch(args)
+        }
         Subcommand::Batch => run_batch(args),
         Subcommand::Interactive => run_interactive(args),
         Subcommand::Variants => run_variants(args),
@@ -906,8 +916,6 @@ fn write_output_traces(
     opts: GraphOptions,
     traces: Vec<(String, System)>,
 ) -> Result<(), String> {
-    use std::io::Write;
-
     if let Some(p) = &args.trace_dot {
         // `intercalate "\n" $ map serializeDot labelledSystems`.  Each graph
         // already ends `}\n`, so the separator yields one blank line between
@@ -1014,10 +1022,17 @@ fn skipped_results(elaborated: &tamarin_theory::theory::Theory) -> Vec<LemmaResu
 /// What [`prove_theory`] hands back to the render/output phase: the
 /// per-lemma summary rows, the proof bodies for the closed-theory render, and
 /// the labelled solved systems `--output-dot` / `--output-json` serialise.
-struct ClosedOutcome {
-    results: Vec<LemmaResult>,
+pub(super) struct ClosedOutcome {
+    pub(super) results: Vec<LemmaResult>,
     proved_lemmas: Vec<tamarin_theory::pretty_theory::ProvedLemma>,
-    trace_systems: Vec<(String, System)>,
+    pub(super) trace_systems: Vec<(String, System)>,
+    pub(super) exports: std::collections::BTreeMap<String, ExportedProof>,
+}
+
+/// A proof record written by [`write_certificate`] and its summary.
+pub(super) struct ExportedProof {
+    pub(super) path: std::path::PathBuf,
+    pub(super) summary: tamarin_theory::constraint::solver::cert::CertificateSummary,
 }
 
 /// The CLI half of HS `constructAutoProver` (TheoryLoader.hs).
@@ -1048,7 +1063,7 @@ fn build_prover_session(
             cut: st.cut,
             ndc_cache: Some(st.ndc_cache.clone()),
             parameters: opts.parameters,
-            sys_retention: if wants_trace_output(args) {
+            sys_retention: if args.cert.is_some() || wants_trace_output(args) {
                 tamarin_theory::constraint::solver::search::SysRetention::KeepSolved
             } else {
                 tamarin_theory::constraint::solver::search::SysRetention::DropAll
@@ -1066,10 +1081,20 @@ fn prove_theory(
     options: GraphOptions,
     st: &ClosedTheoryLoad,
     opts: &TheoryLoadOptions,
+    prepared: Option<&crate::certify::Prepared>,
 ) -> Result<ClosedOutcome, RunError> {
-    let want_traces = wants_trace_output(args);
+    let standalone = prepared.is_some();
+    let want_traces = standalone || wants_trace_output(args);
+    let targets = prepared.map(|p| &p.targets);
+    let modes = prepared
+        .map(|p| p.numeric_modes(&st.theory))
+        .unwrap_or_default();
     let is_target = |lemma: &tamarin_theory::theory::Lemma| {
-        opts.prove_mode && lemma_matches(&opts.lemma_names, &lemma.name)
+        opts.prove_mode
+            && targets.as_ref().map_or_else(
+                || lemma_matches(&opts.lemma_names, &lemma.name),
+                |set| set.contains_key(&lemma.name),
+            )
     };
     let has_target = st.theory.lemmas().any(is_target);
     if !has_target && !st.theory.lemmas().any(|lemma| lemma.proof.is_some()) {
@@ -1077,6 +1102,7 @@ fn prove_theory(
             results: skipped_results(&st.theory),
             proved_lemmas: Vec::new(),
             trace_systems: Vec::new(),
+            exports: Default::default(),
         });
     }
 
@@ -1087,31 +1113,67 @@ fn prove_theory(
     } else {
         tamarin_theory::prove::CliHeuristic::default()
     };
-    let session = build_prover_session(args, st, opts, heuristic)?;
+    let mut session = build_prover_session(args, st, opts, heuristic)?;
 
     let theory_name = st.theory.name.clone();
-
+    // Every worker uses this run's private scratch directory and source table.
+    let cert_out = prepared.map(|p| (p.scratch().to_path_buf(), session.for_lean_replay()));
+    let cert_targets: std::collections::BTreeSet<String> = if cert_out.is_some() {
+        st.theory
+            .lemmas()
+            .filter(|lemma| is_target(lemma))
+            .map(|lemma| lemma.name.clone())
+            .collect()
+    } else {
+        Default::default()
+    };
     let render = move |l: &tamarin_theory::theory::Lemma, root: ProofNode| {
         let lemma_name = l.name.clone();
+        // HS `getProofStatus` folds the WHOLE tree: a stale stored branch is
+        // `Undetermined`, absorbed by its freshly proved siblings.
+        let status = tamarin_theory::constraint::solver::search::proof_status(&root);
+        // A complete tree proves an all-traces lemma or refutes an
+        // exists-trace lemma by showing that no matching trace exists.
+        let cert_written = match &cert_out {
+            Some((dir, session))
+                if cert_targets.contains(&l.name)
+                    && status
+                        == tamarin_theory::constraint::solver::search::ProofStatus::Complete =>
+            {
+                write_certificate(
+                    dir,
+                    &theory_name,
+                    &l.name,
+                    session,
+                    &root,
+                    modes.get(&l.name).copied(),
+                )
+            }
+            _ => Ok(None),
+        };
         let exists_trace = matches!(
             l.trace_quantifier,
             tamarin_theory::theory::TraceQuantifier::ExistsTrace,
         );
-        // HS `getProofStatus` folds the WHOLE tree: a stale stored branch is
-        // `Undetermined`, absorbed by its freshly proved siblings.
-        let status = tamarin_theory::constraint::solver::search::proof_status(&root);
         let proof_steps = count_proof_steps(&root);
         let proof_body = Some(tamarin_theory::pretty_theory::pretty_proof_body(&root));
         // HS `systemsWithMetadata` (Batch.hs) reads every lemma's proof
         // tree; this consumes the tree for its solved systems.
         let mut lemma_traces: Vec<(String, System)> = Vec::new();
-        if want_traces {
+        if want_traces && (!standalone || cert_targets.contains(&lemma_name)) {
             for (path, sys) in tamarin_theory::constraint::solver::search::into_solved_systems(root)
             {
                 lemma_traces.push((
-                    trace_output_label(options, &theory_name, &lemma_name, &path),
+                    if standalone {
+                        lemma_name.clone()
+                    } else {
+                        trace_output_label(options, &theory_name, &lemma_name, &path)
+                    },
                     sys,
                 ));
+                if standalone {
+                    break;
+                }
             }
         }
         let proved = tamarin_theory::pretty_theory::ProvedLemma {
@@ -1124,7 +1186,7 @@ fn prove_theory(
             proof_steps,
             exists_trace,
         };
-        (proved, result, lemma_traces)
+        (proved, result, lemma_traces, cert_written)
     };
 
     // The session joins active proofs and returns results in declaration order.
@@ -1134,11 +1196,20 @@ fn prove_theory(
         results: Vec::new(),
         proved_lemmas: Vec::new(),
         trace_systems: Vec::new(),
+        exports: Default::default(),
     };
-    for (proved, result, traces) in lemma_results {
+    for (proved, result, traces, cert_written) in lemma_results {
+        if let Some(export) = cert_written? {
+            outcome.exports.insert(result.name.clone(), export);
+        }
         outcome.proved_lemmas.push(proved);
         outcome.results.push(result);
         outcome.trace_systems.extend(traces);
+    }
+    if let Some(p) = prepared
+        && st.theory.signature.enable_nat
+    {
+        p.select_graphs(&mut outcome);
     }
     Ok(outcome)
 }
@@ -1259,7 +1330,20 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
         let base_dir = std::path::Path::new(in_file)
             .parent()
             .map(|p| p.to_path_buf());
-        let parsed = match load_theory(&opts, &src, base_dir) {
+        let input = if args.cert.is_some() {
+            tamarin_parser::parse_theory_with_includes(
+                &src,
+                &opts.parser_flags(),
+                base_dir,
+                Box::new(tamarin_theory::elaborate::RuleConflicts::default()),
+            )
+            .inspect(|(theory, _, _)| {
+                tamarin_server::theory_loader::theory_marker(&theory.name, "Theory loaded")
+            })
+        } else {
+            load_theory(&opts, &src, base_dir).map(|theory| (theory, Vec::new(), src.len()))
+        };
+        let (parsed, includes, model_end) = match input {
             Ok(thy) => thy,
             Err(e) => {
                 report_parser_error(e, in_file, &src);
@@ -1309,7 +1393,18 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             continue;
         }
 
-        let st = close_theory(&opts, parsed, in_file).map_err(|e| RunError::load(e, in_file))?;
+        if args.cert.is_some() {
+            crate::certify::check_parsed(&parsed).map_err(RunError::Regular)?;
+        }
+        // Auto-sources may split a rule into several labelled variants.
+        // Witness replay needs the premises of the original declaration.
+        let mut source_theory = None;
+        let st = close_theory_with_source(&opts, parsed, in_file, |source, auto_sources| {
+            if args.cert.is_some() && auto_sources {
+                source_theory = Some(source.clone());
+            }
+        })
+        .map_err(|e| RunError::load(e, in_file))?;
         if opts.precompute_only_mode {
             // HS `--precompute-only` (Batch.hs): the file's
             // doc is `ppWf report $--$ prettyPrecomputation thy''` — the
@@ -1321,7 +1416,47 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
             continue;
         }
         st.print_partial_evaluation_trace();
-        let closed = prove_theory(args, graph_options, &st, &opts)?;
+        // A failed proof or certificate export never prints the closed theory.
+        // For --cert, report warnings before either operation can fail.
+        let wf_block = if args.cert.is_some() && !st.wf_report.is_empty() {
+            eprintln!("{}", warning_report(&st.wf_report));
+            "/* Wellformedness warnings were printed on stderr. */".to_owned()
+        } else {
+            tamarin_theory::pretty_theory::format_wf_block(&st.wf_report)
+        };
+        // Reject a model Lean cannot read before the search.
+        let prepared = args
+            .cert
+            .as_ref()
+            .map(|dest| {
+                crate::certify::prepare(
+                    dest,
+                    &src[..model_end],
+                    args,
+                    &st.theory,
+                    &includes,
+                    source_theory.as_ref(),
+                )
+            })
+            .transpose()
+            .map_err(RunError::Regular)?;
+        let closed = prove_theory(args, graph_options, &st, &opts, prepared.as_ref())?;
+        if let Some(prepared) = prepared
+            && let Err(e) =
+                crate::certify::publish(prepared, &st.theory, &closed, source_theory.as_ref())
+        {
+            // The verdicts stand without a certificate. Report them first.
+            file_results.push(FileResult {
+                in_file: in_file.clone(),
+                out_file: None,
+                results: closed.results,
+                elapsed_ms: t0.elapsed().as_millis(),
+                wf_count: st.wf_report.len(),
+            });
+            // Preserve the publication error even if stdout has closed.
+            let _ = write_overall_summary(&file_results, opts.prove_mode);
+            return Err(RunError::Regular(e));
+        }
         // HS `outputTraces` runs only in this close-and-prove
         // branch, before the theory is rendered.
         if wants_trace_output(args)
@@ -1329,7 +1464,6 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
         {
             return Err(RunError::GhcException(io));
         }
-        let wf_block = tamarin_theory::pretty_theory::format_wf_block(&st.wf_report);
         let body = tamarin_theory::pretty_theory::pretty_closed_theory(
             &st.theory,
             &closed.proved_lemmas,
@@ -1441,8 +1575,10 @@ fn run_batch(args: &Args) -> Result<i32, RunError> {
                 println!("{}", doc);
             }
         }
-    } else {
-        print_overall_summary(&file_results, opts.prove_mode);
+    } else if let Err(e) = write_overall_summary(&file_results, opts.prove_mode)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(RunError::Regular(format!("writing summary: {e}")));
     }
 
     // Every analysis verdict is a successful invocation. Parse, I/O, Maude,
@@ -1523,37 +1659,46 @@ fn count_proof_steps(node: &tamarin_theory::constraint::solver::search::ProofNod
     1 + node.children.values().map(count_proof_steps).sum::<usize>()
 }
 
-fn print_overall_summary(file_results: &[FileResult], prove_mode: bool) {
+fn write_overall_summary(file_results: &[FileResult], prove_mode: bool) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
     // Mirrors HS `summary of summaries:` block (`Main.Mode.Batch`).
     let line = "=".repeat(78);
-    println!();
-    println!("{}", line);
-    println!("summary of summaries:");
-    println!();
+    writeln!(stdout)?;
+    writeln!(stdout, "{}", line)?;
+    writeln!(stdout, "summary of summaries:")?;
+    writeln!(stdout)?;
     for fr in file_results {
-        println!("analyzed: {}", fr.in_file);
+        writeln!(stdout, "analyzed: {}", fr.in_file)?;
         // HS `ppRep` (Batch.hs) has TWO `Pretty.text ""` between
         // `analyzed:` and the nested `output:`/`processing time:` block, but
         // HughesPJ collapses adjacent empty lines under `vcat`, so the rendered
         // output is a SINGLE blank line here.  Verified against the v1.13.0
         // binary: `tamarin-prover --prove` emits exactly one blank line between
-        // `analyzed:` and `output:`/`processing time:`, so one `println!()` is
+        // `analyzed:` and `output:`/`processing time:`, so one blank line is
         // byte-faithful.
-        println!();
+        writeln!(stdout)?;
         if let Some(out) = &fr.out_file {
             // HS aligns `output:` and `processing time:` columns
             // (`ppRep`, Batch.hs).
-            println!("  output:          {}", out);
+            writeln!(stdout, "  output:          {}", out)?;
         }
-        println!("  processing time: {:.2}s", fr.elapsed_ms as f64 / 1000.0);
-        println!("  ");
+        writeln!(
+            stdout,
+            "  processing time: {:.2}s",
+            fr.elapsed_ms as f64 / 1000.0
+        )?;
+        writeln!(stdout, "  ")?;
         if fr.wf_count > 0 {
-            println!("  WARNING: {} wellformedness check failed!", fr.wf_count);
+            writeln!(
+                stdout,
+                "  WARNING: {} wellformedness check failed!",
+                fr.wf_count
+            )?;
             // HS Batch.hs emits this second line only in prove mode:
             //   [ Pretty.text "         The analysis results might be wrong!"
             //   | thyLoadOptions.proveMode ]
             if prove_mode {
-                println!("           The analysis results might be wrong!");
+                writeln!(stdout, "           The analysis results might be wrong!")?;
             }
             // HS `summary = ppWf report $--$ prettyClosedSummary` (Batch.hs):
             // `$--$` (above with a blank-line gap) inserts the blank ONLY when
@@ -1563,21 +1708,22 @@ fn print_overall_summary(file_results: &[FileResult], prove_mode: bool) {
             // lines ONLY when there are summary lines to follow; emitting it
             // unconditionally would add a spurious trailing `"  "` line.
             if !fr.results.is_empty() {
-                println!("  ");
+                writeln!(stdout, "  ")?;
             }
         }
         for r in &fr.results {
-            println!("  {}", format_lemma_summary_line(r));
+            writeln!(stdout, "  {}", format_lemma_summary_line(r))?;
         }
-        println!();
+        writeln!(stdout)?;
     }
-    println!("{}", line);
+    writeln!(stdout, "{}", line)?;
+    Ok(())
 }
 
 /// Render the parser's semantic diagnostic with source-labelled spans.
 fn report_parser_error(err: tamarin_parser::ParseError, root_name: &str, root_source: &str) {
     use codespan_reporting::term::termcolor::{ColorChoice, StandardStream};
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
 
     let color = if std::io::stderr().is_terminal() {
         ColorChoice::Auto
@@ -1681,6 +1827,71 @@ fn emit_parser_error(
         ..term::Config::default()
     };
     term::emit_to_write_style(writer, &config, &files, &diagnostic)
+}
+
+/// Stream a completed proof into the private scratch directory. The final
+/// Lean module is published only after assembly succeeds.
+fn write_certificate(
+    dir: &std::path::Path,
+    theory: &str,
+    lemma: &str,
+    session: &tamarin_theory::prove::ProverSession,
+    root: &ProofNode,
+    mode: Option<tamarin_theory::constraint::solver::cert::ReplayMode>,
+) -> Result<Option<ExportedProof>, RunError> {
+    let mut tree = tamarin_theory::prove::export_certificate_tree_in_session(session, lemma, root);
+    if let (Some(mode), Ok(proof)) = (mode, &mut tree) {
+        proof.set_replay(mode);
+    }
+    let path = dir.join(format!("{theory}.{lemma}.json"));
+    let io = |e: std::io::Error| RunError::Regular(format!("cannot write {}: {e}", path.display()));
+    let mut w = std::io::BufWriter::new(std::fs::File::create_new(&path).map_err(io)?);
+    let written = match session.cert_session() {
+        Some(cert_session) => tamarin_theory::constraint::solver::cert::write_certificate(
+            theory,
+            lemma,
+            tree,
+            cert_session,
+            dir,
+            &mut w,
+        ),
+        None => Err("the prover session does not export certificates".to_string()),
+    };
+    // A direct invariant or trace proof can still certify this claim.
+    let summary = match written {
+        Ok(result) => result.map_err(io)?,
+        Err(e) => {
+            eprintln!("warning: lemma {lemma}: no certificate: {e}");
+            return Ok(None);
+        }
+    };
+    std::io::Write::flush(&mut w).map_err(io)?;
+    Ok(Some(ExportedProof { path, summary }))
+}
+
+/// A temporary file in `dir` that will atomically replace an output file.
+/// It has the mode a file created in place would have, 0666 under the
+/// process umask on Unix, where `NamedTempFile` alone would give 0600.
+pub(crate) fn replacement_in(dir: &std::path::Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(dir)
+}
+
+/// Move a complete temporary file over `dest`. An existing destination
+/// keeps its mode.
+pub(crate) fn replace(
+    temp: tempfile::NamedTempFile,
+    dest: &std::path::Path,
+) -> std::io::Result<()> {
+    if let Ok(meta) = fs::metadata(dest) {
+        temp.as_file().set_permissions(meta.permissions())?;
+    }
+    temp.persist(dest).map(drop).map_err(|e| e.error)
 }
 
 #[cfg(test)]

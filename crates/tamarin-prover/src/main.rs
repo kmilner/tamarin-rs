@@ -73,7 +73,7 @@ fn main() -> ExitCode {
     // clap renders its own usage errors (stderr, exit 2) and handles
     // `--help`/`--version` (stdout, exit 0) inside `exit()`.
     let args = tamarin_prover::parse_args(&raw).unwrap_or_else(|e| e.exit());
-    if let Some(result) = memory_monitor::run(&raw, args.memory_limit) {
+    if let Some(result) = memory_monitor::run(&raw, args.memory_limit, args.cert.is_some()) {
         return match result {
             Ok(code) => ExitCode::from(code),
             Err(e) => {

@@ -1,0 +1,11 @@
+theory Annotated
+begin
+rule Accept:
+  [ In(x) ] --[ Accepted(x) ]-> []
+
+lemma prior_knowledge [sources]:
+  "All x #i. Accepted(x) @ i ==> (Ex #j. KU(x) @ j & j < i)"
+
+lemma prior_input:
+  "All x #i. Accepted(x) @ i ==> (Ex #j. K(x) @ j & j < i)"
+end

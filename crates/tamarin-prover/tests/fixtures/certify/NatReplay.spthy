@@ -1,0 +1,32 @@
+theory NatReplay
+begin
+builtins: natural-numbers, hashing
+
+rule Begin:
+  [ Fr(~x) ] --[ Entry(~x, %1) ]-> [ State(~x, %1) ]
+
+rule Step:
+  [ State(x, %n) ] --[ Tick(), Advanced(%n, %n %+ %1), Entry(h(x), %n %+ %1), Current(h(x)) ]-> [ State(h(x), %n %+ %1) ]
+
+rule Relay:
+  [ State(x, %n) ] --> [ Pending(h(x), %n %+ %1) ]
+
+rule Finish:
+  [ Pending(y, %m) ] --[ Done(y, %m) ]-> []
+
+lemma grows:
+  "All a b #t. Advanced(a,b) @ #t ==> a << b"
+
+lemma predecessor:
+  "All y i #t.
+     (Tick() @ #t & Entry(y,i) @ #t & Current(y) @ #t)
+     ==> (Ex x %j #s. Entry(x,%j) @ #s & y = h(x) & i = %1 %+ %j & %j << i & #s < #t)"
+
+lemma origin [reuse]:
+  "All y i #t. Done(y,i) @ #t
+     ==> (Ex x %j #s. Entry(x,%j) @ #s & y = h(x) & i = %1 %+ %j & %j << i & #s < #t)"
+
+lemma consequence:
+  "All y i #t. Done(y,i) @ #t
+     ==> (Ex x %j #s. Entry(x,%j) @ #s & y = h(x) & i = %1 %+ %j)"
+end

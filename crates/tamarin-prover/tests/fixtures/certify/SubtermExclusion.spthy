@@ -1,0 +1,6 @@
+theory SubtermExclusion
+begin
+builtins: hashing
+rule Issue: [ Fr(~x), Fr(~y) ] --[ Issue(~x,h(~y)) ]-> []
+lemma secret: "All x m #i. Issue(x,m) @i & not (x << m) ==> not (Ex #j. KU(x) @j)"
+end

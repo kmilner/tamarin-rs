@@ -22,7 +22,7 @@ pub(super) fn is_worker() -> bool {
         .is_some_and(|pid| pid > 0 && pid == unsafe { libc::getppid() })
 }
 
-pub(super) fn run(raw: &[String], limit: u64) -> io::Result<u8> {
+pub(super) fn run(raw: &[String], limit: u64, cert: bool) -> io::Result<u8> {
     // Reap orphaned Maude/helpers ourselves on Linux, including in containers
     // whose PID 1 may not reap zombies. macOS reparents them to launchd.
     #[cfg(target_os = "linux")]
@@ -34,6 +34,12 @@ pub(super) fn run(raw: &[String], limit: u64) -> io::Result<u8> {
     command
         .args(raw)
         .env(PARENT_ENV, std::process::id().to_string());
+    // A killed worker cannot drop its scratch files. Keep their parent
+    // alive here until the process group has been reaped.
+    let scratch = cert.then(tempfile::tempdir).transpose()?;
+    if let Some(dir) = &scratch {
+        command.env("TMPDIR", dir.path().canonicalize()?);
+    }
     // Keep the supervisor in the shell's foreground group, including when it
     // belongs to a pipeline. A separate worker session owns an isolated group
     // but no controlling terminal: inherited stdio still works, without

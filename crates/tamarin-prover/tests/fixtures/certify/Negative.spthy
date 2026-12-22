@@ -1,0 +1,6 @@
+theory Negative begin
+builtins: natural-numbers
+rule Issue: [ Fr(~x), In(%n) ] --[ Issue(~x, %n %+ %1) ]-> []
+lemma hidden:
+  "All x %n #i. Issue(x, %n) @i & not (%1 << %n) ==> not (Ex #j. KU(x) @j)"
+end

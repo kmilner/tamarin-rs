@@ -1,0 +1,24 @@
+theory EventOrder
+begin
+
+builtins: natural-numbers
+
+rule Start:
+  [ Fr(~x) ] --[ Start(~x) ]-> [ S(~x) ]
+rule Relay:
+  [ S(x) ] --[ Relay(x) ]-> [ R(x) ]
+rule End:
+  [ R(x) ] --[ Finish(x) ]-> []
+
+// A list of premise names alone loses which event happened at each step.
+lemma direct:
+  "All x #i. Finish(x) @i ==> (Ex #j #k. Start(x) @j & Relay(x) @k & #j < #k & #k < #i)"
+
+lemma origin [reuse]:
+  "All x #i. Relay(x) @i ==> (Ex #j. Start(x) @j & #j < #i)"
+
+// A single witness can also depend on the preceding theorem.
+lemma via_origin:
+  "All x #i. Finish(x) @i ==> (Ex #j. Start(x) @j & #j < #i)"
+
+end

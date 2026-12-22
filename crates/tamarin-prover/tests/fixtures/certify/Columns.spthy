@@ -1,0 +1,13 @@
+theory Columns
+begin
+builtins: natural-numbers, hashing
+rule Store:
+  [ Fr(~x) ] --> [ !Box(~x, h(~x), %1), !Loose(~x, h(~x)) ]
+rule Extra: [] --> [ !Loose('a', 'b') ]
+rule Read:
+  [ !Loose(x,y), !Box(x,y,%n) ] --[ Read(x,y,%n) ]-> []
+lemma digest:
+  "All x y %n #t. Read(x,y,%n) @t ==> (Ex z. y = h(z))"
+lemma inside:
+  "All x y %n #t. Read(x,y,%n) @t ==> x << y"
+end

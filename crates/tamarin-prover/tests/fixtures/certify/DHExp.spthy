@@ -1,0 +1,17 @@
+theory DHExp begin
+
+// Diffie-Hellman (`Evidence.of_dh`, the deduction `NDSpec.dh`): the attacker sees g^~k only.
+// `exponent_secret` applies the source of `KU(~t)`, whose deconstruction chains end in an
+// impossible chain through the exponent (a hidden position of `NDSpec.dh`).
+
+builtins: diffie-hellman
+
+rule Gen: [ Fr(~k) ] --[ Gen(~k) ]-> [ Out('g'^~k) ]
+
+lemma exponent_secret:
+  "All k #i. Gen(k) @ i ==> not (Ex #j. K(k) @ j)"
+
+lemma gen_unique:
+  "All k #i #j. Gen(k) @ i & Gen(k) @ j ==> #i = #j"
+
+end

@@ -1,0 +1,15 @@
+theory NumericTraces begin
+builtins: natural-numbers
+rule R: [Fr(~x)] --[Seen(~x)]-> [Out(~x)]
+rule Counter: [In(%i)] --[Count(%i)]-> []
+rule Init: [] --> [State(%1)]
+rule Pass: [State(%n)] --> [Mid(%n)]
+rule Emit: [Mid(%1 %+ %1)] --[Reached('a')]-> []
+lemma unreachable: exists-trace "Ex #i. Reached('a') @i"
+lemma first: exists-trace "Ex x #i. Seen(x)@i"
+lemma repeated: exists-trace "Ex x #i #j. Seen(x)@i & Seen(x)@j & not (#i = #j)"
+lemma follows: "All x #i. Seen(x)@i ==> Ex #j. Seen(x)@j"
+lemma later: exists-trace "Ex x #i #j. Seen(x)@i & Seen(x)@j & #i < #j"
+lemma fresh_public: exists-trace "Ex #i. Seen('a')@i"
+lemma below_one: exists-trace "Ex %n #i. Count(%n)@i & %n << %1"
+end

@@ -1,0 +1,17 @@
+theory Constructors
+begin
+
+functions: pack/3
+
+rule R:
+  [ In(<x,y,z>) ] --[ Seen(x,y,z) ]-> []
+
+lemma pair:
+  "All x y z #i. Seen(x,y,z) @i & x << <y,z> ==> (x = y | x = z | x << y | x << z)"
+
+lemma duplicate:
+  "All x y z #i. Seen(x,y,z) @i & x << pack(z,y,z) ==> (x = y | x = z | x << y | x << z)"
+
+lemma reverse:
+  "All x y z #i. Seen(x,y,z) @i ==> not (pack(x,y,z) << y)"
+end

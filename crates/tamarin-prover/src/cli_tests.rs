@@ -1012,3 +1012,41 @@ fn lemma_matches_three_empties_match_nothing() {
     assert!(!lemma_matches(&f, "anything"));
     assert!(lemma_matches(&f, ""));
 }
+
+#[test]
+fn lean_certificate_requests_one_batch_search() {
+    let a = parse(&["--cert", "out.lean", "T.spthy"]);
+    assert_eq!(a.cert.as_deref(), Some("out.lean"));
+    assert!(a.prove_mode);
+    assert!(lemma_matches(&a.lemma_names, "any"));
+    let a = parse(&["T.spthy", "--prove=L", "--cert=out.lean"]);
+    assert!(lemma_matches(&a.lemma_names, "L"));
+    assert!(!lemma_matches(&a.lemma_names, "other"));
+}
+
+#[test]
+fn lean_certificate_rejects_incompatible_modes_and_inputs() {
+    for extra in [
+        &["--parse-only"][..],
+        &["--output-json", "x.json"],
+        &["--prove=X*"],
+        &["--diff"],
+        &["second.spthy"],
+    ] {
+        let mut argv = vec!["T.spthy", "--cert", "T.lean"];
+        argv.extend(extra);
+        parse_err(&argv);
+    }
+    parse_err(&["--cert", "out.lean"]);
+    parse_err(&["--cert", "out.lean", "test"]);
+}
+
+#[test]
+fn only_the_lean_export_option_is_available() {
+    let help = parse_err(&["--help"]).to_string();
+    let flags: Vec<_> = help
+        .split_whitespace()
+        .filter(|s| s.starts_with("--cert"))
+        .collect();
+    assert_eq!(flags, ["--cert"]);
+}

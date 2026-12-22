@@ -1,0 +1,8 @@
+theory CounterGrowth
+begin
+builtins: multiset
+rule Start: [ Fr(~x) ] --> [ Counter(~x,'a') ]
+rule Advance: [ Counter(x,n) ] --[ Read(x,n) ]-> [ Counter(x,n+'b') ]
+rule AdvanceAgain: [ In(m), Counter(x,n) ] --[ Read(x,n) ]-> [ Counter(x,n+'c') ]
+lemma distinct: "All x n #i #j. Read(x,n)@i & Read(x,n)@j ==> #i = #j"
+end

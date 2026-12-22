@@ -1,0 +1,27 @@
+theory TraceMultisets
+begin
+builtins: multiset, symmetric-encryption
+
+/* Projections of a sent union, alone and as the key of a decryption. */
+rule Bag:
+  [ Fr(~a), Fr(~b), Fr(~c) ] --[ One(~a), Two(~b + ~c), Locked(~c) ]->
+  [ Out(~a + ~b + ~c + 'x'), Out(senc(~c, ~a + ~b)) ]
+
+/* Operands shared between two premises. The instance of each rule must be
+   recovered from unions that the graph holds in sorted order. */
+rule Pair: [] --> [ S('b' + 'c'), T('a' + 'b') ]
+rule Forward: [ S(x + y), T(y + z) ] --[ Forward(x, y, z) ]-> []
+rule Backward: [ T(y + z), S(x + y) ] --[ Backward(z) ]-> []
+
+rule Store: [ In(x) ] --> [ U(x) ]
+rule Overlap: [ U(x + y), U(y + z) ] --[ Overlap() ]-> [ Out(x) ]
+rule Remainder: [ U(x + y + z), U(y) ] --[ Remainder(z) ]-> []
+
+lemma one_secret: "All m #i #j. One(m) @i & K(m) @j ==> F"
+lemma two_secret: "All m #i #j. Two(m) @i & K(m) @j ==> F"
+lemma locked_secret: "All m #i #j. Locked(m) @i & K(m) @j ==> F"
+lemma forward: exists-trace "Ex x y z #i. Forward(x, y, z) @i"
+lemma backward: exists-trace "Ex z #i. Backward(z) @i"
+lemma overlap: exists-trace "Ex #i. Overlap() @i"
+lemma remainder: exists-trace "Ex #i. Remainder('q') @i"
+end
