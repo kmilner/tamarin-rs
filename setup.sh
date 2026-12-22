@@ -11,6 +11,10 @@
 #                         Node.js 22.12+ or 24+) in target/gui for frontend
 #                         development. Cargo builds its embedded GUI automatically.
 #
+#   ./setup.sh lean       additionally fetch and build the pinned Lean checker
+#                         for `--cert` modules in .lean-checker/ (requires
+#                         elan).
+#
 #   ./setup.sh testing    additionally materialise an oracle copy of the
 #                         Haskell prover at tamarin-prover-testing/ and build
 #                         it with stack.  The parity/test scripts under
@@ -34,8 +38,8 @@ series="$root/patches/series"
 . "$root/scripts/gate_common.sh"
 
 case "${1:-}" in
-    ''|gui|testing|testing-sources) ;;
-    *) echo "usage: $0 [gui|testing|testing-sources]" >&2; exit 2 ;;
+    ''|gui|lean|testing|testing-sources) ;;
+    *) echo "usage: $0 [gui|lean|testing|testing-sources]" >&2; exit 2 ;;
 esac
 
 git -C "$root" submodule update --init tamarin-prover
@@ -43,6 +47,10 @@ echo "submodule ready (pristine upstream @ $(git -C "$sub" rev-parse --short HEA
 
 if [ "${1:-}" = "gui" ]; then
     exec bash "$root/scripts/build_gui.sh"
+fi
+
+if [ "${1:-}" = "lean" ]; then
+    exec bash "$root/scripts/lean_checker.sh" setup
 fi
 
 [ -n "${1:-}" ] || exit 0

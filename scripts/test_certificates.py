@@ -8,8 +8,8 @@ from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parents[1] / "crates/tamarin-prover/tests/fixtures/certify"
 SUMMARY = re.compile(r"^  (\S+) \((all-traces|exists-trace)\): (.+) \((\d+) steps?\)$", re.M)
-REPORT = re.compile(r"^'([^']+)' depends on axioms: \[([^\]]+)\]", re.M)
-CORE = {"propext", "Classical.choice", "Quot.sound"}
+CHECKER = Path(__file__).resolve().with_name("lean_checker.sh")
+REPORT = re.compile(r"^'([^']+)' depends on axioms:", re.M)
 # The declarations these inputs must produce, independently of the export.
 CLAIMS = {
     "Never": ("unique.certified", "never_start.attack", "some_go.certified", "twice.noTrace"),
@@ -72,21 +72,6 @@ VERDICT = {
 }
 
 
-def check_reports(log, expected):
-    reports = REPORT.findall(log)
-    names = [name for name, _ in reports]
-    if sorted(names) != sorted(expected):
-        sys.exit(f"Expected axiom reports for {expected}, got {names}\n{log}")
-    for name, axioms in reports:
-        theory = name.split(".")[0]
-        for axiom in axioms.split(","):
-            axiom = axiom.strip()
-            if axiom not in CORE and not re.fullmatch(
-                rf"(?:TamarinReplay_?\.)?{theory}\.[\w.]+\._native\.native_decide\.ax_[0-9_]+", axiom
-            ):
-                sys.exit(f"{name} depends on unexpected axiom {axiom}")
-
-
 def graph_claim(theory, lemma, quantifier, status, witness=None):
     """Check the proposition behind .annotated against the original DSL lemma."""
     target = f"{theory}.{lemma}.deep"
@@ -114,20 +99,22 @@ example : ∃ tr : Trace FV PV {theory}.deep.sig.equations,
     sys.exit(f"Unexpected graph verdict for {theory}.{lemma}: {quantifier}, {status}")
 
 
-def run_lean(support, cert):
-    return subprocess.run(["lake", "env", "lean", cert], cwd=support, text=True,
+def run_lean(cert):
+    return subprocess.run([CHECKER, "check", cert], text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
-def check_module(support, cert, expected):
-    result = run_lean(support, cert)
+def check_module(cert, expected):
+    result = run_lean(cert)
     if result.returncode:
         sys.exit(result.stdout)
-    check_reports(result.stdout, expected)
+    names = REPORT.findall(result.stdout)
+    if sorted(names) != sorted(expected):
+        sys.exit(f"Expected axiom reports for {expected}, got {names}\n{result.stdout}")
 
 
-def expect_rejection(support, cert, *diagnostics):
-    result = run_lean(support, cert)
+def expect_rejection(cert, *diagnostics):
+    result = run_lean(cert)
     if not result.returncode or not all(text in result.stdout for text in diagnostics):
         sys.exit(f"{cert.name}: expected Lean rejection with {diagnostics}\n{result.stdout}")
 
@@ -149,7 +136,7 @@ def compare_export(prover, source, cert, *flags, unfinished=False):
     return results
 
 
-def check_fixture(prover, support, work, theory):
+def check_fixture(prover, work, theory):
     source = FIXTURES / f"{theory}.spthy"
     cert = work / f"{theory}.lean"
     unfinished = theory == "Unfinishable"
@@ -193,41 +180,41 @@ def check_fixture(prover, support, work, theory):
                         "(Never.Certified.E (fun _ _ h => String.toByteArray_inj.1 h)).coverage\n"
                     )
 
-    check_module(support, cert, expected)
+    check_module(cert, expected)
     print(f"{theory}: checked {', '.join(expected)}")
 
     if theory == "Constructors":
         # Dropping the argument list must not authorize an incomplete split.
         original = cert.read_text()
         cert.write_text(re.sub(r'"arguments":\[[^\]]*\]', '"arguments":[]', original, count=1))
-        expect_rejection(support, cert, "certificate for pair", "cover every argument")
+        expect_rejection(cert, "certificate for pair", "cover every argument")
 
     if theory == "Arithmetic":
         # An unrelated annotated consumer must not be required to
         # retain the evidence for the counter equality.
         subprocess.run([prover, "--prove=tight", "--cert", cert, source],
                        check=True, stdout=subprocess.DEVNULL)
-        check_module(support, cert, ["Arithmetic.tight.certified"])
+        check_module(cert, ["Arithmetic.tight.certified"])
         # The bounds force equality of the variables, but neither is fixed at one.
         original = cert.read_text()
         changed = re.sub(r'("equal":\[\[\{"v":\d+\},)\{"v":\d+\}',
                          r'\1{"a":[],"f":"%1","k":"free"}', original, count=1)
         cert.write_text(changed)
-        expect_rejection(support, cert, "certificate for tight", "no checked equality")
+        expect_rejection(cert, "certificate for tight", "no checked equality")
 
     if theory == "NatSplit":
         # The same comparisons also need their evidence when no later
         # lemma uses them. Check this without the annotated consumer.
         subprocess.run([prover, "--prove=difference", "--prove=refine", "--cert", cert, source],
                        check=True, stdout=subprocess.DEVNULL)
-        check_module(support, cert, ["NatSplit.difference.certified", "NatSplit.refine.certified"])
+        check_module(cert, ["NatSplit.difference.certified", "NatSplit.refine.certified"])
         # A well-formed pair of operands does not establish the comparison.
         original = cert.read_text()
         if '"ev":"subterm"' not in original:
             sys.exit("Missing subterm split in independent numeric proof")
         cert.write_text(original.replace('"big":', '"swap":', 1)
                         .replace('"small":', '"big":', 1).replace('"swap":', '"small":', 1))
-        expect_rejection(support, cert, "certificate for difference", "known comparison")
+        expect_rejection(cert, "certificate for difference", "known comparison")
 
     if theory == "EventOrder":
         # Select the one-witness corollary without the independent two-event proof.
@@ -235,15 +222,15 @@ def check_fixture(prover, support, work, theory):
                        check=True, stdout=subprocess.DEVNULL)
         if '"lemma":"via_origin"' not in cert.read_text():
             sys.exit("Missing proof log for witnesses supplied by a reusable lemma")
-        check_module(support, cert, ["EventOrder.origin.certified", "EventOrder.via_origin.certified"])
+        check_module(cert, ["EventOrder.origin.certified", "EventOrder.via_origin.certified"])
 
     if theory == "DHExp":
         original = cert.read_text()
         cert.write_text(re.sub(r"^#tamarin_certificate_version \d+", "#tamarin_certificate_version 0",
                                original, count=1, flags=re.M))
-        expect_rejection(support, cert, "unsupported Tamarin certificate module version 0")
+        expect_rejection(cert, "unsupported Tamarin certificate module version 0")
         cert.write_text(re.sub(r'"version":\d+', '"version":0', original, count=1))
-        expect_rejection(support, cert, "format version 0")
+        expect_rejection(cert, "format version 0")
 
         # Two damaged proofs must report only the first failure in file order.
         damaged, count = re.subn(r"(?m)^def exportJson : String := .*$",
@@ -251,7 +238,7 @@ def check_fixture(prover, support, work, theory):
         if count != 2:
             sys.exit("Expected two proof logs for DHExp")
         cert.write_text(damaged)
-        result = run_lean(support, cert)
+        result = run_lean(cert)
         failures = re.findall(r"^certificate for ([^:]+):", result.stdout, re.M)
         if result.returncode == 0 or failures != ["exponent_secret"]:
             sys.exit(f"Unexpected certificate failures {failures}\n{result.stdout}")
@@ -273,9 +260,9 @@ def check_fixture(prover, support, work, theory):
         if reordered == original:
             sys.exit(f"Failed to reorder {theory}")
         cert.write_text(reordered)
-        check_module(support, cert, expected)
+        check_module(cert, expected)
         cert.write_text(altered)
-        expect_rejection(support, cert, *(
+        expect_rejection(cert, *(
             f"natural-number proof did not close for {lemma}"
             for lemma, *_ in results
         ))
@@ -295,17 +282,17 @@ def check_fixture(prover, support, work, theory):
             if old not in original:
                 sys.exit(f"Could not find {old} in {theory}")
             cert.write_text(original.replace(old, new))
-            expect_rejection(support, cert, f"natural-number proof did not close for {lemma}")
+            expect_rejection(cert, f"natural-number proof did not close for {lemma}")
 
     if theory == "OriginOrder":
         original = cert.read_text()
         # The reader adds an action and a restriction. Without the restriction,
         # one of the additional rule variants has no checked contradiction.
         cert.write_text(original.replace("_root_.Tamarin.Cert.validExtra T' []", "[]", 1))
-        expect_rejection(support, cert, "unlisted variant", "does not close")
+        expect_rejection(cert, "unlisted variant", "does not close")
         # Replace the fresh value with a term the other action can also emit.
         cert.write_text(original.replace("Allocated(~y)", "Allocated(sdec('c','k'))"))
-        expect_rejection(support, cert, "certificate for distinct:", "no rule Seed")
+        expect_rejection(cert, "certificate for distinct:", "no rule Seed")
 
     if theory == "Never":
         # A syntactically valid change to the uniqueness claim invalidates the proof log.
@@ -314,10 +301,39 @@ def check_fixture(prover, support, work, theory):
         if altered == original:
             sys.exit("Could not locate Never.unique for the negative check")
         cert.write_text(altered)
-        expect_rejection(support, cert, "certificate for unique")
+        expect_rejection(cert, "certificate for unique")
 
 
-def check_ku_restriction(prover, support, work):
+def check_audit(prover, work):
+    source = work / "Names.spthy"
+    cert = work / "Names.lean"
+    source.write_text("""theory Names begin
+rule Start: [ ] --[ Start() ]-> [ ]
+lemma 5G_test: exists-trace "Ex #i. Start() @ i"
+lemma sorryAx: "All #i. Start() @ i ==> F"
+end
+""")
+    compare_export(prover, source, cert)
+    check_module(cert, ["Names.«5G_test».certified", "Names.sorryAx.attack"])
+
+    # The audit must cover declarations even when the file omits their reports.
+    original = cert.read_text()
+    for declaration, diagnostic in [
+        ("axiom extra : False", "unexpected axiom extra"),
+        ("axiom Names.fake._native.native_decide.ax_1 : False", "unexpected axiom"),
+        ("theorem hidden : False := sorryAx False false", "unexpected axiom sorryAx"),
+        ("example : False := by sorry", "declaration uses `sorry`"),
+        ("#exit", "audit did not run"),
+    ]:
+        cert.write_text(original + "\n" + declaration + "\n")
+        expect_rejection(cert, diagnostic)
+    # A theorem name alone does not establish a Tamarin verdict.
+    cert.write_text("import Lean\ntheorem Unrelated.exampleLemma.certified : True := trivial\n")
+    expect_rejection(cert, "no certificate verdicts found")
+    print("Audit: checked escaped names and rejected unreported assumptions and unrelated theorems")
+
+
+def check_ku_restriction(prover, work):
     source = FIXTURES.parent / "ku_restriction.spthy"
     cert = work / "Restricted.lean"
     compare_export(prover, source, cert)
@@ -340,11 +356,11 @@ example : ¬ HoldsOnRestrictedAnnotations FV PV KURestriction.deep KURestriction
   noWitness_of_negation rfl
     (KURestriction.Certified.contains_ab.annotated (fun _ _ h => String.toByteArray_inj.1 h))
 """)
-    check_module(support, cert, ["KURestriction.Certified.contains_ab.annotated",
+    check_module(cert, ["KURestriction.Certified.contains_ab.annotated",
                                  "KURestriction.Certified.without_b.annotated"])
     original = cert.read_text()
     cert.write_text(original.replace("KU('a' ++ 'b') @ j", "KU('a' ++ 'd') @ j", 1))
-    expect_rejection(support, cert, "certificate for contains_ab", "Replay.check")
+    expect_rejection(cert, "certificate for contains_ab", "Replay.check")
     # Remove a regrouping which is not a syntactic child of the final
     # union. The remaining rows still derive the send and satisfy no_ab.
     node = '.ku (.app "union" [.pub "a", .pub "d"]),'
@@ -356,11 +372,11 @@ example : ¬ HoldsOnRestrictedAnnotations FV PV KURestriction.deep KURestriction
         if old not in original:
             sys.exit(f"Could not construct mutation for {label}")
         cert.write_text(original.replace(old, new, 1))
-        expect_rejection(support, cert, "Replay.check")
+        expect_rejection(cert, "Replay.check")
     print("KURestriction: checked both claims and rejected four mutations")
 
 
-def check_preprocessor(prover, support, work):
+def check_preprocessor(prover, work):
     # A trace can satisfy the claim even when the reader drops a restriction.
     # Check the embedded model as well as the outcome.
     source = work / "Flags.spthy"
@@ -389,7 +405,7 @@ rule Start: [Fr(~x)] --[Create(~x), Label('\u2028c')]-> []
     | [.pub "c"] => true
     | _ => false
 """)
-    check_module(support, cert, ["Flags.alive.certified"])
+    check_module(cert, ["Flags.alive.certified"])
     # Re-entering a file with an unchanged set of flags is still a cycle.
     guard.write_text('#define SEEN\n#include "guard.spthyi"\n')
     cert.write_text("""import Tamarin.DSL
@@ -399,18 +415,18 @@ theory Loop begin
 end
 #end_spthy
 """)
-    expect_rejection(support, cert, "includes itself")
+    expect_rejection(cert, "includes itself")
     print("Preprocessor: checked flags, public names, guarded and cyclic includes")
 
 
-def check_auto_sources(prover, support, work):
+def check_auto_sources(prover, work):
     model = (FIXTURES / "AutoSources.spthy").read_text()
     source = work / "Source.spthy"
     for name, builtin in [("Standard", ""), ("DH", "builtins: diffie-hellman")]:
         cert = work / f"{name}.lean"
         source.write_text(model.replace("begin", f"begin\n{builtin}", 1))
         compare_export(prover, source, cert, "--auto-sources")
-        check_module(support, cert, ["runningAlgo2.Certified.AUTO_typing.no",
+        check_module(cert, ["runningAlgo2.Certified.AUTO_typing.no",
                                      "runningAlgo2.password_secrecy.certified"])
     # Source labelling and lemma generation are independent. If the
     # input owns the name, its theorem must remain a public claim.
@@ -424,11 +440,11 @@ def check_auto_sources(prover, support, work):
                           f'lemma {lemma}: "All x #i #j. Pwd(x) @i & Pwd(x) @j ==> #i = #j"\nend\n')
         cert = work / f"{name}.lean"
         compare_export(prover, source, cert, "--auto-sources")
-        check_module(support, cert, expected)
+        check_module(cert, expected)
     print("AutoSources: checked standard, DH and numeric deduction")
 
 
-def check_ku_graphs(prover, support, work):
+def check_ku_graphs(prover, work):
     for source, theory, count, witness in [
         (FIXTURES.parent / "union_ku.spthy", "UnionKUSame", 8, None),
         (FIXTURES.parent / "union_ku_guards.spthy", "UnionKU", 8, "WitnessOnAnnotations"),
@@ -444,23 +460,24 @@ def check_ku_graphs(prover, support, work):
             changed = work / "ChangedQuantifier.lean"
             changed.write_text(cert.read_text().replace(
                 "lemma B_after: exists-trace", "lemma B_after: all-traces", 1))
-            expect_rejection(support, changed, "traceQuantifier")
+            expect_rejection(changed, "traceQuantifier")
         with cert.open("a") as f:
             f.write("\nopen Tamarin.Semantics Tamarin.Cert Tamarin.Cert.NormalForm\n")
             for lemma, quantifier, status, _ in results:
                 f.write(graph_claim(theory, lemma, quantifier, status, witness))
         expected = [f"{theory}.Certified.{name}.annotated" for name, *_ in results]
-        check_module(support, cert, expected)
+        check_module(cert, expected)
         print(f"{theory}: checked {count} annotated verdicts")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: python3 scripts/test_certificates.py TAMARIN_RS LEAN_PACKAGE")
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python3 scripts/test_certificates.py TAMARIN_RS")
     with tempfile.TemporaryDirectory() as temp:
         for fixture in (*CLAIMS, "Unfinishable"):
-            check_fixture(sys.argv[1], sys.argv[2], Path(temp), fixture)
-        check_preprocessor(sys.argv[1], sys.argv[2], Path(temp))
-        check_auto_sources(sys.argv[1], sys.argv[2], Path(temp))
-        check_ku_restriction(sys.argv[1], sys.argv[2], Path(temp))
-        check_ku_graphs(sys.argv[1], sys.argv[2], Path(temp))
+            check_fixture(sys.argv[1], Path(temp), fixture)
+        check_audit(sys.argv[1], Path(temp))
+        check_preprocessor(sys.argv[1], Path(temp))
+        check_auto_sources(sys.argv[1], Path(temp))
+        check_ku_restriction(sys.argv[1], Path(temp))
+        check_ku_graphs(sys.argv[1], Path(temp))
