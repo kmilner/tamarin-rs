@@ -64,7 +64,7 @@ fn main() {
     let dist = gui.join("frontend/dist");
     let mut assets = BTreeMap::new();
     collect(&upstream.join("data"), "", &mut assets, true);
-    // Keep the upstream HTML and CSS URLs, but embed the Rust banner and favicon.
+    // Embed the Rust logo and replace the upstream favicon.
     let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/img");
     collect(&images, "img/", &mut assets, true);
     let mut frontend = BTreeMap::new();
