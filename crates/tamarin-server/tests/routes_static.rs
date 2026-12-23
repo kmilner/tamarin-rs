@@ -66,6 +66,21 @@ async fn embedded_gui_serves_page_dependencies_and_cache_validators() {
         assert_eq!(head.headers()["content-length"], bytes.len().to_string());
         assert!(head.bytes().await.unwrap().is_empty());
     }
+    // The banner, repeating background and favicon retain the upstream URLs.
+    for name in [
+        "tamarin-logo-3-0-0.png",
+        "tamarin-logo-3-1-0.png",
+        "favicon.ico",
+    ] {
+        let expected = std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/img")
+                .join(name),
+        )
+        .unwrap();
+        let response = s.get(&format!("/static/img/{name}")).await;
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected, "{name}");
+    }
     for path in ["/static/unknown.js", "/static/js/..%2Foutside.js"] {
         let response = s.get(path).await;
         assert_eq!(response.status(), 404, "{path}");
