@@ -4,7 +4,7 @@
 //! Tests for the clap CLI.
 //!
 //! The parser is canonical clap, so these tests cover only what is OURS to
-//! get wrong: the flag inventory, the kept `cmdargs` semantics (`=`-only
+//! get wrong: the flag inventory, the kept `cmdargs` semantics (attached
 //! values, bare-flag Haskell defaults, last-wins duplicates — see the
 //! module doc in `cli.rs`), the batch-flag/subcommand conflict, the
 //! clap-tree → [`Args`] flattening, and the pure helpers
@@ -529,21 +529,31 @@ fn output_module_parsed_and_validated() {
 // =========================================================================
 
 #[test]
-fn defines_take_values_only_via_equals() {
-    // `-D` is HS cmdargs `flagOpt ""` (TheoryLoader.hs): the value
-    // attaches via `=` only, and a detached token is a positional input
-    // file — the spelling scripts/file_flags.tsv mandates for exactly
-    // this reason.  (HS also accepts the glued `-DA`; clap's
-    // `require_equals` rejects that spelling loudly, a documented delta.)
-    let a = parse(&["-D=A", "--defines=B", "x.spthy"]);
-    assert_eq!(a.defines, vec!["A", "B"]);
-    let a = parse(&["-D", "A", "x.spthy"]);
-    assert_eq!(a.defines, vec![""]);
-    assert_eq!(a.in_files, vec!["A", "x.spthy"]);
-    assert_eq!(
-        parse_err(&["-DB", "x.spthy"]).kind(),
-        clap::error::ErrorKind::UnknownArgument
-    );
+fn defines_accept_attached_symbols_and_leave_detached_values_positional() {
+    let a = parse(&["-DA", "-D=B", "--defines=C", "x.spthy"]);
+    assert_eq!(a.defines, ["A", "B", "C"]);
+    let a = parse(&["-D", "A", "--", "-DSANITY"]);
+    assert_eq!(a.defines, [""]);
+    assert_eq!(a.in_files, ["A", "-DSANITY"]);
+}
+
+#[test]
+fn attached_define_after_rts_block() {
+    let a = parse(&[
+        "--derivcheck-timeout=0",
+        "+RTS",
+        "-N4",
+        "-RTS",
+        "-DSANITY",
+        "--prove=reachability",
+        "tdisp.spthy",
+    ]);
+    assert_eq!(a.processors, Some(4));
+    assert_eq!(a.derivcheck_timeout, Some(DerivCheckTimeout::Disabled));
+    assert!(a.prove_mode);
+    assert_eq!(a.defines, ["SANITY"]);
+    assert_eq!(a.lemma_names, ["reachability"]);
+    assert_eq!(a.in_files, ["tdisp.spthy"]);
 }
 
 #[test]

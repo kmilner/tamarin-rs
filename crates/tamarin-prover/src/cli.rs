@@ -14,8 +14,8 @@
 //! Three `cmdargs` behaviours are kept because dropping them would silently
 //! change what an argv MEANS, not just how an error reads:
 //!
-//! * **`=`-only values** (`require_equals`): every flag HS declares as
-//!   `flagOpt` takes its value only via `=` — `--prove file.spthy` proves
+//! * **Attached optional values** (`require_equals`): use `=` or, for
+//!   defines, the short form `-DX`. Thus `--prove file.spthy` proves
 //!   everything in `file.spthy`, `--lemma reach f.spthy` filters nothing
 //!   and reads TWO input files, `-D A` defines nothing.  This covers
 //!   `--prove[=L]`, `--lemma[=L]`, `-D/--defines[=X]`, `-b/--bound[=N]`,
@@ -52,8 +52,8 @@
 //! otherwise accept `-o=x interactive` and silently drop the `-o` — see
 //! [`parse_args`]).  `test-prover` is a hidden alias of `test`.
 //!
-//! Known loud deltas from HS, deliberate: glued short values (`-b10`,
-//! `-DFOO`) are rejected (spell them `-b=10`, `-D=FOO`); numeric flags
+//! Known loud deltas from HS, deliberate: other glued short values
+//! like `-b10` are rejected (spell it `-b=10`). Numeric flags
 //! are range-checked at parse time where HS accepts any `read @Int`
 //! result — `-b=-1`/`-b=2^32`, `-d=2^32` (HS: a large timeout; a
 //! negative `-d` is accepted, as HS's "no time limit"), and
@@ -242,7 +242,7 @@ struct LoadOpts {
           value_name = "STYLE")]
     partial_evaluation: Option<PartialEval>,
 
-    /// Preprocessor `#define` symbol (`-D=X`; repeatable)
+    /// Preprocessor `#define` symbol (`-DX` or `-D=X`, repeatable)
     #[arg(short = 'D', long = "defines", global = true, num_args = 0..=1,
           require_equals = true, default_missing_value = "",
           value_name = "SYMBOL")]
@@ -592,10 +592,10 @@ struct RtsOverrides {
     memory_limit: Option<u64>,
 }
 
-/// Strip RTS blocks and return overrides that follow the corresponding last
+/// Normalize attached defines and strip RTS blocks. Return overrides that follow the last
 /// native flag. Keep settings separate so blocks can appear
 /// between application options and their values.
-fn extract_rts_args(raw: &[String]) -> Result<(Vec<String>, RtsOverrides), clap::Error> {
+fn normalize_args(raw: &[String]) -> Result<(Vec<String>, RtsOverrides), clap::Error> {
     let mut args = Vec::with_capacity(raw.len());
     let mut overrides = RtsOverrides::default();
     let mut in_rts = false;
@@ -642,6 +642,11 @@ fn extract_rts_args(raw: &[String]) -> Result<(Vec<String>, RtsOverrides), clap:
                 };
                 overrides.processors = Some(n);
             }
+            // Clap would parse -DSANITY as a cluster of short flags. Keep
+            // require_equals so bare -D never consumes the next filename.
+            _ if arg.starts_with("-D") && arg.len() > 2 && !arg.starts_with("-D=") => {
+                args.push(format!("-D={}", &arg[2..]));
+            }
             _ => {
                 // A later native flag supersedes the pending RTS override.
                 if arg == "--processors" || arg.starts_with("--processors=") {
@@ -663,7 +668,7 @@ fn extract_rts_args(raw: &[String]) -> Result<(Vec<String>, RtsOverrides), clap:
 /// [`clap::Error::exit`], which also handles `--help`/`--version`
 /// (printed to stdout, exit 0).
 pub fn parse_args(raw: &[String]) -> Result<Args, clap::Error> {
-    let (raw, rts) = extract_rts_args(raw)?;
+    let (raw, rts) = normalize_args(raw)?;
     let cli =
         Cli::try_parse_from(std::iter::once("tamarin-rs".to_string()).chain(raw.iter().cloned()))?;
 
