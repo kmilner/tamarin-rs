@@ -30,11 +30,14 @@ async fn embedded_gui_serves_page_dependencies_and_cache_validators() {
         .filter(|value| value.starts_with("/static/"))
         .collect();
     assert!(assets.contains(&"/static/js/intdot-graph.es.js"));
+    assert!(assets.contains(&"/static/img/tamarin-rs-logo-vector.svg"));
     for path in assets {
         let response = s.get(path).await;
         assert_eq!(response.status(), 200, "{path}");
         if path.ends_with(".js") {
             assert!(content_type(&response).contains("javascript"), "{path}");
+        } else if path.ends_with(".svg") {
+            assert_eq!(content_type(&response), "image/svg+xml");
         } else if path.ends_with(".css") {
             assert!(content_type(&response).contains("text/css"), "{path}");
         }
@@ -66,6 +69,11 @@ async fn embedded_gui_serves_page_dependencies_and_cache_validators() {
         assert_eq!(head.headers()["content-length"], bytes.len().to_string());
         assert!(head.bytes().await.unwrap().is_empty());
     }
+    let favicon = s.get("/static/img/favicon.ico").await;
+    assert_eq!(
+        favicon.bytes().await.unwrap().as_ref(),
+        include_bytes!("../assets/img/favicon.ico")
+    );
     for path in ["/static/unknown.js", "/static/js/..%2Foutside.js"] {
         let response = s.get(path).await;
         assert_eq!(response.status(), 404, "{path}");
