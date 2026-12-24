@@ -120,8 +120,8 @@ enum Verdict {
     NoTrace,
     /// `«T».Certified.«L».annotated`: a statement on annotated normal graphs.
     Annotated,
-    /// `«T».Certified.«L».no`: the generated source lemma, which supports
-    /// the other proofs on the labelled rules.
+    /// `«T».Certified.«L».annotated`: the generated source lemma, a
+    /// statement on normal graphs with the source labels.
     Source,
 }
 
@@ -152,8 +152,7 @@ impl Claim {
             Verdict::Certified => format!("{ns}.{ident}.certified"),
             Verdict::Attack => format!("{ns}.{ident}.attack"),
             Verdict::NoTrace => format!("{ns}.{ident}.noTrace"),
-            Verdict::Annotated => format!("{evidence}.annotated"),
-            Verdict::Source => format!("{evidence}.no"),
+            Verdict::Annotated | Verdict::Source => format!("{evidence}.annotated"),
         }
     }
 
@@ -453,7 +452,7 @@ impl Plan {
         for c in &self.claims {
             let decl = c.public_decl(lean::Names::new(&self.ns));
             let note = match (c.verdict, &c.via) {
-                (Verdict::Source, _) => Some("the generated source lemma, stated on the labelled rules only to support the other proofs".to_owned()),
+                (Verdict::Source, _) => Some("states HoldsOnLabelledAnnotations: the generated source lemma holds on the normal graphs of each admissible trace once the --auto-sources labels are added to the rules; it does not state Holds on the trace semantics".to_owned()),
                 (Verdict::Annotated, Evidence::Proof { kind, .. }) if self.restrictions == Restrictions::Graph => {
                     let claim = if kind.refuted { "the universal negation" } else { "the formula" };
                     Some(format!("states HoldsOnRestrictedAnnotations for {claim} on representations satisfying the KU restrictions"))
@@ -509,14 +508,14 @@ fn plan(
         }
     }
     // Concrete witnesses are checked against the original rules. Only proof
-    // logs need the labelling and the auxiliary source assumption.
+    // logs need the labelling, including that of the generated lemma.
     // Auto-sources can label rules even if the user already declared
     // the lemma. Only an added declaration is private to the module.
     let labelled = source_theory.is_some()
         && theory.lookup_lemma(AUTO).is_some()
         && lemmas
             .iter()
-            .any(|(_, r)| !(generated && r.name == AUTO) && r.status == ProofStatus::Complete);
+            .any(|(_, r)| r.status == ProofStatus::Complete);
     if generated && !labelled {
         lemmas.retain(|(l, _)| l.name != AUTO);
     }

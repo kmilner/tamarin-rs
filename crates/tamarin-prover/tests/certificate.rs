@@ -101,10 +101,14 @@ const EVIDENCE: &[Evidence] = &[
     (
         "AutoSources",
         &[
-            "AUTO_typing: «runningAlgo2».Certified.«AUTO_typing».no",
+            "AUTO_typing: «runningAlgo2».Certified.«AUTO_typing».annotated",
             "password_secrecy: «runningAlgo2».«password_secrecy».certified",
         ],
-        &["theory GeneratedSources", "noCounterexample_of_autoSources"],
+        &[
+            "theory GeneratedSources",
+            "noCounterexample_of_autoSources",
+            "HoldsOnLabelledAnnotations FN PN T V W NDSpec.std L",
+        ],
     ),
     (
         "Bilinear",

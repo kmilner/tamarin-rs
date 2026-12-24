@@ -422,26 +422,57 @@ end
 def check_auto_sources(prover, work):
     model = (FIXTURES / "AutoSources.spthy").read_text()
     source = work / "Source.spthy"
-    for name, builtin in [("Standard", ""), ("DH", "builtins: diffie-hellman")]:
+    for name, builtin, nd in [("Standard", "", "std"), ("DH", "builtins: diffie-hellman", "dh")]:
         cert = work / f"{name}.lean"
         source.write_text(model.replace("begin", f"begin\n{builtin}", 1))
         compare_export(prover, source, cert, "--auto-sources")
-        check_module(cert, ["runningAlgo2.Certified.AUTO_typing.no",
-                                     "runningAlgo2.password_secrecy.certified"])
+        original = cert.read_text()
+        # The generated lemma is a claim of its own, on the labelled graphs.
+        with cert.open("a") as f:
+            f.write(f"""
+open Tamarin.Semantics Tamarin.Cert Tamarin.Cert.NormalForm runningAlgo2.Certified in
+example : HoldsOnLabelledAnnotations FV PV runningAlgo2.deep V W NDSpec.{nd}
+    GeneratedSources.AUTO_typing.deep :=
+  AUTO_typing.annotated (fun _ _ h => String.toByteArray_inj.1 h)
+""")
+        check_module(cert, ["runningAlgo2.Certified.AUTO_typing.annotated",
+                            "runningAlgo2.password_secrecy.certified"])
+        # Neither a different formula nor a label that a restriction sees is accepted.
+        for old, new, diagnostic in [
+            ("(#j < #i)", "(#i < #j)", "certificate for AUTO_typing"),
+            ("rule Auth:", 'restriction seen: "All x #i. AUTO_OUT_FACT_0_Auth(x) @ i ==> F"\nrule Auth:',
+             "sourceLabelsOk"),
+        ]:
+            if old not in original:
+                sys.exit(f"Could not find {old} in {name}")
+            cert.write_text(original.replace(old, new))
+            expect_rejection(cert, diagnostic)
     # Source labelling and lemma generation are independent. If the
     # input owns the name, its theorem must remain a public claim.
     rules = model.split("lemma password_secrecy:")[0]
-    for name, builtin, lemma, expected in [
-        ("NumericSource", "builtins: natural-numbers", "unique",
-         ["runningAlgo2.Certified.AUTO_typing.no", "runningAlgo2.unique.certified"]),
-        ("ExistingSource", "", "AUTO_typing", ["runningAlgo2.AUTO_typing.certified"]),
+    unique = "All x #i #j. Pwd(x) @i & Pwd(x) @j ==> #i = #j"
+    for name, builtin, lemma, formula, expected in [
+        ("NumericSource", "builtins: natural-numbers", "unique", unique,
+         ["runningAlgo2.Certified.AUTO_typing.annotated", "runningAlgo2.unique.certified"]),
+        ("ExistingSource", "", "AUTO_typing", unique, ["runningAlgo2.AUTO_typing.certified"]),
+        # Coverage is that of the ordinary restrictions, however KU is restricted.
+        ("RestrictedSource", 'restriction r: "All x #i #j. KU(x) @ i & Forward(x) @ j ==> F"',
+         "unique", unique,
+         ["runningAlgo2.Certified.AUTO_typing.annotated", "runningAlgo2.Certified.unique.annotated"]),
+        ("RedundantSource", """restriction impossible: "All m #i. Event(m) @ i ==> K(m) @ i"
+restriction annotated: "All m #i. Event(m) @ i ==> KU(m) @ i"
+rule Event: [ In(x) ] --[ Event(x) ]-> [ ]""", "unique", unique,
+         ["runningAlgo2.Certified.AUTO_typing.annotated", "runningAlgo2.unique.certified"]),
+        # No other proof uses the generated lemma. It is a verdict all the same.
+        ("OnlySource", "", "leak", "All x #i. Pwd(x) @i ==> not (Ex #j. K(x) @j)",
+         ["runningAlgo2.Certified.AUTO_typing.annotated", "runningAlgo2.leak.attack"]),
     ]:
         source.write_text(rules.replace("begin", f"begin\n{builtin}", 1) +
-                          f'lemma {lemma}: "All x #i #j. Pwd(x) @i & Pwd(x) @j ==> #i = #j"\nend\n')
+                          f'lemma {lemma}: "{formula}"\nend\n')
         cert = work / f"{name}.lean"
         compare_export(prover, source, cert, "--auto-sources")
         check_module(cert, expected)
-    print("AutoSources: checked standard, DH and numeric deduction")
+    print("AutoSources: checked standard, DH and numeric deduction, and the generated lemma's claim")
 
 
 def check_ku_graphs(prover, work):
