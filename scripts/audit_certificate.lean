@@ -17,6 +17,7 @@ run_cmd do
       let isGraph := (info.name matches .str _ "annotated") &&
         [`Tamarin.Cert.NormalForm.HoldsOnAnnotations,
          `Tamarin.Cert.NormalForm.HoldsOnRestrictedAnnotations,
+         `Tamarin.Cert.NormalForm.HoldsOnLabelledAnnotations,
          `Tamarin.Cert.NormalForm.WitnessOnAnnotations].any (hasType conclusion)
       if isTrace || isGraph then verdicts := verdicts + 1
     if let .axiomInfo ax := info then

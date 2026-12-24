@@ -325,7 +325,22 @@ theorem holds : Holds FV PV T L := by
   {checker} conv (valid hci) (valid hci) _ _ check"#
             ))?;
             if source {
-                return Ok(());
+                // The labels are no actions of the input. State the lemma on
+                // the labelled representations of its traces.
+                let nd = self.deduction();
+                let mut coverage = "(E hci).coverage".to_owned();
+                if self.restrictions == Restrictions::Ordinary {
+                    m.emit("theorem redundant : T.redundantKU = true := by decide +kernel")?;
+                }
+                if self.restrictions != Restrictions::Graph {
+                    coverage = format!("({coverage}.book redundant)");
+                }
+                return m.emit(&format!(
+                    r#"theorem labels : sourceLabelsOk {nd} T V W = true := by native_decide
+theorem annotated {binders} (hci : ConstInj PN) :
+    HoldsOnLabelledAnnotations FN PN T V W {nd} L :=
+  labelled_of_noCounterexample rfl {coverage} labels (no hci)"#
+                ));
             }
             let mut original = "no";
             if self.labelled {

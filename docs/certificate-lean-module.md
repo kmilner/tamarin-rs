@@ -76,8 +76,8 @@ For an accountability theory the embedded text is instead the translated
 multiset rewriting model with its trace obligations, preceded by comments
 saying so and giving the SHA-256 of the parsed root text.
 
-With `--auto-sources`, when a completed proof relies on the generated
-source lemma, its statement follows in a second small theory,
+With `--auto-sources`, the statement of a verified generated source
+lemma follows in a second small theory,
 `«T».Certified.GeneratedSources`, with the single lemma `AUTO_typing`.
 
 ## 3. Theory definitions and evidence
@@ -166,7 +166,12 @@ use the following declarations in each lemma’s namespace.
 - `no` states that `T'` has no counterexample to `L` (`E`'s soundness
   applied to `check`);
 - with auto-sources, `original` transfers `no` from the labelled rules
-  back to the variants of the input rules;
+  back to the variants of the input rules. The generated source lemma
+  has no `original`, as its formula names the labels. Its `labels` checks
+  `sourceLabelsOk`: the labelled variants `W` add to the variants `V`
+  only actions whose names no rule and no restriction uses. Its
+  `annotated` then states `no` on the labelled representations of the
+  admissible traces (section 7);
 - `holds` derives `Tamarin.Semantics.Holds` when both the formula and
   restrictions have an ordinary trace interpretation. The alternative
   `annotated` statement applies to normal representations (section 7).
@@ -314,7 +319,7 @@ successful export.
 | `«T».«L».attack` | `¬ Holds …` for an all-traces lemma, by a concrete trace |
 | `«T».«L».noTrace` | `¬ Holds …` for an exists-trace lemma: no trace satisfies it |
 | `«T».Certified.«L».annotated` | `HoldsOnAnnotations` covers every normal representation of each admissible trace. `HoldsOnRestrictedAnnotations` checks those satisfying the full set of restrictions on the graph. `WitnessOnAnnotations` exhibits a representation satisfying the formula. |
-| `«T».Certified.AUTO_typing.no` | the generated source lemma, on the labelled rules only; it supports the other proofs and is not a claim about the input |
+| `«T».Certified.AUTO_typing.annotated` | `HoldsOnLabelledAnnotations FV PV T V W`, for the generated source lemma. Its formula names the labels that `--auto-sources` adds to the rules, so it states nothing about the input rules alone. Each admissible trace of the input has a normal representation over `V`, each representation has a normal labelling over `W` (the same graph with the labels as further actions), and the formula holds on every such labelling. The proofs that assume the lemma use its `no` and return to the input rules by `original`. |
 
 `FV` and `PV` are the types of fresh and public values, respectively
 (`Nat` and `ByteArray`). For an accountability theory, each declaration concerns one

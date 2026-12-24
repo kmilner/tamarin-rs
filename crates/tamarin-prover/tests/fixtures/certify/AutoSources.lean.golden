@@ -155,9 +155,16 @@ theorem no {FN PN : Type} [PubConst PN] [DecidableEq FN] [DecidableEq PN] (hci :
     NoCounterexampleMod FN PN T' (.not L.formula) :=
   noCounterexampleMod_of_certSI (T := T') (E hci).eqFacts (E hci).sound (NDSpec.std_dropLastClosed _) conv (valid hci) (valid hci) _ _ check
 
+theorem redundant : T.redundantKU = true := by decide +kernel
+
+theorem labels : sourceLabelsOk NDSpec.std T V W = true := by native_decide
+theorem annotated {FN PN : Type} [PubConst PN] [DecidableEq FN] [DecidableEq PN] (hci : ConstInj PN) :
+    HoldsOnLabelledAnnotations FN PN T V W NDSpec.std L :=
+  labelled_of_noCounterexample rfl ((E hci).coverage.book redundant) labels (no hci)
+
 end «runningAlgo2».Certified.«AUTO_typing»
 
-#print axioms «runningAlgo2».Certified.«AUTO_typing».no
+#print axioms «runningAlgo2».Certified.«AUTO_typing».annotated
 
 namespace «runningAlgo2».Certified.«password_secrecy»
 open Tamarin.Semantics Tamarin.Cert Tamarin.Cert.Builder Tamarin.Cert.Algebra Tamarin.Cert.NormalForm
