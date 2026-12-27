@@ -46,8 +46,19 @@ tamarin-rs --cert DHExp.lean crates/tamarin-prover/tests/fixtures/certify/DHExp.
   scripts/lean_checker.sh check DHExp.lean
 ```
 
-Inspect unfamiliar Lean files before running them, as they can execute code.
-After checking, review the [theorem statements and axioms](docs/certificate-lean-module.md).
+Lean files can execute code. Use `scripts/lean_checker.sh check` for
+certificates you receive from others. It checks each command before Lean
+elaborates it, then [audits the compiled theorems](docs/certificate-lean-module.md#8-what-the-checker-accepts).
+A successful check lists the verdicts it found.
+
+```
+Lean accepted …/DHExp.lean (2 verdicts on theory DHExp audited)
+  exponent_secret: certified (trace-level)
+  gen_unique: certified (trace-level)
+```
+
+The verdicts apply to the embedded theory. Compare it with your input and
+check that the report covers the [claims you intended to verify](docs/certificate-lean-module.md#7-the-public-declarations).
 
 Certification excludes SAPIC, diff mode, XOR and user-defined AC operators.
 The [proof record format](docs/certificate-format.md) describes the evidence in the module.
