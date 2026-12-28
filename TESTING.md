@@ -459,6 +459,22 @@ The managed checkout must be clean. For development, set
 `TAMARIN_LEAN_DIR` to your own tamarin-lean checkout. The helper builds
 your sources in place and warns if the revision differs from the pin.
 
+When changing the exporter, run `scripts/lean_checker.sh syntax FILE.lean`
+on a freshly generated certificate to find unsupported syntax. Review any
+new imports, commands, options or syntax in
+[the gate](scripts/certificate_gate.lean). If the exporter changes the
+name or type of a verdict, update [the audit](scripts/audit_certificate.lean)
+as well. The syntax check skips proofs and the audit, so run `make cert-test`
+to verify the change.
+
+To test a claim independently, put `import Certificate` and the expected
+Lean statement and proof in a separate `CLAIMS.lean` file. Run
+`scripts/lean_checker.sh examine FILE.lean CLAIMS.lean` to check the
+certificate first, then run Lean on the claims file. Use a trusted claims
+file because it bypasses the syntax gate. For rejection tests, add a
+mutation and its expected diagnostic to `check_audit` in
+[scripts/test_certificates.py](scripts/test_certificates.py).
+
 ## Wellformedness fixtures (oracle-differential)
 
 ```bash
