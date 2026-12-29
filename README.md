@@ -1,5 +1,7 @@
 # tamarin-prover (Rust port)
 
+<img align="right" src="crates/tamarin-server/assets/img/tamarin-rs-logo-vector.svg" width="72" height="72" alt="">
+
 A Rust port of the [Tamarin Prover](https://tamarin-prover.com/), a tool
 for analysing security protocols. It aims to reproduce the Haskell prover's
 output exactly, with faster proof search and lower memory use.
