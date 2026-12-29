@@ -99,7 +99,7 @@ pub(super) fn embed(
         out.push_str(&include_block(files)?);
     }
     out.push('\n');
-    out.push_str(&src.replace("\r\n", "\n"));
+    out.push_str(&after_header(src).replace("\r\n", "\n"));
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -107,9 +107,30 @@ pub(super) fn embed(
     Ok(out)
 }
 
+/// Start at the first token of the parsed theory. The Lean DSL treats
+/// preceding spthy comments as standalone commands, which the gate rejects.
+pub(super) fn after_header(src: &str) -> &str {
+    let mut lexer = tamarin_parser::lexer::Lexer::new(src);
+    lexer.skip_ws();
+    lexer.rest()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certify::Restrictions;
+
+    #[test]
+    fn embed_skips_the_header_but_preserves_comments_in_the_theory() {
+        let theory = "theory T begin\n/* keep this */\nend";
+        let src = format!("\u{2003}/* outer /* inner */ */\n// theory Other\n{theory}");
+        let module = embed(&src, &[], &[], Restrictions::Ordinary).unwrap();
+        assert_eq!(
+            module,
+            embed(theory, &[], &[], Restrictions::Ordinary).unwrap()
+        );
+        assert!(module.contains(theory));
+    }
 
     #[test]
     fn include_snapshot_preserves_directory_walks_within_the_root() {

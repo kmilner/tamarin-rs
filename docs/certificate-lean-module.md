@@ -56,8 +56,13 @@ The input is embedded as spthy text and read by the Lean DSL:
   `quit-on-warning`) of the run, so `#ifdef` selects the same items;
 - for a theory with `#include`, `set_option tamarin.includeDir` and a
   `#tamarin_sources` block with the text of every included file;
-- the root file's text up to the `end` of the theory, with CRLF line
-  endings written as LF, followed by `#end_spthy`.
+- the theory from the root file through its closing `end`, followed by
+  `#end_spthy`. The exporter converts CRLF line endings to LF.
+
+The exporter skips leading whitespace, `//` comments and nested `/* … */`
+comments in the root file. Before `theory`, the Lean DSL treats these
+comments as standalone commands, which the certificate gate rejects.
+Comments inside the theory are preserved.
 
 The snapshot records files as `("path", "text")` and any additional
 directories as `("path")`. For example, reading `a/../b.splib` requires
