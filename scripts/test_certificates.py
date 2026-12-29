@@ -14,6 +14,8 @@ ACCEPTED = re.compile(r"^Lean accepted .* \((\d+) verdicts? on theory (\S+) audi
 REPORT = re.compile(r"^  (\S+): (.+) \((trace|graph)-level(?:; [^()]*)?\)$", re.M)
 # The declarations these inputs must produce, independently of the export.
 CLAIMS = {
+    # The syntax gate rejects spthy comments before the theory declaration.
+    "HeaderComment": ("unique.certified",),
     "Never": ("unique.certified", "never_start.attack", "some_go.certified", "twice.noTrace"),
     "Bilinear": ("bilateral.certified", "noninvertible.certified"),
     "DHExp": ("exponent_secret.certified", "gen_unique.certified"),

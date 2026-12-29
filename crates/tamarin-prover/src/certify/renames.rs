@@ -82,9 +82,7 @@ pub(super) fn renames(
 
     // Lean reserves words (including those in comments) in the root
     // syntax from `theory` through `end`, and in each full active include.
-    let mut root = tamarin_parser::lexer::Lexer::new(source);
-    root.skip_ws();
-    let words: BTreeSet<_> = std::iter::once(root.rest())
+    let words: BTreeSet<_> = std::iter::once(super::model::after_header(source))
         .chain(includes.iter().map(|f| f.text.as_str()))
         .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
         .map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()))

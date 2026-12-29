@@ -1,0 +1,14 @@
+
+/*
+ * The exporter must skip the entire header, including this
+ * /* nested comment */ and the commented-out theory below.
+ */
+// theory NotThisOne begin
+
+theory HeaderComment
+begin
+
+rule Go: [ Fr(~x) ] --[ Go(~x) ]-> [ ]
+
+lemma unique: "All x #i #j. Go(x) @ i & Go(x) @ j ==> #i = #j"
+end
